@@ -1,5 +1,5 @@
 //! 宿主共享基础模块：
-//! 1. 单文件 Core 动态库加载器（支持 `core_hot/` 热更优先 + 崩溃保护自动回退基线）；
+//! 1. 单文件 Core 动态库加载器（`core_hot/` 与内置基线比较版本，取较新者；崩溃保护自动回退基线）；
 //! 2. 编译期内嵌 `web-ui` 静态资源对外暴露 C-ABI 回调。
 
 use libloading::Library;
@@ -137,29 +137,7 @@ impl LoadedCore {
         }
         let attempt_flag = hot_path.with_extension("attempt");
 
-        // 1) 若存在热更新单文件 core 且无上次未清除的崩溃标记，则优先尝试加载热更版
-        if hot_path.is_file() {
-            if attempt_flag.exists() {
-                eprintln!("[lvguo] 检测到热更核心上次启动未完成，自动清理并回退基线版本");
-                let _ = std::fs::remove_file(&hot_path);
-                let _ = std::fs::remove_file(&attempt_flag);
-            } else {
-                let _ = std::fs::write(&attempt_flag, b"1");
-                match Self::try_load_single(&hot_path, true, &init_json) {
-                    Ok(loaded) => {
-                        let _ = std::fs::remove_file(&attempt_flag);
-                        return Ok(loaded);
-                    }
-                    Err(e) => {
-                        eprintln!("[lvguo] 热更核心加载失败 ({e})，自动清理并回退基线版本");
-                        let _ = std::fs::remove_file(&hot_path);
-                        let _ = std::fs::remove_file(&attempt_flag);
-                    }
-                }
-            }
-        }
-
-        // 2) 回退加载宿主同目录或系统路径下的基线单文件 core
+        // 先找宿主同目录 / 系统路径下的基线 core，并读取版本用于和热更 core 比较。
         let mut candidates = Vec::new();
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
@@ -173,16 +151,125 @@ impl LoadedCore {
         }
         candidates.push(PathBuf::from(filename));
 
+        let mut baseline: Option<(PathBuf, String)> = None;
         let mut errs = Vec::new();
         for c in candidates {
             if c.is_file() || c == Path::new(filename) {
-                match Self::try_load_single(&c, false, &init_json) {
-                    Ok(loaded) => return Ok(loaded),
+                match Self::probe_version(&c) {
+                    Ok(ver) => {
+                        baseline = Some((c, ver));
+                        break;
+                    }
                     Err(e) => errs.push(format!("{}: {e}", c.display())),
                 }
             }
         }
-        Err(format!("未能加载 {filename}：{}", errs.join("; ")))
+
+        // 热更文件只有在“比基线更新”时才允许覆盖；旧版本/同版本直接清理。
+        if hot_path.is_file() {
+            if attempt_flag.exists() {
+                eprintln!("[lvguo-core] 上次热更启动未完成，清理并加载内置基线");
+                let _ = std::fs::remove_file(&hot_path);
+                let _ = std::fs::remove_file(&attempt_flag);
+            } else {
+                match Self::probe_version(&hot_path) {
+                    Ok(hot_ver) => {
+                        let base_ver = baseline
+                            .as_ref()
+                            .map(|(_, v)| v.as_str())
+                            .unwrap_or("");
+                        let use_hot = base_ver.is_empty() || is_version_newer(&hot_ver, base_ver);
+                        if use_hot {
+                            let _ = std::fs::write(&attempt_flag, b"1");
+                            match Self::try_load_single(&hot_path, true, &init_json) {
+                                Ok(loaded) => {
+                                    if base_ver.is_empty() {
+                                        eprintln!(
+                                            "[lvguo-core] 未找到内置基线，加载热更核心 {hot_ver}"
+                                        );
+                                    } else {
+                                        eprintln!(
+                                            "[lvguo-core] 热更 {hot_ver} > 内置 {base_ver}，加载热更核心"
+                                        );
+                                    }
+                                    let _ = std::fs::remove_file(&attempt_flag);
+                                    return Ok(loaded);
+                                }
+                                Err(e) => {
+                                    eprintln!(
+                                        "[lvguo-core] 热更加载失败：{e}，清理并加载内置基线"
+                                    );
+                                    let _ = std::fs::remove_file(&hot_path);
+                                    let _ = std::fs::remove_file(&attempt_flag);
+                                }
+                            }
+                        } else {
+                            eprintln!(
+                                "[lvguo-core] 热更 {hot_ver} <= 内置 {base_ver}，清理热更并加载内置基线"
+                            );
+                            let _ = std::fs::remove_file(&hot_path);
+                            let _ = std::fs::remove_file(&attempt_flag);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("[lvguo-core] 热更版本读取失败：{e}，改用内置基线");
+                    }
+                }
+            }
+        }
+
+        // 加载基线；若没有基线（例如纯热更部署），再尝试热更文件。
+        if let Some((path, _)) = baseline {
+            match Self::try_load_single(&path, false, &init_json) {
+                Ok(loaded) => {
+                    eprintln!("[lvguo-core] 加载内置基线：{}", path.display());
+                    return Ok(loaded);
+                }
+                Err(e) => errs.push(format!("{}: {e}", path.display())),
+            }
+        }
+        if hot_path.is_file() {
+            eprintln!("[lvguo-core] 内置基线不可用，尝试加载热更核心");
+            let _ = std::fs::write(&attempt_flag, b"1");
+            match Self::try_load_single(&hot_path, true, &init_json) {
+                Ok(loaded) => {
+                    eprintln!("[lvguo-core] 加载热更核心：{}", hot_path.display());
+                    let _ = std::fs::remove_file(&attempt_flag);
+                    return Ok(loaded);
+                }
+                Err(e) => {
+                    errs.push(format!("{}: {e}", hot_path.display()));
+                    let _ = std::fs::remove_file(&hot_path);
+                    let _ = std::fs::remove_file(&attempt_flag);
+                }
+            }
+        }
+        Err(format!("[lvguo-core] 未能加载 {filename}：{}", errs.join("; ")))
+    }
+
+    /// 只读取 ABI/版本符号，不执行 core 初始化；用于在加载前比较基线版与热更版。
+    fn probe_version(path: &Path) -> Result<String, String> {
+        let lib = unsafe { Library::new(path) }.map_err(|e| format!("打开动态库失败: {e}"))?;
+
+        let abi_ver: u32 = unsafe {
+            let f: libloading::Symbol<FnAbiVer> = lib
+                .get(b"lvguo_core_abi_version\0")
+                .map_err(|e| format!("缺少 ABI 版本符号: {e}"))?;
+            f()
+        };
+        if abi_ver != EXPECTED_ABI_VERSION {
+            return Err(format!(
+                "ABI 版本不兼容（核心 ABI v{abi_ver}，宿主期望 v{EXPECTED_ABI_VERSION}）"
+            ));
+        }
+
+        let version = unsafe {
+            let f: libloading::Symbol<FnVersion> = lib
+                .get(b"lvguo_core_version\0")
+                .map_err(|e| format!("缺少版本符号: {e}"))?;
+            CStr::from_ptr(f()).to_string_lossy().into_owned()
+        };
+        Ok(version)
     }
 
     fn try_load_single(path: &Path, is_hot: bool, init_json: &str) -> Result<Self, String> {
@@ -338,6 +425,25 @@ impl Drop for LoadedCore {
     }
 }
 
+/// 比较语义化版本号（只取 major.minor.patch，忽略 pre-release/build 后缀）。
+fn version_parts(v: &str) -> (u64, u64, u64) {
+    let head = v
+        .trim()
+        .split(['-', '+'])
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('v');
+    let mut it = head.split('.');
+    let major = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let minor = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let patch = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    (major, minor, patch)
+}
+
+fn is_version_newer(candidate: &str, current: &str) -> bool {
+    version_parts(candidate) > version_parts(current)
+}
+
 fn take_c_string(ptr: *mut c_char, free_fn: FnFree) -> Result<String, String> {
     if ptr.is_null() {
         return Err("核心返回空指针".into());
@@ -347,4 +453,18 @@ fn take_c_string(ptr: *mut c_char, free_fn: FnFree) -> Result<String, String> {
         free_fn(ptr);
     }
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_version_newer;
+
+    #[test]
+    fn hot_core_only_wins_when_newer() {
+        assert!(is_version_newer("1.1.1", "1.0.1"));
+        assert!(!is_version_newer("1.0.1", "1.1.1"));
+        assert!(!is_version_newer("1.1.1", "1.1.1"));
+        assert!(is_version_newer("v1.2.0", "1.1.9"));
+        assert!(!is_version_newer("1.1", "1.1.0"));
+    }
 }

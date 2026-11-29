@@ -178,6 +178,8 @@ public final class CoreUpdateManager {
         latestVersion = st.optString("latestVersion", "");
         restartRequired = st.optBoolean("restartRequired", false);
         lastError = st.optString("lastError", "");
+        String staged = st.optString("stagedVersion", "");
+        if (!staged.isEmpty()) CoreLoader.recordHotVersion(staged);
     }
 
     private static JSONObject quietBool(String key, boolean v) {

@@ -20,6 +20,15 @@ import zipfile
 from pathlib import Path
 
 
+def read_core_version(repo: Path) -> str:
+    try:
+        text = (repo / "core/Cargo.toml").read_text(encoding="utf-8")
+        m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', text)
+        return m.group(1) if m else ""
+    except Exception:
+        return ""
+
+
 def pick_build_tools(sdk_root: Path) -> Path:
     bt_dir = sdk_root / "build-tools"
     if not bt_dir.is_dir():
@@ -80,13 +89,18 @@ def main():
     repo = here.parent.parent
 
     parser = argparse.ArgumentParser(description="构建绿果 TV APK（支持全架构或分架构输出）")
-    parser.add_argument("--version-code", type=int, default=int(os.environ.get("LVGUO_VERSION_CODE", "3011")))
-    parser.add_argument("--version-name", default=os.environ.get("LVGUO_VERSION_NAME", "3.1.1"))
+    parser.add_argument("--version-code", type=int, default=int(os.environ.get("LVGUO_VERSION_CODE", "3012")))
+    parser.add_argument("--version-name", default=os.environ.get("LVGUO_VERSION_NAME", "3.1.2"))
+    parser.add_argument("--core-version", default=os.environ.get("LVGUO_CORE_VERSION", ""))
     parser.add_argument("--abi", choices=("all", "arm64-v8a", "armeabi-v7a"), default=os.environ.get("LVGUO_APK_ABI", "all"))
     parser.add_argument("--arm64-so", default=os.environ.get("LVGUO_ARM64_SO", str(repo / "target/aarch64-linux-android/release/liblvguo_core.so")))
     parser.add_argument("--armv7-so", default=os.environ.get("LVGUO_ARMV7_SO", str(repo / "target/armv7-linux-androideabi/release/liblvguo_core.so")))
     parser.add_argument("--out", default=str(here / "out/lvguo-tv.apk"))
     args = parser.parse_args()
+    core_version = args.core_version.strip() or read_core_version(repo)
+    if not core_version:
+        raise SystemExit("未读取到 core/Cargo.toml 里的 core 版本号")
+    print(f"Core baseline version: {core_version}")
 
     sdk_root = Path(
         os.environ.get("ANDROID_SDK_ROOT")
@@ -199,6 +213,7 @@ def main():
     with zipfile.ZipFile(build_dir / "base.apk") as src, zipfile.ZipFile(unsigned_apk, "w") as out:
         for entry in src.infolist():
             out.writestr(entry, src.read(entry.filename))
+        out.writestr("assets/core_version.txt", core_version + "\n")
         for doc in ("LICENSE", "NOTICE"):
             p = here / doc
             if p.is_file():

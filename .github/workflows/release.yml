@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: '可选：指定 Release Tag（客户端 v3.1.1 或 Core core-v1.1.1），留空仅生成 Actions 全量产物'
+        description: '可选：指定 Release Tag（客户端 v3.1.2 或 Core core-v1.1.1），留空仅生成 Actions 全量产物'
         required: false
         default: ''
 
@@ -46,8 +46,8 @@ jobs:
             EFFECTIVE_TAG="${{ inputs.release_tag }}"
           fi
 
-          VER="$(python3 -c 'import re,pathlib; m=re.search(r"version-name.*default=\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.1.1")')"
-          CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3011")')"
+          VER="$(python3 -c 'import re,pathlib; m=re.search(r"version-name.*default=\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.1.2")')"
+          CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3012")')"
           CORE_VER="$(python3 -c 'import re,pathlib; m=re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", pathlib.Path("core/Cargo.toml").read_text()); print(m.group(1) if m else "1.1.1")')"
 
           KIND="all"
@@ -607,9 +607,12 @@ jobs:
 
           ### 本次更新
 
-          - **Core 更新修复**：修复重启后仍反复提示「重启生效」的问题——热更新已生效后不再误报。
-          - **版本显示**：设置-更新区与「关于」同时显示 App 版本、Core 版本与架构。
-          - **样式优化**：软件更新 / Core 更新的操作按钮改为更紧凑的小按钮，与设置页其他控件一致。
+          - **Core 热更加载策略修正**：PC、Web 与 Android TV 统一改为比较热更 Core 与包内基线版本，仅当热更版本严格更高时启用；旧版本或同版本热更文件会自动清理，避免旧 Core 覆盖新客户端自带的核心。
+          - **版本显示修正**：PC 设置页在 Core 状态缺少字段时不再固定显示 1.0.1，改为显示实际加载的 Core 版本。
+          - **Android TV Core 版本记录**：APK 内置基线 Core 版本，热更下载完成后记录待生效版本；无法确认版本的热更文件按旧版清理，同时保留 `.attempt` 防崩回退。
+          - **日志统一**：PC、Web 与 TV 的 Core 加载日志统一使用 `[lvguo-core]` 前缀，便于反馈时定位。
+
+          > Core 版本保持 1.1.1，本次仅更新上层应用；已安装 3.1.1 的用户升级后，旧 `core_hot` 会被自动清理并回退到包内基线。
 
           > 为避免浏览器拦截裸安装包，全部交付产物均已打包为 \`.zip\` 或 \`.tar.gz\` 压缩包，内部均附带 \`使用说明.txt\`，解压后按说明安装或运行即可。
 

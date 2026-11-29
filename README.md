@@ -6,9 +6,9 @@
 
 **用遥控器大屏看剧，用桌面端沉浸追剧，更用单一共享核心自由衍生你自己的客户端。**
 
-核心引擎 **`lvguo-core`（1.1.1 · ABI v1）** × 全端官方宿主与界面发行版（**3.1.1**）
+核心引擎 **`lvguo-core`（1.1.1 · ABI v1）** × 全端官方宿主与界面发行版（**3.1.2**）
 
-[![Client Release](https://img.shields.io/badge/client-v3.1.1-2ea44f?style=flat-square)](https://github.com/Amor5207/lvguo-core/releases/tag/v3.1.1)
+[![Client Release](https://img.shields.io/badge/client-v3.1.2-2ea44f?style=flat-square)](https://github.com/Amor5207/lvguo-core/releases/tag/v3.1.2)
 [![Core ABI](https://img.shields.io/badge/core-1.1.1%20(ABI%20v1)-16a34a?style=flat-square)](sdk/lvguo_core.h)
 [![Downloads](https://img.shields.io/github/downloads/Amor5207/lvguo-core/total?style=flat-square&label=downloads&color=0d9488)](https://github.com/Amor5207/lvguo-core/releases)
 [![Android](https://img.shields.io/badge/Android-6.0%2B-3ddc84?style=flat-square&logo=android&logoColor=white)](#下载与安装)
@@ -16,7 +16,7 @@
 [![Arch](https://img.shields.io/badge/arch-ARMv7%20%7C%20ARM64%20%7C%20x86%20%7C%20x86__64-0d9488?style=flat-square)](#下载与安装)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
 
-[下载 v3.1.1](https://github.com/Amor5207/lvguo-core/releases/tag/v3.1.1) · [Core 与 SDK 发布](https://github.com/Amor5207/lvguo-core/releases) · [功能特性](#功能特性) · [幕间 AI 演示](#ai-项目演示幕间-mujian) · [界面预览](#界面预览) · [架构设计](#架构设计) · [SDK 接入与 AI 构建](#sdk-接入与-ai-协同开发) · [构建项目](#构建项目) · [致谢](#致谢)
+[下载 v3.1.2](https://github.com/Amor5207/lvguo-core/releases/tag/v3.1.2) · [Core 与 SDK 发布](https://github.com/Amor5207/lvguo-core/releases) · [功能特性](#功能特性) · [幕间 AI 演示](#ai-项目演示幕间-mujian) · [界面预览](#界面预览) · [架构设计](#架构设计) · [SDK 接入与 AI 构建](#sdk-接入与-ai-协同开发) · [构建项目](#构建项目) · [致谢](#致谢)
 
 <br>
 
@@ -32,30 +32,30 @@
 
 针对不同使用者，项目提供两条明确路径：
 
-- **面向普通用户**：直接下载 **3.1.1 全端通用包**（Android TV APK、Windows 统一安装程序、macOS Universal 镜像或 Linux/Web 包），开箱即用；未来只需在设置中通过**单文件 Core 热更新**即可保持解析与播放可用。
+- **面向普通用户**：直接下载 **3.1.2 全端通用包**（Android TV APK、Windows 统一安装程序、macOS Universal 镜像或 Linux/Web 包），开箱即用；未来只需在设置中通过**单文件 Core 热更新**即可保持解析与播放可用。
 - **面向开发者与 AI 玩家**：直接集成 **`lvguo-core`（v1.1.1）** 提供的 C-ABI、HTTP RPC（`POST /api/call`）或 Android JNI 接口，结合 **AI 编程助手**，在任意语言和界面框架下快速构建完全符合自己交互习惯的客户端。
 
 > **维护范围声明（请务必知悉）**
 > - **长期持续维护：`lvguo-core`（v1.1.1 核心引擎）** —— 持续跟进协议适配、请求签名、流媒体解密、下载器优化与稳定性修复，各端通过替换**单个核心动态库文件**即可热升级。
-> - **仅修致命 Bug：官方上层 UI（v3.1.1）** —— Android TV、PC 客户端及 Web 前端自 `3.0` 起已稳定定型，**除影响主流程崩溃/不可用的致命 Bug 外，不再进行常规 UI 改版或新增界面功能**。
+> - **仅修致命 Bug：官方上层 UI（v3.1.2）** —— Android TV、PC 客户端及 Web 前端自 `3.0` 起已稳定定型，**除影响主流程崩溃/不可用的致命 Bug 外，不再进行常规 UI 改版或新增界面功能**。
 
 ---
 
 ## 功能特性
 
-### Android TV / 投影仪端（v3.1.1）
+### Android TV / 投影仪端（v3.1.2）
 
 - **大屏与遥控器原生交互**：针对 `1920×1080` 大屏打造，支持方向键焦点导航、数字键直达选集、长按快进快退，以及免安装**局域网手机扫码遥控**。
 - **Media3 硬件解码与低内存流式解密**：`liblvguo_core.so` 在本地回环启动轻量流媒体网关直接供 ExoPlayer / Media3 拉流拖拽，支持多倍速、选季选集、播完自动连播下一季与双路预载。
 - **完整观影体验与单包全兼容**：内置实时评论弹幕、观看健康提醒与可选账号云同步；**单个 APK 同时内置 `arm64-v8a` 与 `armeabi-v7a` 双架构核心**，兼容老电视盒子与新款安卓设备。
 
-### PC 桌面客户端 · 绿果PC（v3.1.1）
+### PC 桌面客户端 · 绿果PC（v3.1.2）
 
 - **极薄宿主免捆绑大体积内核**：Windows / macOS 优先复用系统 WebView 无边框窗口，Linux 或老系统自动拉起桌面浏览器；安装体积仅数 MB。
 - **多线程离线下载与断点续传**：支持整剧或批量选集缓存、HTTP Range 多线程并发下载、全局限速与按剧自动分目录落盘（落盘前完成 CENC 解密）。
 - **可选 `mpv` 独立硬解与 GPU 画质增强**：检测到本机安装 [`mpv`](https://mpv.io/) 时解锁独立硬件解码窗口，并在设备 WebGL2/GPU 支持时自动呈现 **CAS 锐化**、**FSR 超分**、**AI 超清（Anime4K）** 与画面补帧开关。
 
-### Web 服务端（v3.1.1）
+### Web 服务端（v3.1.2）
 
 - **单二进制 + 单动态库开箱运行**：内置统一前端资产表，无任何外部配置文件与前端构建依赖；支持一键注册/卸载 Linux `systemd` 与 Windows 计划任务。
 - **桌面影院交互与服务端解密**：内置浅色 / 深色 / 跟随系统主题、即时展开的全局搜索联想框、沉浸式刷剧流、弹窗式选集与评论面板、键盘快捷键，以及服务端实时 CENC 解密流直出。
@@ -66,7 +66,7 @@
 
 [幕间 MUJIAN](https://github.com/Amor5207/mujian) 是面向桌面浏览器的影院风格短剧界面。[在线体验](https://mj.pengfei.ink/) · [项目源码与部署说明](https://github.com/Amor5207/mujian)
 
-项目使用 **WorkBuddy + GLM-5.4** 辅助设计与开发，基于 **lvguo-core 1.1.1（ABI v1）** 和 **Web 宿主 3.1.1** 构建。浏览器通过宿主提供的 HTTP 接口获取内容、管理账号与观看进度，并使用媒体接口播放剧集。
+项目使用 **WorkBuddy + GLM-5.4** 辅助设计与开发，基于 **lvguo-core 1.1.1（ABI v1）** 和 **Web 宿主 3.1.2** 构建。浏览器通过宿主提供的 HTTP 接口获取内容、管理账号与观看进度，并使用媒体接口播放剧集。
 
 界面围绕影院舞台组织首页推荐、分类与榜单、剧集详情和播放器，以 Three.js 呈现封面与场景转场，结合骨架屏、连续加载、下一集预加载和浏览器本地手势识别，探索独立 UI 的交互方式。移动设备访问时会引导使用电脑打开。
 
@@ -124,14 +124,14 @@
 
 ```mermaid
 flowchart TB
-    subgraph UI["表现层 · UI（v3.1.1 参照实现 / 可用 AI 自由重构）"]
+    subgraph UI["表现层 · UI（v3.1.2 参照实现 / 可用 AI 自由重构）"]
         direction LR
         WebUI["web-ui 原生前端"]
         TvUI["Android TV 大屏端"]
         CustomUI["自定义 / AI 客户端"]
     end
 
-    subgraph HOST["宿主层 · Host（v3.1.1 极薄壳层 · 双次防崩回退）"]
+    subgraph HOST["宿主层 · Host（v3.1.2 极薄壳层 · 双次防崩回退）"]
         direction LR
         PcWeb["hosts/pc & hosts/web"]
         Common["hosts/common 热更加载器"]
@@ -164,9 +164,10 @@ flowchart TB
 1. **实时 CENC 流式解密网关（不落盘）**：
    - 上层播放器向 `media_server.rs` 发起带 `Range` 头的本地 HTTP 请求（`/media/:vid.mp4`）；
    - `runtime.rs` 协同 `upstream/` 与 `sign/` 解析清晰度与播放密钥，`cenc/` 模块在内存中按采样偏移对视频分段进行逐块即时解密并透传响应，**播放过程不在磁盘残留明文或密文视频缓存**；支持任意时间点拖拽（Seek）。
-2. **插槽式单文件热更新 + `.attempt` 双次防崩回退**：
+2. **插槽式单文件热更新 + 版本比较 + `.attempt` 双次防崩回退**：
    - **严格单文件**：`<dataDir>/core_hot/` 目录内只允许存在当前平台对应的唯一目标动态库（Windows: `lvguo_core.dll`；Linux/Android: `liblvguo_core.so`；macOS: `liblvguo_core.dylib`），绝不引入外部 JSON/DEX 策略文件；
    - **三重校验**：`updater.rs` 下载后依次校验 **SHA-256**、目标平台二进制魔数（ELF / PE / Mach-O）及 `abiVersion`（当前为 `1`），原子替换落盘；
+   - **只认版本较新者**：宿主加载前读取 `core_hot` 与包内基线库的 `lvguo_core_version`，只有热更版本严格高于基线时才使用热更库；等于或低于基线时清理旧热更文件并加载包内基线，避免旧 core 覆盖新客户端；
    - **自动兜底回退**：宿主（`hosts/common` / `CoreLoader`）加载热更库前先写入瞬态 `.attempt` 标记，待 `lvguo_init` / `nativeInit` 健康返回后立即清除；若连续两次未能顺利完成初始化，宿主自动销毁异常热更文件并回退到内置基线库。详细协议见 [`sdk/UPDATE_SPEC.md`](./sdk/UPDATE_SPEC.md)。
 3. **三档更新渠道与能力协商**：
    - 更新模式支持 `default`（官方源）、`custom`（任意自建静态 Manifest JSON 或动态服务端）与 `disabled`（纯离线）；
@@ -177,13 +178,13 @@ flowchart TB
 | 目录 / 文件 | 版本 | 职责说明 |
 | --- | --- | --- |
 | [`core/`](./core) | `1.1.1` | 核心共享动态库（`cdylib` + `rlib`），内部含 `cenc/`、`sign/`、`upstream/`、`runtime.rs`、`media_server.rs`、`downloader.rs`、`http_server.rs`、`updater.rs`、`jni_bridge.rs`、`limiter.rs` 等模块。 |
-| [`hosts/common/`](./hosts/common) | `3.1.1` | PC 与 Web 共用加载器：负责单文件热更查找、ABI 验证、`.attempt` 回退与内嵌 `web-ui/` 资产查找表。 |
-| [`hosts/pc/`](./hosts/pc) | `3.1.1` | 桌面宿主：启动无边框 WebView 或本地浏览器，注册原生播放器回调以联动本地 `mpv` 与着色器参数。 |
-| [`hosts/web/`](./hosts/web) | `3.1.1` | 极薄 Web 服务端宿主：托管统一前端并支持一键 `service install|status|uninstall` 系统服务托管。 |
-| [`hosts/android-tv/`](./hosts/android-tv) | `3.1.1` | Android TV 原生宿主与大屏 UI（含 Media3 播放器、局域网手机遥控服务及双架构打包脚本 [`build_apk.py`](./hosts/android-tv/build_apk.py)）。 |
-| [`web-ui/`](./web-ui) | `3.1.1` | PC 与 Web 共享的原生 HTML/CSS/JS 前端与着色器实现（[`gpu_fx.js`](./web-ui/shared/gpu_fx.js)）。 |
+| [`hosts/common/`](./hosts/common) | `3.1.2` | PC 与 Web 共用加载器：负责单文件热更查找、ABI 验证、`.attempt` 回退与内嵌 `web-ui/` 资产查找表。 |
+| [`hosts/pc/`](./hosts/pc) | `3.1.2` | 桌面宿主：启动无边框 WebView 或本地浏览器，注册原生播放器回调以联动本地 `mpv` 与着色器参数。 |
+| [`hosts/web/`](./hosts/web) | `3.1.2` | 极薄 Web 服务端宿主：托管统一前端并支持一键 `service install|status|uninstall` 系统服务托管。 |
+| [`hosts/android-tv/`](./hosts/android-tv) | `3.1.2` | Android TV 原生宿主与大屏 UI（含 Media3 播放器、局域网手机遥控服务及双架构打包脚本 [`build_apk.py`](./hosts/android-tv/build_apk.py)）。 |
+| [`web-ui/`](./web-ui) | `3.1.2` | PC 与 Web 共享的原生 HTML/CSS/JS 前端与着色器实现（[`gpu_fx.js`](./web-ui/shared/gpu_fx.js)）。 |
 | [`sdk/`](./sdk) | `ABI v1` | 公开头文件 [`sdk/lvguo_core.h`](./sdk/lvguo_core.h)、全量接口文档 [`sdk/API_SPEC.md`](./sdk/API_SPEC.md)、热更新规范 [`sdk/UPDATE_SPEC.md`](./sdk/UPDATE_SPEC.md)。 |
-| [`packaging/`](./packaging) | `3.1.1` | Windows Inno Setup 统一安装脚本、macOS Universal `.dmg` 脚本与 Linux `.deb` 打包脚本。 |
+| [`packaging/`](./packaging) | `3.1.2` | Windows Inno Setup 统一安装脚本、macOS Universal `.dmg` 脚本与 Linux `.deb` 打包脚本。 |
 
 ---
 
@@ -299,7 +300,7 @@ Android 应用只需将 `liblvguo_core.so` 置于对应 ABI 目录并通过 `ink
 
 > **可复制给 AI 的实战 Prompt 模板**：
 > 「请先完整阅读 `sdk/lvguo_core.h`、`sdk/API_SPEC.md` 与 `sdk/UPDATE_SPEC.md`。我想用 **[你指定的框架，例如 Tauri + React / SwiftUI / PySide6 / Flutter]** 做一个完全符合我习惯的短剧客户端：
-> 1. 宿主加载同目录下的 `lvguo-core`（优先读取 `<dataDir>/core_hot/` 并实现 `.attempt` 防崩回退 + `abiVersion == 1` 校验），初始化后调用 `lvguo_start_http("127.0.0.1:0", ...)` 或直接通过 `lvguo_call` 调用；
+> 1. 宿主加载同目录下的 `lvguo-core`（读取 `<dataDir>/core_hot/` 与包内基线库的 `lvguo_core_version`，仅当热更版本严格更高时才使用，并实现 `.attempt` 防崩回退 + `abiVersion == 1` 校验），初始化后调用 `lvguo_start_http("127.0.0.1:0", ...)` 或直接通过 `lvguo_call` 调用；
 > 2. UI 只需包含 **[你想要的功能：例如首页推荐、全局快捷键搜索、右栏选集与 1080p 播放器、历史记录本地同步、设置里的一键 `core.update.check` 热更新]**；
 > 3. 请保持界面层与业务逻辑解耦，所有接口只通过 `POST /api/call` 与 `/media/:vid.mp4` 完成，不得写死任何上游域名或签名逻辑。」
 
@@ -310,26 +311,26 @@ Android 应用只需将 `liblvguo_core.so` 置于对应 ABI 目录并通过 `ink
 | 项目 | 数值 | 说明 |
 | --- | --- | --- |
 | 核心引擎 **`lvguo-core`** | `1.1.1`（`ABI v1`） | 持续维护版本；通过 `core-v*` Tag 独立分发单文件动态库与 SDK |
-| **Android TV / PC / Web 宿主与前端** | `3.1.1`（内部版本号 `3011`） | 官方参照版；除致命 Bug 外不再更新 UI（通过 `v*` Tag 发布） |
+| **Android TV / PC / Web 宿主与前端** | `3.1.2`（内部版本号 `3012`） | 官方参照版；除致命 Bug 外不再更新 UI（通过 `v*` Tag 发布） |
 | Android 应用包名 | `ink.pengfei.lvguo` | minSdk 23（Android 6.0+）/ targetSdk 28 |
 
 ---
 
 ## 下载与安装
 
-### 客户端与服务端通用包（v3.1.1）
+### 客户端与服务端通用包（v3.1.2）
 
-从 [v3.1.1 Release](https://github.com/Amor5207/lvguo-core/releases/tag/v3.1.1) 按系统下载对应压缩包（全部采用 `.zip` / `.tar.gz` 打包以避开浏览器拦截，内含安装程序/二进制与 `使用说明.txt`）：
+从 [v3.1.2 Release](https://github.com/Amor5207/lvguo-core/releases/tag/v3.1.2) 按系统下载对应压缩包（全部采用 `.zip` / `.tar.gz` 打包以避开浏览器拦截，内含安装程序/二进制与 `使用说明.txt`）：
 
 | 文件名 | 适用平台与架构 | 说明 |
 | --- | --- | --- |
-| `LvguoTV-3.1.1.zip` | Android 6.0+ 电视 / 投影仪 / 手机 | 内含 **64/32 位通用单包** `LvguoTV-3.1.1.apk`（`arm64-v8a` + `armeabi-v7a`）与 `使用说明.txt` |
-| `LvguoPC-3.1.1-win.zip` | Windows 64 位 / 32 位（Win7+） | 内含**统一安装程序** `LvguoPC-Setup-3.1.1-win.exe`（自动识别系统位数）与 `使用说明.txt` |
-| `LvguoPC-3.1.1-macOS.zip` | macOS（Apple Silicon M 系 + Intel） | 内含 **Universal 通用镜像** `LvguoPC-3.1.1-macOS.dmg` 与 `使用说明.txt` |
-| `lvguo-web-3.1.1-macos.tar.gz` | macOS Web 服务端 | 内含 Universal `lvguo-web` + `liblvguo_core.dylib` + `使用说明.txt` |
-| `lvguo-web-3.1.1-windows-x64.zip` / `x86.zip` | Windows Web 服务端 | 按 64/32 位区分，内含 `lvguo-web.exe` + `lvguo_core.dll` + `使用说明.txt` |
-| `LvguoPC-3.1.1-linux-{amd64,i386,arm64,armhf}.tar.gz` | Debian / Ubuntu 等桌面环境 | 内含对应架构 `.deb` 安装包与 `使用说明.txt` |
-| `lvguo-web-3.1.1-linux-{amd64,i386,arm64,armhf}.tar.gz` | Linux Web 服务端 | 内含 `lvguo-web` + `liblvguo_core.so` + `使用说明.txt`，支持 `systemd` |
+| `LvguoTV-3.1.2.zip` | Android 6.0+ 电视 / 投影仪 / 手机 | 内含 **64/32 位通用单包** `LvguoTV-3.1.2.apk`（`arm64-v8a` + `armeabi-v7a`）与 `使用说明.txt` |
+| `LvguoPC-3.1.2-win.zip` | Windows 64 位 / 32 位（Win7+） | 内含**统一安装程序** `LvguoPC-Setup-3.1.2-win.exe`（自动识别系统位数）与 `使用说明.txt` |
+| `LvguoPC-3.1.2-macOS.zip` | macOS（Apple Silicon M 系 + Intel） | 内含 **Universal 通用镜像** `LvguoPC-3.1.2-macOS.dmg` 与 `使用说明.txt` |
+| `lvguo-web-3.1.2-macos.tar.gz` | macOS Web 服务端 | 内含 Universal `lvguo-web` + `liblvguo_core.dylib` + `使用说明.txt` |
+| `lvguo-web-3.1.2-windows-x64.zip` / `x86.zip` | Windows Web 服务端 | 按 64/32 位区分，内含 `lvguo-web.exe` + `lvguo_core.dll` + `使用说明.txt` |
+| `LvguoPC-3.1.2-linux-{amd64,i386,arm64,armhf}.tar.gz` | Debian / Ubuntu 等桌面环境 | 内含对应架构 `.deb` 安装包与 `使用说明.txt` |
+| `lvguo-web-3.1.2-linux-{amd64,i386,arm64,armhf}.tar.gz` | Linux Web 服务端 | 内含 `lvguo-web` + `liblvguo_core.so` + `使用说明.txt`，支持 `systemd` |
 
 ### 命令行参数与环境变量
 
@@ -338,7 +339,7 @@ Android 应用只需将 `liblvguo_core.so` 置于对应 ABI 目录并通过 `ink
 
 ```bash
 # 示例：Linux 上快速启动并托管后台 Web 服务
-tar -xzf lvguo-web-3.1.1-linux-amd64.tar.gz
+tar -xzf lvguo-web-3.1.2-linux-amd64.tar.gz
 ./lvguo-web --listen 0.0.0.0:8780 --data-dir /var/lib/lvguo
 sudo ./lvguo-web service install --listen 0.0.0.0:8780
 ```
@@ -371,9 +372,9 @@ cargo build --workspace --release
 
 ```bash
 python3 hosts/android-tv/build_apk.py \
-  --version-name 3.1.1 \
-  --version-code 3011 \
-  --out dist/LvguoTV-3.1.1.apk
+  --version-name 3.1.2 \
+  --version-code 3012 \
+  --out dist/LvguoTV-3.1.2.apk
 ```
 
 ---

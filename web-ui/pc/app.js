@@ -1866,7 +1866,7 @@
       var compSub = coreStatus.restartRequired
         ? '新版本 ' + esc(coreStatus.stagedVersion || coreStatus.latestVersion) + ' 已下载，重启后生效'
         : (coreStatus.lastError ? '<span style="color:var(--danger)">' + esc(coreStatus.lastError) + '</span>'
-          : '当前 ' + esc(coreStatus.currentVersion || '1.0.1'));
+          : '当前 ' + esc(coreVer || '—'));
       return channelHtml + appHtml +
         row('Core 更新', compSub, '<div class="upd-acts"><button class="btn sm ghost" data-core="check">检查更新</button>' +
           ((coreStatus.restartRequired || coreStatus.stagedExists) ? '<button class="btn sm ghost" data-core="rollback">恢复默认</button>' : '') + '</div>');

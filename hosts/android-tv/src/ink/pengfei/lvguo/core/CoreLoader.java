@@ -6,26 +6,29 @@ import android.util.Log;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 
 /**
  * 绿果 Core 单文件动态库加载器。
  *
  * 加载策略（单文件无配置）：
- * 1. 优先尝试加载私有目录 {@code files/core_hot/liblvguo_core.so}（由 Core 自更新下载并校验落盘）；
- * 2. 使用瞬态尝试计数文件 {@code .attempt} 实现防崩保护：连续两次未完成初始化即判定新包异常，
- *    自动删除受损热更包并回退至 APK 内置基线 {@code System.loadLibrary("lvguo_core")}；
- * 3. 核心初始化成功后立即清除 {@code .attempt}。
+ * 1. APK 内置基线 {@code System.loadLibrary("lvguo_core")}；
+ * 2. 私有目录 {@code files/core_hot/liblvguo_core.so} 的版本必须严格高于基线版本才会加载；
+ * 3. 热更版本等于/低于基线，或缺少版本记录时，自动清理热更文件并回退基线；
+ * 4. 使用瞬态 {@code .attempt} 计数实现防崩保护：连续两次未完成初始化即判定新包异常并回退基线。
  */
 public final class CoreLoader {
     private static final String TAG = "LvguoCoreLoader";
     private static final String CORE_HOT_DIR = "core_hot";
     private static final String CORE_LIB_FILE = "liblvguo_core.so";
+    private static final String CORE_VERSION_FILE = "version.txt";
     private static final String ATTEMPT_FILE = ".attempt";
     private static final String CORE_LIB_NAME = "lvguo_core";
 
     private static volatile boolean loaded;
     private static volatile boolean loadedFromHot;
+    private static volatile Context appCtx;
 
     private CoreLoader() {}
 
@@ -37,35 +40,70 @@ public final class CoreLoader {
         return new File(hotDir(ctx), CORE_LIB_FILE);
     }
 
+    private static File hotVersionFile(Context ctx) {
+        return new File(hotDir(ctx), CORE_VERSION_FILE);
+    }
+
     public static boolean isLoadedFromHot() {
         return loadedFromHot;
     }
 
-    /** 按「热更单文件优先 + 防崩回退基线」加载 liblvguo_core.so。 */
+    /** 按「版本较新者优先 + 防崩回退基线」加载 liblvguo_core.so。 */
     public static synchronized void ensureLoaded(Context ctx) {
         if (loaded) return;
+        appCtx = ctx.getApplicationContext();
 
         File hot = hotFile(ctx);
         File attempt = new File(hotDir(ctx), ATTEMPT_FILE);
+        File versionFile = hotVersionFile(ctx);
 
-        if (hot.isFile() && hot.length() > 16 * 1024L) {
-            int count = readAttemptCount(attempt);
-            if (count >= 2) {
-                Log.w(TAG, "热更核心连续启动失败(" + count + "次)，自动清理并回退基线");
+        if (!hot.isFile()) {
+            safeDelete(versionFile);
+        } else if (hot.length() <= 16 * 1024L) {
+            Log.w(TAG, "[lvguo-core] 热更文件不完整，清理并加载内置基线");
+            safeDelete(hot);
+            safeDelete(attempt);
+            safeDelete(versionFile);
+        } else {
+            String baselineVer = baselineVersion(ctx);
+            String hotVer = readVersion(versionFile);
+            boolean newer = !hotVer.isEmpty()
+                    && (baselineVer.isEmpty() || isNewer(hotVer, baselineVer));
+            if (!newer) {
+                if (hotVer.isEmpty()) {
+                    Log.w(TAG, "[lvguo-core] 热更版本缺失，清理热更并加载内置基线");
+                } else {
+                    Log.w(TAG, "[lvguo-core] 热更 " + hotVer + " <= 内置 "
+                            + (baselineVer.isEmpty() ? "未知" : baselineVer)
+                            + "，清理热更并加载内置基线");
+                }
                 safeDelete(hot);
                 safeDelete(attempt);
+                safeDelete(versionFile);
             } else {
-                writeAttemptCount(attempt, count + 1);
-                try {
-                    System.load(hot.getAbsolutePath());
-                    loadedFromHot = true;
-                    loaded = true;
-                    Log.i(TAG, "已加载热更单文件 Core: " + hot.getAbsolutePath());
-                    return;
-                } catch (Throwable err) {
-                    Log.w(TAG, "热更 Core 加载失败，回退 APK 基线: " + err.getMessage());
+                int count = readAttemptCount(attempt);
+                if (count >= 2) {
+                    Log.w(TAG, "[lvguo-core] 热更连续启动失败 " + count + " 次，清理并加载内置基线");
                     safeDelete(hot);
                     safeDelete(attempt);
+                    safeDelete(versionFile);
+                } else {
+                    writeAttemptCount(attempt, count + 1);
+                    try {
+                        System.load(hot.getAbsolutePath());
+                        loadedFromHot = true;
+                        loaded = true;
+                        Log.i(TAG, "[lvguo-core] 热更 " + hotVer + " > 内置 "
+                                + (baselineVer.isEmpty() ? "未知" : baselineVer)
+                                + "，加载热更核心：" + hot.getAbsolutePath());
+                        return;
+                    } catch (Throwable err) {
+                        Log.w(TAG, "[lvguo-core] 热更加载失败：" + err.getMessage()
+                                + "，清理并加载内置基线");
+                        safeDelete(hot);
+                        safeDelete(attempt);
+                        safeDelete(versionFile);
+                    }
                 }
             }
         }
@@ -73,10 +111,10 @@ public final class CoreLoader {
         System.loadLibrary(CORE_LIB_NAME);
         loadedFromHot = false;
         loaded = true;
-        Log.i(TAG, "已加载 APK 内置基线 Core");
+        Log.i(TAG, "[lvguo-core] 加载内置基线");
     }
 
-    /** 在 nativeInit 成功返回后调用，清理防崩计数与历史遗留零散状态。 */
+    /** 在 nativeInit 成功返回后调用，清理防崩计数。 */
     public static void markHealthy(Context ctx) {
         File attempt = new File(hotDir(ctx), ATTEMPT_FILE);
         safeDelete(attempt);
@@ -86,6 +124,84 @@ public final class CoreLoader {
     public static void invalidateHot(Context ctx) {
         safeDelete(hotFile(ctx));
         safeDelete(new File(hotDir(ctx), ATTEMPT_FILE));
+        safeDelete(hotVersionFile(ctx));
+    }
+
+    /**
+     * 记录刚下载完成、等待重启生效的热更 Core 版本。
+     * 由 CoreUpdateManager 在 core.update.status 返回 stagedVersion 后调用。
+     */
+    public static void recordHotVersion(String version) {
+        Context ctx = appCtx;
+        String v = version == null ? "" : version.trim();
+        if (ctx == null || v.isEmpty() || !hotFile(ctx).isFile()) return;
+        writeVersion(hotVersionFile(ctx), v);
+    }
+
+    private static String baselineVersion(Context ctx) {
+        try (InputStream in = ctx.getAssets().open("core_version.txt")) {
+            byte[] buf = new byte[32];
+            int n = in.read(buf);
+            return n <= 0 ? "" : new String(buf, 0, n, StandardCharsets.UTF_8).trim();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String readVersion(File f) {
+        if (f == null || !f.isFile()) return "";
+        try (FileInputStream in = new FileInputStream(f)) {
+            byte[] buf = new byte[32];
+            int n = in.read(buf);
+            return n <= 0 ? "" : new String(buf, 0, n, StandardCharsets.UTF_8).trim();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static void writeVersion(File f, String version) {
+        try {
+            File dir = f.getParentFile();
+            if (dir != null && !dir.exists()) //noinspection ResultOfMethodCallIgnored
+                dir.mkdirs();
+            File tmp = new File(dir, f.getName() + ".tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp, false)) {
+                out.write(version.getBytes(StandardCharsets.UTF_8));
+            }
+            if (!tmp.renameTo(f)) {
+                safeDelete(f);
+                tmp.renameTo(f);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static boolean isNewer(String candidate, String current) {
+        int[] a = versionParts(candidate);
+        int[] b = versionParts(current);
+        for (int i = 0; i < 3; i++) {
+            if (a[i] != b[i]) return a[i] > b[i];
+        }
+        return false;
+    }
+
+    private static int[] versionParts(String v) {
+        int[] out = new int[]{0, 0, 0};
+        if (v == null) return out;
+        String head = v.trim();
+        if (head.startsWith("v") || head.startsWith("V")) head = head.substring(1);
+        int cut = head.indexOf('-');
+        if (cut < 0) cut = head.indexOf('+');
+        if (cut >= 0) head = head.substring(0, cut);
+        String[] parts = head.split("\\.");
+        for (int i = 0; i < 3 && i < parts.length; i++) {
+            try {
+                out[i] = Integer.parseInt(parts[i].trim());
+            } catch (Throwable ignored) {
+                out[i] = 0;
+            }
+        }
+        return out;
     }
 
     private static int readAttemptCount(File f) {
