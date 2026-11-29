@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: '可选：指定 Release Tag（客户端 v3.1.2 或 Core core-v1.1.1），留空仅生成 Actions 全量产物'
+        description: '可选：指定 Release Tag（客户端 v3.1.3 或 Core core-v1.1.2），留空仅生成 Actions 全量产物'
         required: false
         default: ''
 
@@ -46,9 +46,9 @@ jobs:
             EFFECTIVE_TAG="${{ inputs.release_tag }}"
           fi
 
-          VER="$(python3 -c 'import re,pathlib; m=re.search(r"version-name.*default=\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.1.2")')"
-          CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3012")')"
-          CORE_VER="$(python3 -c 'import re,pathlib; m=re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", pathlib.Path("core/Cargo.toml").read_text()); print(m.group(1) if m else "1.1.1")')"
+          VER="$(python3 -c 'import re,pathlib; m=re.search(r"version-name.*default=\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.1.3")')"
+          CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3013")')"
+          CORE_VER="$(python3 -c 'import re,pathlib; m=re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", pathlib.Path("core/Cargo.toml").read_text()); print(m.group(1) if m else "1.1.2")')"
 
           KIND="all"
           if [[ "${EFFECTIVE_TAG}" == core-v* ]]; then
@@ -609,12 +609,11 @@ jobs:
 
           ### 本次更新
 
-          - **Core 热更加载策略修正**：PC、Web 与 Android TV 统一改为比较热更 Core 与包内基线版本，仅当热更版本严格更高时启用；旧版本或同版本热更文件会自动清理，避免旧 Core 覆盖新客户端自带的核心。
-          - **版本显示修正**：PC 设置页在 Core 状态缺少字段时不再固定显示 1.0.1，改为显示实际加载的 Core 版本。
-          - **Android TV Core 版本记录**：APK 内置基线 Core 版本，热更下载完成后记录待生效版本；无法确认版本的热更文件按旧版清理，同时保留 \`.attempt\` 防崩回退。
-          - **日志统一**：PC、Web 与 TV 的 Core 加载日志统一使用 \`[lvguo-core]\` 前缀，便于反馈时定位。
+          - **PC / Web 播放器收藏按钮**：播放器控制栏新增收藏按钮，可一键收藏或取消收藏；从详情页、下载列表或刷剧进入时，按钮状态与账号收藏同步，未登录时先引导登录。
+          - **内嵌 Core 升级至 1.1.2**：修复部分 HEVC 片源把视频等级标记为 Level 6.2、导致播放器判定超出设备解码能力而无法起播的问题；播放时按实际分辨率校正等级后再交给解码器。
+          - **热更兼容**：Android TV 的 Core 版本记录与防崩回退保持不变，已安装 3.1.x 的用户升级本版本即可生效。
 
-          > Core 版本保持 1.1.1，本次仅更新上层应用；已安装 3.1.1 的用户升级后，旧 \`core_hot\` 会被自动清理并回退到包内基线。
+          > 本次客户端包内嵌 Core 1.1.2；已安装旧版的用户也可以在「设置 → 关于 → Core 更新」中单独热更新 Core。
 
           > 为避免浏览器拦截裸安装包，全部交付产物均已打包为 \`.zip\` 或 \`.tar.gz\` 压缩包，内部均附带 \`使用说明.txt\`，解压后按说明安装或运行即可。
 
@@ -673,6 +672,13 @@ jobs:
           ## Lvguo Core ${CORE_VER}（ABI v1）
 
           跨端统一核心动态库正式基线，适用于各端 3.0+ 客户端单文件热更新与第三方 SDK / AI 协同集成（接口与协议说明见仓库 \`sdk/\`）。
+
+          ### 本次更新
+
+          - **HEVC 等级校正**：部分片源的视频头把 HEVC 等级写成 Level 6.2（与 540P/1080P 的实际画面不符），按设备能力过滤解码器的播放器会直接判定超出能力而无法起播；现按实际分辨率校正等级（1080P→4.1、720P→4、540P→3.1、360P→3），并同步修正 \`hvcC\` 与内嵌 SPS，避免两处不一致。
+          - **覆盖全部播放路径**：本地流媒体 Range 请求与离线下载解密都会写入校正后的索引，已安装 3.0+ 的客户端只需更新 Core 即可生效。
+
+          ### 附件
 
           - 包含全平台单文件核心库：Android (\`arm64-v8a\` / \`armeabi-v7a\`)、Windows (\`x86_64\` / \`x86\`)、macOS (\`aarch64\` / \`x86_64\`)、Linux (\`x86_64\` / \`x86\` / \`aarch64\` / \`armv7\`)
           - 附带 C-ABI 头文件 \`lvguo_core.h\` 与热更清单 \`core-manifest.json\`

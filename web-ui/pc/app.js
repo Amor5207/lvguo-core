@@ -1210,6 +1210,7 @@
     var r; try { r = await api('/api/detail', { query: { id: id }, ttl: TTL }); } catch (e) { $('.dsec', root).outerHTML = failed(e.message); return; }
     if (stripBase(location.pathname) !== '/detail/' + id) return;
     var d = r.detail, prog = latestProgress(id, r.progress), fav = !!r.favorite, cur = prog ? prog.episodeIndex : -1, n = d.episodes.length;
+    d.favorite = fav;
     if (n === 0) { if (hops > 0) window.history.back(); else go('/'); setTimeout(function () { soonPopup(id); }, 60); return; }   // 未上线：弹窗预约，不进详情
     remember([{ id: id, title: d.title, cover: d.cover, episodes: d.count || n, intro: d.intro, plays: d.plays, category: d.category }]);
     title(d.title);
@@ -1802,7 +1803,7 @@
       if (pl) {
         var sid = pl.dataset.dlplay, epI = +pl.dataset.dlep || 0;
         api('/api/detail', { query: { id: sid, lite: '1' }, ttl: TTL }).then(function (res) {
-          if (res && res.detail && res.detail.episodes && res.detail.episodes.length) openPlayer(res.detail, Math.min(epI, res.detail.episodes.length - 1), 0, false);
+          if (res && res.detail && res.detail.episodes && res.detail.episodes.length) { res.detail.favorite = !!res.favorite; openPlayer(res.detail, Math.min(epI, res.detail.episodes.length - 1), 0, false); }
         }, function (er) { LV.toast(er.message); });
         return;
       }
@@ -2059,7 +2060,7 @@
       api('/api/detail',{query:{id:id,lite:(historyLoaded||p0)?'1':undefined},ttl:TTL}).then(function(r){
         if(OPENING!==state||n!==state.request)return;
         if(!r.detail||!r.detail.episodes||!r.detail.episodes.length)throw new Error('暂无可播放的剧集');
-        var p=latestProgress(id,r.progress);OPENING=null;detach();openPlayer(r.detail,p?p.episodeIndex:0,p?p.positionMs:0,true);
+        var p=latestProgress(id,r.progress);OPENING=null;detach();r.detail.favorite=!!r.favorite;openPlayer(r.detail,p?p.episodeIndex:0,p?p.positionMs:0,true);
       }).catch(function(e){
         if(OPENING!==state||n!==state.request)return;$('.pload',el).classList.add('hide');
         el.insertAdjacentHTML('beforeend','<div class="perr"><div class="box"><button class="perr-close" data-opening-close aria-label="关闭播放器">'+ic('close')+'</button><h3>加载失败</h3><p>'+esc(e.message||'请稍后重试')+'</p><button class="bplay" data-opening-retry>重试</button></div></div>');
@@ -2265,7 +2266,7 @@
       '<div class="pbot">' + (feed ? '<div class="fd-info"><h2></h2><div class="fd-sub"></div><p class="fd-desc"></p></div>' : '') +
       '<div class="prog"><div class="r2"><div class="buf"></div><div class="fill"></div><div class="knob"></div></div><div class="tip">0:00</div></div>' +
       '<div class="ctrl"><button class="cbtn plain pp" data-a="toggle" title="播放 / 暂停 (空格)" aria-label="播放 / 暂停">' + ic('pause') + '</button><button class="cbtn plain" data-a="prev" title="上一集 (P)" aria-label="上一集">' + ic('prev') + '</button><button class="cbtn plain" data-a="next" title="下一集 (N)" aria-label="下一集">' + ic('next') + '</button><span class="time">0:00 / 0:00</span><form class="dm-send" autocomplete="off"><span class="dm-compose-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="4"/><path d="M8 21l3-4M8 9h8M8 12h5"/></svg></span><input class="dm-inp" type="text" maxlength="100" placeholder="发一条弹幕…" aria-label="发送弹幕"><button class="dm-sub" type="submit">发送</button></form><span class="sp"></span>' +
-      (feed ? '<button class="cbtn plain" data-a="fav" title="追剧" aria-label="追剧">' + ic('heart') + '</button>' : '') +
+      '<button class="cbtn plain" data-a="fav" title="收藏" aria-label="收藏">' + ic('heart') + '</button>' +
       (LV.caps.download ? '<button class="cbtn plain" data-a="dl" title="下载剧集" aria-label="下载剧集">' + ic('download') + '</button>' : '') +
       '<button class="cbtn plain" data-a="dm" title="弹幕开关 (D)" aria-label="弹幕开关">' + ic('danmaku') + '</button><button class="cbtn plain" data-a="dmset" title="弹幕设置" aria-label="弹幕设置">' + ic('sliders') + '</button><button class="cbtn plain" data-a="vol" title="音量 (M 静音)" aria-label="音量">' + ic('volume') + '</button>' +
       '<button class="cbtn plain" data-a="rate" title="倍速 (1x)" aria-label="倍速">' + ic('speed') + '</button><button class="cbtn plain" data-a="quality" title="清晰度" aria-label="清晰度">' + ic('hd') + '</button>' +
@@ -2288,6 +2289,7 @@
       feedHistoryEligible: !feed || index >= 1 || !!progressOf(d.id) };
     S.seasonDetails[d.id] = d;
     PL = S;
+    syncFavUI();
     function syncRateUI() {
       var r = +LV.get('rate') || 1, rb = $('[data-a=rate]', el);
       if (rb) {
@@ -2492,6 +2494,15 @@
       window.dispatchEvent(new CustomEvent('lv:progress', { detail: saved }));
       return saved;
     }
+    function syncFavUI() {
+      var fb = $('[data-a=fav]', el);
+      if (!fb) return;
+      var on = !!S.fav, label = feed ? (on ? '已追剧' : '追剧') : (on ? '已收藏' : '收藏');
+      fb.classList.toggle('on', on);
+      fb.innerHTML = ic(on ? 'heartfill' : 'heart');
+      fb.setAttribute('aria-label', label);
+      fb.title = label;
+    }
     function syncFeedUI() {
       if (!feed) return;
       var ep = d.episodes[S.i];
@@ -2504,13 +2515,7 @@
         sub.textContent = parts.join(' · ');
       }
       if (desc) desc.textContent = d.intro || '';
-      var fb = $('[data-a=fav]', el);
-      if (fb) {
-        fb.classList.toggle('on', !!S.fav);
-        fb.innerHTML = ic(S.fav ? 'heartfill' : 'heart');
-        fb.setAttribute('aria-label', S.fav ? '已追剧' : '追剧');
-        fb.title = S.fav ? '已追剧' : '追剧';
-      }
+      syncFavUI();
       var up = $('.fd-up', el), dn = $('.fd-dn', el);
       if (up) up.disabled = S.feedIdx <= 0;
       if (dn) dn.disabled = S.feedIdx >= feed.items.length - 1 && !feed.hasMore();
@@ -3267,11 +3272,12 @@
         case 'fprev': closePm(); return feedStep(-1);
         case 'fnext': closePm(); return feedStep(1);
         case 'fav':
-          if (!feed) return;
-          if (!LV.loggedIn) return showLogin(function () { if (PL === S) route(); });
-          var nextFav = !S.fav; S.fav = nextFav; syncFeedUI();
-          api('/api/favorite', { body: { id: d.id, add: nextFav } }).then(function () { LV.toast(nextFav ? '已加入追剧' : '已取消追剧'); }, function (er) {
-            if (PL === S) { S.fav = !nextFav; syncFeedUI(); }
+          if (!LV.loggedIn) return showLogin(function () { if (PL === S) syncFavUI(); });
+          var nextFav = !S.fav; S.fav = nextFav; syncFavUI();
+          api('/api/favorite', { body: { id: d.id, add: nextFav } }).then(function () {
+            LV.toast(nextFav ? (feed ? '已加入追剧' : '已加入收藏') : (feed ? '已取消追剧' : '已取消收藏'));
+          }, function (er) {
+            if (PL === S) { S.fav = !nextFav; syncFavUI(); }
             LV.toast((er && er.message) || '操作失败');
           });
           break;

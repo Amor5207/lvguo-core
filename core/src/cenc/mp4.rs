@@ -44,6 +44,7 @@ const T_SGPD: u32 = tag(b"sgpd");
 const T_SBGP: u32 = tag(b"sbgp");
 const T_SINF: u32 = tag(b"sinf");
 const T_FRMA: u32 = tag(b"frma");
+const T_HVCC: u32 = tag(b"hvcC");
 const T_FREE: u32 = tag(b"free");
 const T_MP4A: u32 = tag(b"mp4a");
 
@@ -101,6 +102,134 @@ fn boxes(d: &[u8], start: usize, end: usize) -> Vec<BoxRef> {
 
 fn find_box(d: &[u8], start: usize, end: usize, t: u32) -> Option<BoxRef> {
     boxes(d, start, end).into_iter().find(|b| b.typ == t)
+}
+
+/// 上游不少片源把 HEVC 的 general_level_idc 写成 186（Level 6.2），
+/// 与 540P/1080P 的实际画面完全不符。按等级过滤解码能力的播放器
+/// （Android Media3 等）会判定 NO_EXCEEDS_CAPABILITIES 而拒绝起播，
+/// 因此按分辨率重算一个可信等级，同时修正 hvcC 与内嵌 SPS。
+fn hevc_level_idc_for(width: u64, height: u64) -> u8 {
+    // (level_idc, MaxLumaPs, MaxLumaSr)；按 60fps 估算，宁高不低。
+    const LEVELS: &[(u8, u64, u64)] = &[
+        (30, 36_864, 552_960),
+        (60, 122_880, 3_686_400),
+        (63, 245_760, 7_372_800),
+        (90, 552_960, 16_588_800),
+        (93, 983_040, 33_177_600),
+        (120, 2_228_224, 66_846_720),
+        (123, 2_228_224, 133_693_440),
+        (150, 8_912_896, 267_386_880),
+        (153, 8_912_896, 534_773_760),
+        (156, 8_912_896, 1_069_547_520),
+        (180, 35_651_584, 1_069_547_520),
+        (183, 35_651_584, 2_139_095_040),
+        (186, 35_651_584, 4_278_190_080),
+    ];
+    let luma_ps = width.saturating_mul(height);
+    let luma_sr = luma_ps.saturating_mul(60);
+    for &(idc, max_ps, max_sr) in LEVELS {
+        if luma_ps <= max_ps && luma_sr <= max_sr {
+            return idc;
+        }
+    }
+    186
+}
+
+/// hvcC 内嵌 SPS 的 general_level_idc 位于 NAL 头之后的第 13 个 RBSP 字节
+/// （profile_tier_level 的第 12 字节）；扫描时需跳过防竞争字节 0x000003。
+fn patch_sps_level(d: &mut [u8], hvcc: BoxRef, level: u8) {
+    let p = hvcc.pay_start;
+    if p + 23 > hvcc.end {
+        return;
+    }
+    let arrays = d[p + 22] as usize;
+    let mut at = p + 23;
+    for _ in 0..arrays {
+        if at + 3 > hvcc.end {
+            return;
+        }
+        let nal_type = d[at] & 0x3f;
+        let count = u16::from_be_bytes([d[at + 1], d[at + 2]]) as usize;
+        at += 3;
+        for _ in 0..count {
+            if at + 2 > hvcc.end {
+                return;
+            }
+            let len = u16::from_be_bytes([d[at], d[at + 1]]) as usize;
+            at += 2;
+            if at + len > hvcc.end {
+                return;
+            }
+            if nal_type == 33 && len > 2 {
+                let mut i = at + 2;
+                let mut rbsp = 0usize;
+                while i < at + len {
+                    if rbsp == 12 {
+                        d[i] = level;
+                        return;
+                    }
+                    if i + 2 < at + len && d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 3 {
+                        i += 3;
+                        rbsp += 2;
+                        continue;
+                    }
+                    i += 1;
+                    rbsp += 1;
+                }
+            }
+            at += len;
+        }
+    }
+}
+
+fn patch_hevc_level(d: &mut [u8]) {
+    let Some(top) = find_box(d, 0, d.len(), T_MOOV) else {
+        return;
+    };
+    for trak in boxes(d, top.pay_start, top.end) {
+        if trak.typ != T_TRAK {
+            continue;
+        }
+        let Some(mdia) = find_box(d, trak.pay_start, trak.end, T_MDIA) else {
+            continue;
+        };
+        let Some(minf) = find_box(d, mdia.pay_start, mdia.end, T_MINF) else {
+            continue;
+        };
+        let Some(stbl) = find_box(d, minf.pay_start, minf.end, T_STBL) else {
+            continue;
+        };
+        let Some(stsd) = find_box(d, stbl.pay_start, stbl.end, T_STSD) else {
+            continue;
+        };
+        for entry in boxes(d, stsd.pay_start.saturating_add(8), stsd.end) {
+            // VisualSampleEntry 固定 78 字节（8 字节 SampleEntry + 70 字节扩展），
+            // 之后才是 hvcC 等子盒子；宽高在 payload +24/+26。
+            if !is_visual(entry.typ) || entry.pay_start + 78 > entry.end {
+                continue;
+            }
+            let width =
+                u16::from_be_bytes([d[entry.pay_start + 24], d[entry.pay_start + 25]]) as u64;
+            let height =
+                u16::from_be_bytes([d[entry.pay_start + 26], d[entry.pay_start + 27]]) as u64;
+            if width == 0 || height == 0 {
+                continue;
+            }
+            let Some(hvcc) = find_box(d, entry.pay_start + 78, entry.end, T_HVCC) else {
+                continue;
+            };
+            if hvcc.pay_start + 23 > hvcc.end {
+                continue;
+            }
+            let declared = d[hvcc.pay_start + 12];
+            let target = hevc_level_idc_for(width, height);
+            if declared <= target {
+                continue;
+            }
+            d[hvcc.pay_start + 12] = target;
+            patch_sps_level(d, hvcc, target);
+        }
+    }
 }
 
 struct Trak {
@@ -379,6 +508,7 @@ pub fn decrypt_mp4(data: &mut [u8], key: &[u8; 16]) -> Result<(), String> {
     for t in &traks {
         patch_stbl(data, t.stbl);
     }
+    patch_hevc_level(data);
     Ok(())
 }
 
@@ -439,6 +569,7 @@ impl CencIndex {
         for stbl in stbls {
             patch_stbl(&mut data, stbl);
         }
+        patch_hevc_level(&mut data);
         samples.sort_by_key(|s| s.off);
         Ok(Self {
             moov: data,
@@ -518,5 +649,64 @@ impl CencIndex {
         let s_idx = (a - offset) as usize;
         let e_idx = (b - offset) as usize;
         cipher.apply_keystream(&mut data[s_idx..e_idx]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bx(t: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut v = Vec::with_capacity(8 + payload.len());
+        v.extend_from_slice(&((8 + payload.len()) as u32).to_be_bytes());
+        v.extend_from_slice(t);
+        v.extend_from_slice(payload);
+        v
+    }
+
+    #[test]
+    fn hevc_level_matches_resolution() {
+        assert_eq!(hevc_level_idc_for(1922, 1080), 123);
+        assert_eq!(hevc_level_idc_for(962, 540), 93);
+        assert_eq!(hevc_level_idc_for(3840, 2160), 153);
+    }
+
+    #[test]
+    fn patches_bogus_hevc_level() {
+        // 最小 SPS：NAL 头 2 字节 + RBSP 13 字节（level 在 RBSP 第 13 字节）。
+        let mut sps = vec![
+            0x42, 0x01, 0x01, 0x01, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xBA,
+        ];
+        let mut hvcc_payload = vec![0u8; 23];
+        hvcc_payload[0] = 1;
+        hvcc_payload[1] = 1;
+        hvcc_payload[12] = 0xBA;
+        hvcc_payload[22] = 1; // 一个数组
+        hvcc_payload.push(0x21); // nal_unit_type = 33 (SPS)
+        hvcc_payload.extend_from_slice(&(1u16).to_be_bytes());
+        hvcc_payload.extend_from_slice(&(sps.len() as u16).to_be_bytes());
+        hvcc_payload.append(&mut sps);
+        let hvcc = bx(b"hvcC", &hvcc_payload);
+
+        let mut entry_payload = vec![0u8; 78];
+        entry_payload[24..26].copy_from_slice(&1922u16.to_be_bytes());
+        entry_payload[26..28].copy_from_slice(&1080u16.to_be_bytes());
+        entry_payload.extend_from_slice(&hvcc);
+        let entry = bx(b"hvc1", &entry_payload);
+
+        let mut stsd_payload = vec![0u8; 8];
+        stsd_payload[7] = 1;
+        stsd_payload.extend_from_slice(&entry);
+        let stsd = bx(b"stsd", &stsd_payload);
+        let stbl = bx(b"stbl", &stsd);
+        let minf = bx(b"minf", &stbl);
+        let mdia = bx(b"mdia", &minf);
+        let trak = bx(b"trak", &mdia);
+        let mut moov = bx(b"moov", &trak);
+
+        patch_hevc_level(&mut moov);
+        let hv = moov.windows(4).position(|w| w == b"hvcC").unwrap();
+        assert_eq!(moov[hv + 4 + 12], 123);
+        assert_eq!(moov[moov.len() - 1], 123);
     }
 }
