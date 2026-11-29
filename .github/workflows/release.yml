@@ -137,6 +137,7 @@ jobs:
         env:
           KIND: ${{ needs.test.outputs.kind }}
           VER: ${{ needs.test.outputs.version }}
+          CORE_VER: ${{ needs.test.outputs.core_version }}
         run: |
           mkdir -p out/pc out/web out/core
           if [[ "$KIND" != "core" ]]; then
@@ -160,7 +161,7 @@ jobs:
             lvguo-pc [--listen 127.0.0.1:0] [--data-dir PATH] [--browser] [--headless]
 
           三、核心热更新说明
-            自 3.0.0 起采用 Core（1.1.0）与 UI 彻底解耦架构。后续仅通过设置内「Core 更新」单文件热替换即可升级协议与解密核心；
+            自 3.0.0 起采用 Core（${CORE_VER}）与 UI 彻底解耦架构。后续仅通过设置内「Core 更新」单文件热替换即可升级协议与解密核心；
             如本地安装有 mpv，可解锁独立硬解播放与 GPU 着色器增强。
           EOF
             tar -czf "out/pc/LvguoPC-${VER}-linux-${{ matrix.deb_arch }}.tar.gz" -C out/pc "LvguoPC-${VER}-linux-${{ matrix.deb_arch }}.deb" "使用说明.txt"
@@ -252,6 +253,7 @@ jobs:
         env:
           KIND: ${{ needs.test.outputs.kind }}
           VER: ${{ needs.test.outputs.version }}
+          CORE_VER: ${{ needs.test.outputs.core_version }}
         run: |
           New-Item -ItemType Directory -Force -Path out/pc-stage-64, out/pc-stage-32, out/pc-dist, out/web/x64, out/web/x86, out/core | Out-Null
           if ($env:KIND -ne 'core') {
@@ -278,7 +280,7 @@ jobs:
             2. 安装向导会自动识别 64 位（x64）或 32 位（x86）系统并写入对应核心组件。
 
           二、功能提示
-            - 自 3.0.0 起采用 Core（1.1.0）与 UI 彻底解耦架构，后续协议修复只需在「设置 -> Core 更新」单文件热替换。
+            - 自 3.0.0 起采用 Core（$env:CORE_VER）与 UI 彻底解耦架构，后续协议修复只需在「设置 -> Core 更新」单文件热替换。
             - 若系统安装有 mpv，可在设置内切换外部播放器解锁独立硬解窗与着色器增强。
           "@ | Set-Content -Path "out/pc-dist/使用说明.txt" -Encoding UTF8
             Compress-Archive -Path "out/pc-dist/LvguoPC-Setup-$env:VER-win.exe", "out/pc-dist/使用说明.txt" -DestinationPath "out/pc-dist/LvguoPC-$env:VER-win.zip" -Force
@@ -609,10 +611,10 @@ jobs:
 
           - **Core 热更加载策略修正**：PC、Web 与 Android TV 统一改为比较热更 Core 与包内基线版本，仅当热更版本严格更高时启用；旧版本或同版本热更文件会自动清理，避免旧 Core 覆盖新客户端自带的核心。
           - **版本显示修正**：PC 设置页在 Core 状态缺少字段时不再固定显示 1.0.1，改为显示实际加载的 Core 版本。
-          - **Android TV Core 版本记录**：APK 内置基线 Core 版本，热更下载完成后记录待生效版本；无法确认版本的热更文件按旧版清理，同时保留 `.attempt` 防崩回退。
-          - **日志统一**：PC、Web 与 TV 的 Core 加载日志统一使用 `[lvguo-core]` 前缀，便于反馈时定位。
+          - **Android TV Core 版本记录**：APK 内置基线 Core 版本，热更下载完成后记录待生效版本；无法确认版本的热更文件按旧版清理，同时保留 \`.attempt\` 防崩回退。
+          - **日志统一**：PC、Web 与 TV 的 Core 加载日志统一使用 \`[lvguo-core]\` 前缀，便于反馈时定位。
 
-          > Core 版本保持 1.1.1，本次仅更新上层应用；已安装 3.1.1 的用户升级后，旧 `core_hot` 会被自动清理并回退到包内基线。
+          > Core 版本保持 1.1.1，本次仅更新上层应用；已安装 3.1.1 的用户升级后，旧 \`core_hot\` 会被自动清理并回退到包内基线。
 
           > 为避免浏览器拦截裸安装包，全部交付产物均已打包为 \`.zip\` 或 \`.tar.gz\` 压缩包，内部均附带 \`使用说明.txt\`，解压后按说明安装或运行即可。
 
