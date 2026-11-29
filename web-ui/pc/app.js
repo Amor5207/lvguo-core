@@ -2024,11 +2024,9 @@
       }
       return false;
     }
-    var tab = window.open(playUrl, '_blank');
-    if (tab) {
-      try { tab.focus(); } catch (_) {}
-      hideInlinePlayerOverlay();
-      return true;
+    if (LV.caps.desktop) {
+      var tab = window.open(playUrl, '_blank');
+      if (tab) { try { tab.focus(); } catch (_) {} hideInlinePlayerOverlay(); return true; }
     }
     return false;
   }
@@ -2266,7 +2264,7 @@
       '<div class="mid"><button class="big" data-a="toggle" title="播放 (空格)" aria-label="播放">' + ic('play', 'play') + '</button></div>' +
       '<div class="pbot">' + (feed ? '<div class="fd-info"><h2></h2><div class="fd-sub"></div><p class="fd-desc"></p></div>' : '') +
       '<div class="prog"><div class="r2"><div class="buf"></div><div class="fill"></div><div class="knob"></div></div><div class="tip">0:00</div></div>' +
-      '<div class="ctrl"><button class="cbtn plain pp" data-a="toggle" title="播放 / 暂停 (空格)" aria-label="播放 / 暂停">' + ic('pause') + '</button><button class="cbtn plain" data-a="prev" title="上一集 (P)" aria-label="上一集">' + ic('prev') + '</button><button class="cbtn plain" data-a="next" title="下一集 (N)" aria-label="下一集">' + ic('next') + '</button><span class="time">0:00 / 0:00</span><span class="sp"></span>' +
+      '<div class="ctrl"><button class="cbtn plain pp" data-a="toggle" title="播放 / 暂停 (空格)" aria-label="播放 / 暂停">' + ic('pause') + '</button><button class="cbtn plain" data-a="prev" title="上一集 (P)" aria-label="上一集">' + ic('prev') + '</button><button class="cbtn plain" data-a="next" title="下一集 (N)" aria-label="下一集">' + ic('next') + '</button><span class="time">0:00 / 0:00</span><form class="dm-send" autocomplete="off"><span class="dm-compose-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="4"/><path d="M8 21l3-4M8 9h8M8 12h5"/></svg></span><input class="dm-inp" type="text" maxlength="100" placeholder="发一条弹幕…" aria-label="发送弹幕"><button class="dm-sub" type="submit">发送</button></form><span class="sp"></span>' +
       (feed ? '<button class="cbtn plain" data-a="fav" title="追剧" aria-label="追剧">' + ic('heart') + '</button>' : '') +
       (LV.caps.download ? '<button class="cbtn plain" data-a="dl" title="下载剧集" aria-label="下载剧集">' + ic('download') + '</button>' : '') +
       '<button class="cbtn plain" data-a="dm" title="弹幕开关 (D)" aria-label="弹幕开关">' + ic('danmaku') + '</button><button class="cbtn plain" data-a="dmset" title="弹幕设置" aria-label="弹幕设置">' + ic('sliders') + '</button><button class="cbtn plain" data-a="vol" title="音量 (M 静音)" aria-label="音量">' + ic('volume') + '</button>' +
@@ -2277,7 +2275,11 @@
       (feed ? '<div class="fd-bar"><i></i></div>' : '') +
       '<div class="dock-backdrop"><aside class="dock" role="dialog" aria-modal="true" aria-label="选集与评论"><div class="dh"><div class="dseg"><i></i><button class="dtab on" data-dt="eps">选集</button><button class="dtab" data-dt="cm">评论</button></div><button class="cbtn plain" data-a="dock" title="关闭 (Esc)" aria-label="关闭">' + ic('close') + '</button></div><div class="db"></div></aside></div>';
     el.classList.toggle('dock-on', dockOn);
-    var stage = $('.stage', el), v = null, dm = new LV.Danmaku($('.dml', el)), db = $('.db', el);
+    var stage = $('.stage', el), v = null, db = $('.db', el);
+    var dm = new LV.Danmaku($('.dml', el), {
+      isLoggedIn: function () { return !!LV.loggedIn; },
+      onRequireLogin: function () { showLogin(function () { syncDmSendUI(); }); }
+    });
     var gpuFx = (LV.caps.desktop && LV.caps.gpuShaders && LV.supportsGpuEnhancement() && LV.GpuVideoFX) ? new LV.GpuVideoFX(stage) : null;
     var fdCover = $('.fd-cover', stage), fdBar = $('.fd-bar i', el);
     var S = { d: d, i: Math.max(0, Math.min(index, d.episodes.length - 1)), gears: [], quality: LV.get('quality'), activeQuality: LV.get('quality'), def: '', start: posMs / 1000, idle: 0, token: 0, tab: 'eps', cmN: 30, pre: null, browseDetail: d, browseSeasonID: d.id, seasonDetails: {}, seasonRequest: 0, browseLoading: false, recovery: { attempts: 0, timer: null, stable: null, stall: null },
@@ -2295,6 +2297,49 @@
       }
     }
     syncRateUI();
+    var dmForm = $('.dm-send', el), dmInp = $('.dm-inp', el), dmSub = $('.dm-sub', el);
+    function syncDmSendUI() {
+      if (!dmForm || !dmInp || !dmSub) return;
+      var logged = !!LV.loggedIn;
+      dmForm.classList.toggle('guest', !logged);
+      dmInp.readOnly = !logged;
+      dmInp.placeholder = logged ? '发一条弹幕…' : '登录后发弹幕';
+      dmSub.disabled = false;
+    }
+    syncDmSendUI();
+    api('/api/me').then(function (current) {
+      if (PL !== S) return;
+      me = current; LV.loggedIn = !!me.loggedIn; persist('me', me, 7 * 86400e3); renderAcct(); syncDmSendUI();
+    }).catch(function () {});
+    if (dmForm && dmInp && dmSub) {
+      dmForm.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        if (!LV.loggedIn) { ev.preventDefault(); showLogin(function () { syncDmSendUI(); }); }
+      });
+      dmInp.addEventListener('keydown', function (ev) { ev.stopPropagation(); });
+      dmForm.addEventListener('submit', async function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!LV.loggedIn) { showLogin(function () { syncDmSendUI(); }); return; }
+        var text = (dmInp.value || '').trim();
+        if (!text) return;
+        var ep = S.d && S.d.episodes && S.d.episodes[S.i];
+        if (!ep || !ep.vid) return;
+        dmSub.disabled = true;
+        try {
+          var offsetMs = Math.max(0, Math.round((v && Number.isFinite(v.currentTime) ? v.currentTime : 0) * 1000));
+          var res = await api('/api/danmaku/send', { body: { id: S.d.id, vid: ep.vid, text: text, offsetMs: offsetMs } });
+          dmInp.value = '';
+          LV.toast('已发送');
+          if (res && res.item) dm.push(res.item);
+          else dm.push({ text: text, offsetMs: offsetMs, isMine: true });
+        } catch (er) {
+          LV.toast((er && er.message) || '发送弹幕失败');
+        } finally {
+          syncDmSendUI();
+        }
+      });
+    }
     dm.config({ on: LV.get('danmaku'), op: LV.get('dmOpacity'), speed: LV.get('dmSpeed'), size: LV.get('dmSize'), area: LV.get('dmArea') });
     $('[data-a=dm]', el).classList.toggle('on', LV.get('danmaku'));
     if (!reuseHistory && !feed) window.history.pushState({ p: 1 }, '');
@@ -2800,7 +2845,7 @@
           rep.start(d.id, ep.vid, i, function () { return vv.currentTime; }, {title:d.title,cover:d.cover,episodeCount:d.episodes.length});
         };
         S.loadComments = function () { S.loadComments = null; dm.fetch(d.id, ep.vid, ep.duration).then(function () { S.cmLoading = false; if (tk === S.token) { dm.seek(v.currentTime || 0); if (S.tab === 'cm' && el.classList.contains('dock-on')) drawDock(); } }); };
-        if (S.tab === 'cm' && el.classList.contains('dock-on')) S.loadComments();
+        S.loadComments();
       } catch (e) { if (tk === S.token) autoRecover(tk); }
     }
     function autoRecover(tk) {
@@ -3427,7 +3472,7 @@
       var previousUID = me.profile && me.profile.uid;
       me = await api('/api/me');
       if (previousUID !== (me.profile && me.profile.uid)) { hist = []; recentPlayback.clear(); historyLoaded = false; ++historyRequest; }
-      LV.loggedIn = !!me.loggedIn; LV.dropCache(); renderAcct(); loadHistory();
+      LV.loggedIn = !!me.loggedIn; persist('me', me, 7 * 86400e3); LV.dropCache(); renderAcct(); loadHistory();
       if (then) then(); else route();
     }, function () { closeLoginFn = null; });
   }

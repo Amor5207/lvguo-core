@@ -145,6 +145,48 @@ pub struct CategoryOptions {
     pub boards: Vec<CatBoard>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DanmakuItem {
+    pub id: String,
+    pub text: String,
+    pub offset_ms: i64,
+    #[serde(default)]
+    pub likes: i64,
+    #[serde(default)]
+    pub plus_ones: i64,
+    #[serde(default)]
+    pub liked: bool,
+    #[serde(default)]
+    pub is_mine: bool,
+    #[serde(default = "default_danmaku_color")]
+    pub color: String,
+    #[serde(default = "default_danmaku_mode")]
+    pub mode: String,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+fn default_danmaku_color() -> String {
+    "#FFFFFF".to_string()
+}
+
+fn default_danmaku_mode() -> String {
+    "scroll".to_string()
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DanmakuPage {
+    pub items: Vec<DanmakuItem>,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub total: i64,
+    pub has_more: bool,
+    pub cursor: String,
+    pub next_ms: i64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Season {
@@ -348,6 +390,19 @@ impl Content {
         extra_query: &[(String, String)],
         extra_body: Option<&Value>,
     ) -> Result<Value, String> {
+        self.call_dynamic_api_ext(cookie, name, None, &[], extra_query, extra_body)
+            .await
+    }
+
+    async fn call_dynamic_api_ext(
+        &self,
+        cookie: &str,
+        name: &str,
+        path_override: Option<&str>,
+        extra_headers: &[(&str, &str)],
+        extra_query: &[(String, String)],
+        extra_body: Option<&Value>,
+    ) -> Result<Value, String> {
         let cfg = self
             .cfg
             .apis
@@ -415,12 +470,16 @@ impl Content {
             for (k, v) in &merged_q {
                 set_param(&mut p, k, v);
             }
-            let endpoint = format!("https://{host}{}", cfg.path);
+            let req_path = path_override.unwrap_or(cfg.path.as_str());
+            let endpoint = format!("https://{host}{req_path}");
             let signed = signer.sign_mobile_v5(&endpoint, &p, raw.as_deref(), now_ms(), None)?;
             let mut h = vec![
                 ("User-Agent".into(), LEGACY_UA.into()),
                 ("Accept".into(), "application/json".into()),
             ];
+            for (k, v) in extra_headers {
+                h.push(((*k).into(), (*v).into()));
+            }
             for (k, v) in signed.headers {
                 if raw.is_none()
                     && (k.eq_ignore_ascii_case("Content-Type") || k.eq_ignore_ascii_case("x-ss-stub"))
@@ -442,10 +501,14 @@ impl Content {
                             }
                             last = Some(m);
                         }
-                        Err(e) => last_err = Some(e),
+                        Err(e) => {
+                            last_err = Some(e);
+                        },
                     }
                 }
-                Err(e) => last_err = Some(e),
+                Err(e) => {
+                    last_err = Some(e);
+                },
             }
         }
         if let Some(m) = last {
@@ -1149,6 +1212,357 @@ impl Content {
             "next_offset": d["next_offset"],
             "has_more": d["has_more"],
         }))
+    }
+
+    /// 查询单页原生时间轴弹幕（按播放时间窗口分页）。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn danmaku_page(
+        &self,
+        cookie: &str,
+        series_id: &str,
+        ep_vid: &str,
+        start_ms: i64,
+        duration_ms: i64,
+        count: i32,
+        cursor: &str,
+        my_uid: &str,
+        owned_ids: &HashSet<String>,
+    ) -> Result<DanmakuPage, String> {
+        let series_id = series_id.trim();
+        let ep_vid = ep_vid.trim();
+        if !is_digits(series_id) || !is_digits(ep_vid) {
+            return Err("剧集或分集编号无效".into());
+        }
+        let mut cur_start = start_ms.max(0);
+        let mut cur_dur = duration_ms;
+        let mut raw_cursor = String::new();
+        if !cursor.trim().is_empty() {
+            let decoded = decode_danmaku_cursor(cursor.trim())?;
+            if decoded.e != ep_vid {
+                return Err("弹幕分页游标与当前分集不匹配".into());
+            }
+            cur_start = decoded.t.max(0);
+            cur_dur = decoded.d;
+            raw_cursor = decoded.n;
+        } else if cur_dur <= 0 {
+            cur_dur = self
+                .cached_episode_duration_ms(series_id, ep_vid)
+                .unwrap_or(DANMAKU_FALLBACK_DURATION_MS);
+        }
+        if cur_dur > 0 && cur_start >= cur_dur {
+            return Ok(DanmakuPage {
+                items: Vec::new(),
+                start_ms: cur_start,
+                end_ms: cur_dur,
+                total: 0,
+                has_more: false,
+                cursor: String::new(),
+                next_ms: 0,
+            });
+        }
+
+        let page_count = if count <= 0 { 90 } else { count.clamp(1, 200) };
+        let body = serde_json::json!({
+            "count": page_count,
+            "cursor": raw_cursor,
+            "group_id": ep_vid,
+            "business_param": {
+                "book_id": series_id,
+                "start_offset_time": cur_start,
+                "playlet_item_duration": cur_dur.clamp(1000, DANMAKU_MAX_DURATION_MS),
+                "need_danmaku_guide_type": [1, 3, 4, 2]
+            }
+        });
+        let path_tpl = self
+            .cfg
+            .apis
+            .get("danmaku_list")
+            .map(|c| c.path.as_str())
+            .unwrap_or("/novel/commentapi/comment/list/{ep}/v1/");
+        let path = path_tpl.replace("{ep}", ep_vid);
+        let m = self
+            .call_dynamic_api_ext(
+                cookie,
+                "danmaku_list",
+                Some(&path),
+                DANMAKU_HEADERS,
+                &[],
+                Some(&body),
+            )
+            .await?;
+        let parsed = parse_danmaku_response(&m, ep_vid, my_uid, owned_ids)?;
+        let mut out = DanmakuPage {
+            items: parsed.items,
+            start_ms: if parsed.start_ms == 0 && parsed.end_ms == 0 {
+                cur_start
+            } else {
+                parsed.start_ms
+            },
+            end_ms: parsed.end_ms,
+            total: parsed.total,
+            has_more: false,
+            cursor: String::new(),
+            next_ms: 0,
+        };
+        if let Some(next_ms) = parsed.next_ms {
+            if parsed.has_more != Some(false) && next_ms > cur_start && (cur_dur <= 0 || next_ms < cur_dur) {
+                out.has_more = true;
+                out.next_ms = next_ms;
+                out.cursor = encode_danmaku_cursor(&DanmakuCursor {
+                    e: ep_vid.to_string(),
+                    d: cur_dur,
+                    t: next_ms,
+                    n: parsed.raw_cursor,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// 自动翻页拉取单集全部时间轴弹幕（按 offsetMs 排序并去重）。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn danmaku_all(
+        &self,
+        cookie: &str,
+        series_id: &str,
+        ep_vid: &str,
+        start_ms: i64,
+        duration_ms: i64,
+        my_uid: &str,
+        owned_ids: &HashSet<String>,
+    ) -> Result<DanmakuPage, String> {
+        let mut cursor = String::new();
+        let mut all_items: Vec<DanmakuItem> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut total: i64 = 0;
+        let mut first_start: Option<i64> = None;
+        let mut last_end: i64 = 0;
+        let mut empty_streak = 0usize;
+
+        for page_idx in 0..DANMAKU_MAX_PAGES {
+            let page = self
+                .danmaku_page(
+                    cookie,
+                    series_id,
+                    ep_vid,
+                    if page_idx == 0 { start_ms } else { 0 },
+                    if page_idx == 0 { duration_ms } else { 0 },
+                    200,
+                    &cursor,
+                    my_uid,
+                    owned_ids,
+                )
+                .await?;
+            if first_start.is_none() {
+                first_start = Some(page.start_ms);
+            }
+            if page.end_ms > last_end {
+                last_end = page.end_ms;
+            }
+            if page.total > total {
+                total = page.total;
+            }
+            if page.items.is_empty() {
+                empty_streak += 1;
+            } else {
+                empty_streak = 0;
+                for it in page.items {
+                    if !it.id.is_empty() && !seen.insert(it.id.clone()) {
+                        continue;
+                    }
+                    all_items.push(it);
+                    if all_items.len() >= DANMAKU_MAX_ITEMS {
+                        break;
+                    }
+                }
+            }
+            if !page.has_more
+                || page.cursor.is_empty()
+                || all_items.len() >= DANMAKU_MAX_ITEMS
+                || empty_streak >= DANMAKU_MAX_EMPTY_PAGES
+            {
+                break;
+            }
+            cursor = page.cursor;
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+        all_items.sort_by_key(|x| x.offset_ms);
+        Ok(DanmakuPage {
+            items: all_items,
+            start_ms: first_start.unwrap_or(start_ms.max(0)),
+            end_ms: last_end,
+            total,
+            has_more: false,
+            cursor: String::new(),
+            next_ms: 0,
+        })
+    }
+
+    /// 弹幕点赞 / 取消点赞（需要登录态 Cookie）。
+    pub async fn danmaku_like(
+        &self,
+        cookie: &str,
+        comment_id: &str,
+        liked: bool,
+    ) -> Result<Value, String> {
+        let comment_id = comment_id.trim();
+        if !is_digits(comment_id) {
+            return Err("弹幕编号无效".into());
+        }
+        if cookie.trim().is_empty() {
+            return Err("请先登录红果账号后再点赞弹幕".into());
+        }
+        let body = serde_json::json!({
+            "action_type": if liked { 8 } else { 9 },
+            "object_id": comment_id,
+            "object_type": 2,
+            "comment_type": 20,
+            "business_param": {}
+        });
+        let m = self
+            .call_dynamic_api_ext(
+                cookie,
+                "danmaku_action",
+                None,
+                DANMAKU_HEADERS,
+                &[],
+                Some(&body),
+            )
+            .await?;
+        let code = jnum(&m["code"]) as i64;
+        if code == 103006 {
+            return Err("登录态已失效，请重新登录".into());
+        }
+        if code != 0 {
+            let msg = jstr(&m["message"]);
+            return Err(if msg.is_empty() {
+                format!("弹幕点赞操作失败（code={code}）")
+            } else {
+                msg
+            });
+        }
+        Ok(serde_json::json!({
+            "ok": true,
+            "id": comment_id,
+            "liked": liked
+        }))
+    }
+
+    /// 发送一条带时间轴位置的原生弹幕（需要登录态 Cookie）。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn danmaku_send(
+        &self,
+        cookie: &str,
+        series_id: &str,
+        ep_vid: &str,
+        text: &str,
+        offset_ms: i64,
+        color: &str,
+        mode: &str,
+    ) -> Result<DanmakuItem, String> {
+        let series_id = series_id.trim();
+        let ep_vid = ep_vid.trim();
+        let clean_text = clean_danmaku_text(text);
+        if !is_digits(series_id) || !is_digits(ep_vid) {
+            return Err("剧集或分集编号无效".into());
+        }
+        if cookie.trim().is_empty() {
+            return Err("请先登录红果账号后再发送弹幕".into());
+        }
+        if clean_text.is_empty() {
+            return Err("弹幕内容不能为空".into());
+        }
+        if clean_text.chars().count() > 100 {
+            return Err("弹幕内容不能超过 100 字".into());
+        }
+        let pos_ms = offset_ms.max(0);
+        let norm_color = normalize_danmaku_color_str(color);
+        let norm_mode = normalize_danmaku_mode_str(mode);
+        let body = serde_json::json!({
+            "group_id": ep_vid,
+            "text": clean_text,
+            "rich_text": [],
+            "business_param": {
+                "book_id": series_id,
+                "ignore_urge_rule": false,
+                "shark_param": {"enter_from": "MainFragmentActivity", "previous_page": "", "page_list": "MainFragmentActivity", "type": "short_play", "aid": "8662"},
+                "offset_time": pos_ms,
+                "offset": pos_ms,
+                "color": norm_color,
+                "danmaku_type": if norm_mode == "top" { 2 } else if norm_mode == "bottom" { 3 } else { 1 }
+            }
+        });
+        let m = self
+            .call_dynamic_api_ext(
+                cookie,
+                "danmaku_add",
+                None,
+                DANMAKU_HEADERS,
+                &[],
+                Some(&body),
+            )
+            .await?;
+        if m.get("code").is_none() {
+            return Err("上游未确认提交结果，请先刷新检查，避免重复发送".into());
+        }
+        let code = jnum(&m["code"]) as i64;
+        let base_code = jnum(&m["BaseResp"]["StatusCode"]) as i64;
+        if code == 0 && base_code != 0 {
+            return Err("上游未确认提交结果，请先刷新检查，避免重复发送".into());
+        }
+        if code == 103006 {
+            return Err("登录态已失效，请重新登录".into());
+        }
+        if code != 0 {
+            let msg = jstr(&m["message"]);
+            return Err(if msg.is_empty() {
+                format!("发送弹幕失败（code={code}）")
+            } else {
+                msg
+            });
+        }
+        let d = &m["data"];
+        let c = if d["comment_info"].is_object() {
+            &d["comment_info"]
+        } else if d["comment"].is_object() {
+            &d["comment"]
+        } else {
+            d
+        };
+        let id = first_val_str(&[
+            &c["comment_id"],
+            &d["comment_id"],
+        ]);
+        if !is_digits(&id) || id == "0" {
+            return Err("弹幕提交结果缺少确认编号，请先刷新检查，避免重复发送".into());
+        }
+        let created_at = {
+            let ts = jnum(&c["common"]["create_timestamp"]) as i64;
+            if ts > 0 { ts } else { now_ms() / 1000 }
+        };
+        Ok(DanmakuItem {
+            id,
+            text: clean_text,
+            offset_ms: pos_ms,
+            likes: 0,
+            plus_ones: 0,
+            liked: false,
+            is_mine: true,
+            color: norm_color,
+            mode: norm_mode,
+            created_at,
+        })
+    }
+
+    fn cached_episode_duration_ms(&self, series_id: &str, ep_vid: &str) -> Option<i64> {
+        if let Some(CacheVal::Detail(d)) = self.get_cached(&format!("detail:{series_id}")) {
+            for ep in &d.episodes {
+                if ep.vid == ep_vid && ep.duration > 0 {
+                    return Some((ep.duration as i64) * 1000 + 1000);
+                }
+            }
+        }
+        None
     }
 
     pub async fn search(&self, acct: &Account, query: &str, page: i32) -> Result<SearchResult, String> {
@@ -2377,4 +2791,431 @@ fn extract_comment_rows(d: &Value) -> Vec<Value> {
 fn _unused_content_keep() {
     let _ = build_http_client;
     let _ = check_ok;
+}
+
+
+const DANMAKU_FALLBACK_DURATION_MS: i64 = 60 * 60 * 1000;
+const DANMAKU_MAX_DURATION_MS: i64 = 24 * 60 * 60 * 1000;
+const DANMAKU_MAX_PAGES: usize = 40;
+const DANMAKU_MAX_ITEMS: usize = 3000;
+const DANMAKU_MAX_EMPTY_PAGES: usize = 5;
+const DANMAKU_HEADERS: &[(&str, &str)] = &[
+    ("Comment-Source", "601"),
+    ("Server-Channel", "1000"),
+    ("Sdk-Version", "2"),
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DanmakuCursor {
+    e: String,
+    d: i64,
+    t: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    n: String,
+}
+
+fn encode_danmaku_cursor(c: &DanmakuCursor) -> String {
+    let raw = serde_json::to_vec(c).unwrap_or_default();
+    format!("m1.{}", URL_SAFE_NO_PAD.encode(raw))
+}
+
+fn decode_danmaku_cursor(token: &str) -> Result<DanmakuCursor, String> {
+    let payload = token
+        .strip_prefix("m1.")
+        .ok_or_else(|| "弹幕分页游标无效".to_string())?;
+    let raw = URL_SAFE_NO_PAD
+        .decode(payload)
+        .map_err(|_| "弹幕分页游标无效".to_string())?;
+    let c: DanmakuCursor =
+        serde_json::from_slice(&raw).map_err(|_| "弹幕分页游标无效".to_string())?;
+    if !is_digits(&c.e) || c.t <= 0 || c.d <= 0 {
+        return Err("弹幕分页游标无效".to_string());
+    }
+    Ok(c)
+}
+
+struct ParsedDanmakuPage {
+    items: Vec<DanmakuItem>,
+    start_ms: i64,
+    end_ms: i64,
+    total: i64,
+    has_more: Option<bool>,
+    next_ms: Option<i64>,
+    raw_cursor: String,
+}
+
+
+fn first_val_str(vals: &[&Value]) -> String {
+    for v in vals {
+        let s = jstr(v);
+        if !s.trim().is_empty() {
+            return s;
+        }
+    }
+    String::new()
+}
+
+fn clean_danmaku_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        let code = ch as u32;
+        if code < 0x20 || code == 0x7f || ch == '\u{2028}' || ch == '\u{2029}' {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    out.trim().to_string()
+}
+
+fn normalize_danmaku_color(val: Option<&Value>) -> String {
+    let Some(v) = val else {
+        return "#FFFFFF".to_string();
+    };
+    if let Some(n) = v.as_i64() {
+        if n >= 0 {
+            return format!("#{:06X}", n & 0xFFFFFF);
+        }
+        return "#FFFFFF".to_string();
+    }
+    if let Some(s) = v.as_str() {
+        return normalize_danmaku_color_str(s);
+    }
+    "#FFFFFF".to_string()
+}
+
+fn normalize_danmaku_color_str(s: &str) -> String {
+    let t = s.trim();
+    if t.is_empty() {
+        return "#FFFFFF".to_string();
+    }
+    if t.len() == 7 && t.starts_with('#') && t[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
+        return t.to_ascii_uppercase();
+    }
+    if t.len() == 4 && t.starts_with('#') && t[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
+        let b = t.as_bytes();
+        return format!(
+            "#{}{}{}{}{}{}",
+            b[1] as char, b[1] as char, b[2] as char, b[2] as char, b[3] as char, b[3] as char
+        )
+        .to_ascii_uppercase();
+    }
+    if let Some(hex_s) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        if let Ok(n) = u64::from_str_radix(hex_s, 16) {
+            return format!("#{:06X}", n & 0xFFFFFF);
+        }
+    }
+    if let Ok(n) = t.parse::<u64>() {
+        return format!("#{:06X}", n & 0xFFFFFF);
+    }
+    "#FFFFFF".to_string()
+}
+
+fn normalize_danmaku_mode_str(s: &str) -> String {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "top" | "2" | "fix_top" | "顶部" => "top".to_string(),
+        "bottom" | "3" | "fix_bottom" | "底部" => "bottom".to_string(),
+        _ => "scroll".to_string(),
+    }
+}
+
+fn extract_danmaku_mode(holders: &[&Value]) -> String {
+    for h in holders {
+        if !h.is_object() {
+            continue;
+        }
+        for k in ["mode", "danmaku_type", "position", "fix_type", "danmaku_position"] {
+            if let Some(v) = h.get(k) {
+                if !v.is_null() {
+                    let token = jstr(v);
+                    if !token.is_empty() {
+                        let m = normalize_danmaku_mode_str(&token);
+                        if m != "scroll" {
+                            return m;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    "scroll".to_string()
+}
+
+fn extract_danmaku_color(holders: &[&Value]) -> String {
+    for h in holders {
+        if !h.is_object() {
+            continue;
+        }
+        for k in ["color", "font_color", "text_color", "col"] {
+            if let Some(v) = h.get(k) {
+                if !v.is_null() {
+                    return normalize_danmaku_color(Some(v));
+                }
+            }
+        }
+    }
+    "#FFFFFF".to_string()
+}
+
+fn parse_optional_bool(v: &Value) -> Option<bool> {
+    if let Some(b) = v.as_bool() {
+        return Some(b);
+    }
+    if let Some(n) = v.as_i64() {
+        return Some(n != 0);
+    }
+    if let Some(s) = v.as_str() {
+        let t = s.trim().to_ascii_lowercase();
+        if matches!(t.as_str(), "1" | "true" | "yes") {
+            return Some(true);
+        }
+        if matches!(t.as_str(), "0" | "false" | "no") {
+            return Some(false);
+        }
+    }
+    None
+}
+
+fn parse_optional_i64(v: &Value) -> Option<i64> {
+    if let Some(n) = v.as_i64() {
+        return Some(n);
+    }
+    if let Some(n) = v.as_u64() {
+        return i64::try_from(n).ok();
+    }
+    if let Some(f) = v.as_f64() {
+        if f.is_finite() {
+            return Some(f as i64);
+        }
+    }
+    if let Some(s) = v.as_str() {
+        return s.trim().parse::<i64>().ok();
+    }
+    None
+}
+
+fn parse_danmaku_response(
+    payload: &Value,
+    ep_vid: &str,
+    my_uid: &str,
+    owned_ids: &HashSet<String>,
+) -> Result<ParsedDanmakuPage, String> {
+    let code = jnum(&payload["code"]) as i64;
+    if code != 0 {
+        let msg = jstr(&payload["message"]);
+        return Err(if msg.is_empty() {
+            format!("弹幕接口拒绝请求（code={code}）")
+        } else {
+            msg
+        });
+    }
+    let data = &payload["data"];
+    if !data.is_object() {
+        return Ok(ParsedDanmakuPage {
+            items: Vec::new(),
+            start_ms: 0,
+            end_ms: 0,
+            total: 0,
+            has_more: Some(false),
+            next_ms: None,
+            raw_cursor: String::new(),
+        });
+    }
+
+    let mut next_ms = parse_optional_i64(&data["extra"]["next_query_danmaku_list_time"]);
+    let info = &data["common_list_info"];
+    let has_more = parse_optional_bool(&info["has_more"]);
+    let raw_cursor = if let Some(s) = info["cursor"].as_str() {
+        s.to_string()
+    } else if info["cursor"].is_object() {
+        serde_json::to_string(&info["cursor"]).unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    let mut start_ms: i64 = 0;
+    let mut end_ms: i64 = 0;
+    let mut total: i64 = 0;
+    if let Ok(cur_obj) = serde_json::from_str::<Value>(&raw_cursor) {
+        if cur_obj.is_object() {
+            start_ms = parse_optional_i64(&cur_obj["start_offset_time"]).unwrap_or(0);
+            end_ms = parse_optional_i64(&cur_obj["end_offset_time"]).unwrap_or(0);
+            total = parse_optional_i64(&cur_obj["danmaku_count"]).unwrap_or(0);
+            for k in ["end_offset_time", "next_offset_time", "offset"] {
+                if let Some(cand) = parse_optional_i64(&cur_obj[k]) {
+                    if next_ms.is_none_or(|cur| cand > cur) {
+                        next_ms = Some(cand);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    if has_more == Some(false) {
+        next_ms = None;
+    }
+    if next_ms.is_some_and(|n| n <= 0) {
+        next_ms = None;
+    }
+
+    let mut items = Vec::new();
+    if let Some(rows) = data["data_list"].as_array() {
+        for row in rows {
+            let c = &row["comment"];
+            if !c.is_object() {
+                continue;
+            }
+            let common = &c["common"];
+            let gid = jstr(&common["group_id"]);
+            if !gid.is_empty() && !ep_vid.is_empty() && gid != ep_vid {
+                continue;
+            }
+            if !common["status"].is_null() && jstr(&common["status"]) != "1" {
+                continue;
+            }
+            let expand = &c["expand"];
+            let offset_ms = match parse_optional_i64(&expand["offset_time"])
+                .or_else(|| parse_optional_i64(&c["offset_time"]))
+            {
+                Some(v) if v >= 0 => v,
+                _ => continue,
+            };
+            let text = clean_danmaku_text(&jstr(&common["content"]["text"]));
+            if text.is_empty() || text.chars().count() > 200 {
+                continue;
+            }
+            let id = jstr(&c["comment_id"]);
+            let likes = parse_optional_i64(&c["stat"]["digg_count"]).unwrap_or(0).max(0);
+            let plus_ones = parse_optional_i64(&c["stat"]["add_one_count"]).unwrap_or(0).max(0);
+            let liked = parse_optional_bool(&c["user_action"]["user_digg"]).unwrap_or(false);
+            let author_uid = first_val_str(&[
+                &common["user_info"]["base_info"]["user_id"],
+                &common["user_info"]["user_id"],
+                &c["user_id"],
+            ]);
+            let is_mine = (!my_uid.is_empty() && author_uid == my_uid)
+                || (!id.is_empty() && owned_ids.contains(&id));
+            let created_at = parse_optional_i64(&common["create_timestamp"]).unwrap_or(0).max(0);
+            let color = extract_danmaku_color(&[&common["content"], common, expand, c]);
+            let mode = extract_danmaku_mode(&[row, c, expand]);
+            items.push(DanmakuItem {
+                id,
+                text,
+                offset_ms,
+                likes,
+                plus_ones,
+                liked,
+                is_mine,
+                color,
+                mode,
+                created_at,
+            });
+        }
+    }
+    items.sort_by_key(|x| x.offset_ms);
+    Ok(ParsedDanmakuPage {
+        items,
+        start_ms,
+        end_ms,
+        total,
+        has_more,
+        next_ms,
+        raw_cursor,
+    })
+}
+
+#[cfg(test)]
+mod danmaku_tests {
+    use super::*;
+
+    #[test]
+    fn parse_danmaku_window_and_sort_and_ownership() {
+        let raw = serde_json::json!({
+            "code": 0,
+            "data": {
+                "common_list_info": {
+                    "cursor": "{\"start_offset_time\":0,\"end_offset_time\":30000,\"danmaku_count\":8093}",
+                    "has_more": true
+                },
+                "extra": { "next_query_danmaku_list_time": 30000 },
+                "data_list": [
+                    {
+                        "data_type": 4,
+                        "comment": {
+                            "comment_id": "7100000000002102",
+                            "common": {
+                                "status": 1,
+                                "content": { "text": "高能预警" },
+                                "create_timestamp": 1787839400,
+                                "user_info": { "base_info": { "user_id": "998877" } }
+                            },
+                            "expand": { "offset_time": 12500 },
+                            "stat": { "digg_count": 42, "add_one_count": 5 },
+                            "user_action": { "user_digg": true }
+                        }
+                    },
+                    {
+                        "data_type": 4,
+                        "comment": {
+                            "comment_id": "7100000000002101",
+                            "common": {
+                                "status": 1,
+                                "content": { "text": "前排打卡" },
+                                "create_timestamp": 1787839345
+                            },
+                            "expand": { "offset_time": 329 },
+                            "stat": { "digg_count": 15, "add_one_count": 7 }
+                        }
+                    },
+                    {
+                        "data_type": 4,
+                        "comment": {
+                            "comment_id": "7100000000002103",
+                            "common": { "status": 1, "content": { "text": "   " } },
+                            "expand": { "offset_time": 20000 }
+                        }
+                    }
+                ]
+            }
+        });
+        let mut owned = HashSet::new();
+        owned.insert("7100000000002101".to_string());
+        let parsed = parse_danmaku_response(&raw, "7100000000000201", "998877", &owned).unwrap();
+        assert_eq!(parsed.items.len(), 2);
+        assert_eq!(parsed.items[0].id, "7100000000002101");
+        assert_eq!(parsed.items[0].offset_ms, 329);
+        assert_eq!(parsed.items[0].likes, 15);
+        assert!(parsed.items[0].is_mine);
+        assert!(!parsed.items[0].liked);
+
+        assert_eq!(parsed.items[1].id, "7100000000002102");
+        assert_eq!(parsed.items[1].offset_ms, 12500);
+        assert_eq!(parsed.items[1].likes, 42);
+        assert!(parsed.items[1].liked);
+        assert!(parsed.items[1].is_mine);
+        assert_eq!(parsed.total, 8093);
+        assert_eq!(parsed.next_ms, Some(30000));
+    }
+
+    #[test]
+    fn danmaku_cursor_roundtrip_and_color_norm() {
+        let cur = DanmakuCursor {
+            e: "7100000000000201".to_string(),
+            d: 96000,
+            t: 30000,
+            n: "{\"end_offset_time\":30000}".to_string(),
+        };
+        let tok = encode_danmaku_cursor(&cur);
+        assert!(tok.starts_with("m1."));
+        let dec = decode_danmaku_cursor(&tok).unwrap();
+        assert_eq!(dec.e, cur.e);
+        assert_eq!(dec.d, cur.d);
+        assert_eq!(dec.t, cur.t);
+        assert_eq!(dec.n, cur.n);
+        assert!(decode_danmaku_cursor("bad.token").is_err());
+
+        assert_eq!(normalize_danmaku_color_str("#f0a"), "#FF00AA");
+        assert_eq!(normalize_danmaku_color_str("16711680"), "#FF0000");
+        assert_eq!(normalize_danmaku_color_str(""), "#FFFFFF");
+    }
 }

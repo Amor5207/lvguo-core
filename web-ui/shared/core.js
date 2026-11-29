@@ -242,57 +242,162 @@
     });
   };
 
-  // ------------------------------------------------------------ 弹幕（取自本集真实评论，按集时长铺开）
-  LV.Danmaku = function (layer) {
+  // ------------------------------------------------------------ 弹幕（优先原生时间轴弹幕，支持悬停暂停单条、点赞/取消点赞与发送）
+  var DM_THUMB_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10v10H4a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h3Zm3 10h7a2 2 0 0 0 2-1.6l1.1-5.5a2 2 0 0 0-2-2.4H14V6a2 2 0 0 0-2-2l-1 4-2 2v10Z"/></svg>';
+
+  LV.Danmaku = function (layer, hooks) {
     this.raw = [];
-    var items = [], next = 0, lanes = [], live = [], playing = false, fetchGen = 0, cfg = { on: true, op: 0.85, speed: 1, size: 1, area: 1 };
+    var items = [], next = 0, lanes = [], live = [], playing = false, fetchGen = 0;
+    var cfg = { on: true, op: 0.85, speed: 1, size: 1, area: 1 };
+    var opt = hooks || {};
     var self = this;
+
+    this.setHooks = function (h) { opt = Object.assign({}, opt, h || {}); };
     this.config = (c) => { Object.assign(cfg, c); layer.style.opacity = cfg.on ? cfg.op : 0; layer.style.visibility = cfg.on ? 'visible' : 'hidden'; };
+
+    function normalizeItem(x, i, total, d) {
+      var hasOffset = typeof x.offsetMs === 'number' && x.offsetMs >= 0;
+      return {
+        id: x.id ? String(x.id) : '',
+        t: hasOffset ? x.offsetMs / 1000 : (i + 0.5) * d / Math.max(1, total) * 0.96,
+        offsetMs: hasOffset ? x.offsetMs : Math.round(((i + 0.5) * d / Math.max(1, total) * 0.96) * 1000),
+        text: x.text || '',
+        likes: Math.max(0, Number(x.likes) || 0),
+        liked: !!x.liked,
+        isMine: !!x.isMine,
+        color: x.color || '#FFFFFF',
+        avatar: x.avatar || '',
+        native: hasOffset || !!x.id
+      };
+    }
+
     this.load = function (list, duration) {
       items = []; next = 0; live.forEach((a) => { a.el.remove(); }); live = []; lanes = []; layer.innerHTML = '';
-      list = (list || []).filter((x) => x.text && x.text.length <= 40);
+      list = (list || []).filter((x) => x.text && x.text.length <= 100);
       var d = Math.max(30, duration || 120);
-      items = list.map((x, i) => ({ t: (i + 0.5) * d / Math.max(1, list.length) * 0.96, text: x.text, avatar: x.avatar }));
+      items = list.map((x, i) => normalizeItem(x, i, list.length, d)).sort((a, b) => a.t - b.t);
     };
+
     this.clear = function () { fetchGen++; items = []; next = 0; live.forEach((a) => { a.el.remove(); }); live = []; lanes = []; layer.innerHTML = ''; };
     this.seek = function (t) { next = items.findIndex((x) => x.t >= t); if (next < 0) next = items.length; live.forEach((a) => a.el.remove()); live = []; lanes = []; };
-    this.setPlaying = function (p) { playing = p; live.forEach((a) => (p ? a.anim.play() : a.anim.pause())); };
+    this.setPlaying = function (p) {
+      playing = p;
+      live.forEach((a) => {
+        if (p) { if (!a.hovered) a.anim.play(); }
+        else a.anim.pause();
+      });
+    };
     this.tick = function (t) {
       if (!cfg.on || !playing) return;
       while (next < items.length && items[next].t <= t) { if (t - items[next].t < 3) emit(items[next]); next++; }
     };
-    function emit(it) {
+
+    this.push = function (rawItem) {
+      if (!rawItem || !rawItem.text) return;
+      var it = normalizeItem(rawItem, items.length, items.length + 1, 120);
+      it.isMine = true;
+      self.raw.push(it);
+      if (cfg.on) emit(it, true);
+    };
+
+    function isLoggedIn() {
+      return typeof opt.isLoggedIn === 'function' ? !!opt.isLoggedIn() : !!LV.loggedIn;
+    }
+
+    function emit(it, force) {
       var W = layer.clientWidth, H = layer.clientHeight;
       if (!W || !H) return;
-      var lh = Math.round(34 * cfg.size), n = Math.max(1, Math.floor(H * (cfg.area || 1) / lh)), now = performance.now();
+      var lh = Math.round(36 * cfg.size), n = Math.max(1, Math.floor(H * (cfg.area || 1) / lh)), now = performance.now();
       var lane = -1;
       for (var i = 0; i < n; i++) if (!lanes[i] || lanes[i] < now) { lane = i; break; }
-      if (lane < 0) return;
+      var delay = 0;
+      if (lane < 0) { lane = lanes.indexOf(Math.min.apply(Math, lanes)); delay = Math.max(0, lanes[lane] - now); if (delay > 3000 && !force) return; if (force) delay = 0; }
+
       var el = document.createElement('div');
-      el.className = 'dm';
-      el.style.cssText = 'top:' + (lane * lh + 6) + 'px;font-size:' + Math.round(20 * cfg.size) + 'px';
-      el.innerHTML = LV.emojiHTML(it.text);   // 表情码渲染成图片，不再是一串 [xx]
+      el.className = 'dm' + (it.isMine ? ' mine' : '');
+      el.style.top = (lane * lh + 6) + 'px';
+      el.style.fontSize = Math.round(20 * cfg.size) + 'px';
+      if (it.color && it.color !== '#FFFFFF') el.style.color = it.color;
+
+      var txt = document.createElement('span');
+      txt.className = 'dm-txt';
+      txt.innerHTML = LV.emojiHTML(it.text);
+      el.appendChild(txt);
+
+      if (it.id) {
+        var likeBtn = document.createElement('button');
+        likeBtn.type = 'button';
+        likeBtn.className = 'dm-act dm-like' + (it.liked ? ' on' : '') + (it.likes > 0 ? '' : ' zero');
+        likeBtn.title = it.liked ? '取消点赞' : '点赞弹幕';
+        likeBtn.setAttribute('aria-label', likeBtn.title);
+        likeBtn.innerHTML = DM_THUMB_SVG + '<span class="dm-cnt">' + (it.likes > 0 ? it.likes : '') + '</span>';
+        likeBtn.addEventListener('click', async function (ev) {
+          ev.stopPropagation();
+          ev.preventDefault();
+          if (!isLoggedIn()) {
+            if (typeof opt.onRequireLogin === 'function') opt.onRequireLogin();
+            else LV.toast('请先登录后再点赞弹幕');
+            return;
+          }
+          if (likeBtn.disabled) return;
+          likeBtn.disabled = true;
+          var want = !it.liked;
+          try {
+            if (typeof opt.onLike === 'function') {
+              await opt.onLike(it, want);
+            } else {
+              await LV.api('/api/danmaku/like', { body: { commentId: it.id, liked: want } });
+            }
+            it.liked = want;
+            it.likes = Math.max(0, (it.likes || 0) + (want ? 1 : -1));
+            likeBtn.classList.toggle('on', it.liked);
+            likeBtn.classList.toggle('zero', it.likes <= 0);
+            likeBtn.title = it.liked ? '取消点赞' : '点赞弹幕';
+            likeBtn.querySelector('.dm-cnt').textContent = it.likes > 0 ? String(it.likes) : '';
+          } catch (er) {
+            LV.toast((er && er.message) || '操作失败');
+          } finally {
+            likeBtn.disabled = false;
+          }
+        });
+        el.appendChild(likeBtn);
+
+      }
+
       layer.appendChild(el);
       var w = el.offsetWidth, dist = W + w, dur = 9000 / cfg.speed * (0.8 + dist / 1800);
-      lanes[lane] = now + (w + 40) / dist * dur;
-      var anim = el.animate([{ transform: 'translateX(' + W + 'px)' }, { transform: 'translateX(-' + w + 'px)' }], { duration: dur, easing: 'linear' });
-      var rec = { el: el, anim: anim };
+      lanes[lane] = now + delay + (w + 48) / dist * dur;
+      var anim = el.animate([{ transform: 'translateX(' + W + 'px)' }, { transform: 'translateX(-' + w + 'px)' }], { duration: dur, delay: delay, fill: 'backwards', easing: 'linear' });
+      if (!playing && !force) anim.pause();
+      var rec = { el: el, anim: anim, hovered: false, item: it };
       live.push(rec);
+
+      el.addEventListener('mouseenter', function () {
+        rec.hovered = true;
+        el.classList.add('hover');
+        try { anim.pause(); } catch (e) {}
+      });
+      el.addEventListener('mouseleave', function () {
+        rec.hovered = false;
+        el.classList.remove('hover');
+        if (playing) { try { anim.play(); } catch (e) {} }
+      });
+      el.addEventListener('click', function (ev) { ev.stopPropagation(); });
       anim.onfinish = () => { el.remove(); live = live.filter((x) => x !== rec); };
     }
-    /** 拉取本集评论（最多 5 页）作为弹幕 */
+
+    /** 优先拉取本集原生时间轴弹幕，失败或为空时回退至分集评论 */
     this.fetch = async function (seriesId, episodeVid, duration) {
       var gen = ++fetchGen, all = [];
-      for (var p = 0; p < 5; p++) {
+      try {
+        var dm = await LV.api('/api/danmaku', {
+          query: { id: seriesId, ep: episodeVid, durationMs: duration ? Math.round(duration * 1000) : 0, all: '1' }
+        });
         if (gen !== fetchGen) return 0;
-        try {
-          var r = await LV.api('/api/comments', { query: { id: seriesId, ep: episodeVid, offset: p * 20 } });
-          if (gen !== fetchGen) return 0;
-          if (!r.items || !r.items.length) break;
-          all = all.concat(r.items);
-        } catch (e) { break; }
-      }
-      if (gen !== fetchGen) return 0;
+        if (dm && Array.isArray(dm.items) && dm.items.length) {
+          all = dm.items;
+        }
+      } catch (e) {}
       self.raw = all;
       self.load(all, duration);
       return all.length;

@@ -88,7 +88,17 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private TextView favoriteButton,commentButton,danmakuButton;
     private ink.pengfei.lvguo.ui.widget.DanmakuView danmaku;
     /** 本集弹幕源（本集评论），按集时长均匀铺开。 */
-    private final List<String> bullets=new ArrayList<>();
+    private static final class Bullet{
+        final String text;final int offsetMs;final long likes;
+        Bullet(String text,int offsetMs,long likes){this.text=text;this.offsetMs=offsetMs;this.likes=likes;}
+        String display(){
+            if(likes<=0)return text;
+            String cnt=likes>=10000?String.format(java.util.Locale.US,"%.1fw",likes/10000.0):String.valueOf(likes);
+            return text+"  \uD83D\uDC4D"+cnt;
+        }
+    }
+    private final List<Bullet> bullets=new ArrayList<>();
+    private boolean bulletsTimed;
     private int bulletNext,bulletLastPosition;
     private String bulletVid;
     // 找剧模式：一队推荐短剧，上/下切换下一部；某部看进去后可「只看这部」退出找剧。
@@ -2983,31 +2993,70 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
 
     private void loadDanmaku(final int seq,final Episode episode){
         if(episode==null || episode.vid==null || episode.vid.equals(bulletVid))return;
-        bullets.clear();bulletNext=0;bulletLastPosition=0;bulletVid=episode.vid;
+        bullets.clear();bulletsTimed=false;bulletNext=0;bulletLastPosition=0;bulletVid=episode.vid;
         if(danmaku!=null)danmaku.clear();
         if(!ink.pengfei.lvguo.ui.widget.DanmakuView.enabled())return;
         final String sid=seriesId,vid=episode.vid;
+        final int durSec=episode.durationSec;
         App.io().execute(()->{
-            List<String> found=new ArrayList<>();int offset=0;
-            try{for(int page=0;page<3;page++){
-                org.json.JSONObject data=ink.pengfei.lvguo.net.Browse.comments(sid,vid,offset);
-                org.json.JSONArray rows=data.optJSONArray("comment");
-                if(rows!=null)for(int n=0;n<rows.length();n++){org.json.JSONObject row=rows.optJSONObject(n);if(row==null)continue;
-                    String text=ink.pengfei.lvguo.net.Browse.commentText(row);if(text!=null && !text.trim().isEmpty())found.add(text.trim());}
-                if(!data.optBoolean("has_more"))break;offset=data.optInt("next_offset",offset+20);
-            }}catch(Exception error){android.util.Log.w("Danmaku","load failed",error);}
-            ui.post(()->{if(destroyed || !vid.equals(bulletVid))return;bullets.clear();bullets.addAll(found);bulletNext=0;});
+            List<Bullet> found=new ArrayList<>();
+            boolean timed=false;
+            try{
+                org.json.JSONObject dm=ink.pengfei.lvguo.net.Browse.danmaku(sid,vid,durSec);
+                org.json.JSONArray arr=dm!=null?dm.optJSONArray("items"):null;
+                if(arr!=null && arr.length()>0){
+                    for(int n=0;n<arr.length();n++){
+                        org.json.JSONObject it=arr.optJSONObject(n);if(it==null)continue;
+                        String text=it.optString("text","").trim();if(text.isEmpty())continue;
+                        int off=(int)Math.max(0L,it.optLong("offsetMs",-1L));
+                        long likes=Math.max(0L,it.optLong("likes",0L));
+                        found.add(new Bullet(text,off,likes));
+                    }
+                    if(!found.isEmpty()){
+                        java.util.Collections.sort(found,(a,b)->Integer.compare(a.offsetMs,b.offsetMs));
+                        timed=true;
+                    }
+                }
+            }catch(Exception error){android.util.Log.w("Danmaku","native danmaku failed",error);}
+            if(found.isEmpty()){
+                int offset=0;
+                try{for(int page=0;page<3;page++){
+                    org.json.JSONObject data=ink.pengfei.lvguo.net.Browse.comments(sid,vid,offset);
+                    org.json.JSONArray rows=data.optJSONArray("comment");
+                    if(rows!=null)for(int n=0;n<rows.length();n++){org.json.JSONObject row=rows.optJSONObject(n);if(row==null)continue;
+                        String text=ink.pengfei.lvguo.net.Browse.commentText(row);
+                        long likes=Math.max(0L,row.optLong("digg_count",0L));
+                        if(text!=null && !text.trim().isEmpty())found.add(new Bullet(text.trim(),-1,likes));}
+                    if(!data.optBoolean("has_more"))break;offset=data.optInt("next_offset",offset+20);
+                }}catch(Exception error){android.util.Log.w("Danmaku","load failed",error);}
+            }
+            final boolean isTimed=timed;
+            ui.post(()->{if(destroyed || !vid.equals(bulletVid))return;bullets.clear();bullets.addAll(found);bulletsTimed=isTimed;bulletNext=0;});
         });
     }
-    /** 按播放位置发弹幕：第 i 条在 2 秒 + i × 间隔 时出现；进度回退时重新铺。 */
+    /** 按播放位置发弹幕：原生弹幕按 offsetMs 精准投放（仅 likes>0 显示点赞数）；回退评论按间隔铺开。 */
     private void feedDanmaku(int position,int duration){
         if(danmaku==null || bullets.isEmpty() || duration<=0 || !ink.pengfei.lvguo.ui.widget.DanmakuView.enabled())return;
+        if(bulletsTimed){
+            if(position+3000<bulletLastPosition){
+                bulletNext=0;
+                while(bulletNext<bullets.size() && bullets.get(bulletNext).offsetMs<position)bulletNext++;
+                danmaku.clear();
+            }
+            bulletLastPosition=position;
+            while(bulletNext<bullets.size() && bullets.get(bulletNext).offsetMs<=position){
+                Bullet b=bullets.get(bulletNext);
+                if(position-b.offsetMs<2500)danmaku.add(b.display(),false);
+                bulletNext++;
+            }
+            return;
+        }
         int spacing=Math.max(900,(duration-6000)/Math.max(1,bullets.size()));
         if(position+3000<bulletLastPosition){bulletNext=Math.max(0,Math.min(bullets.size(),(position-2000)/spacing));danmaku.clear();}
         bulletLastPosition=position;
         while(bulletNext<bullets.size() && 2000+bulletNext*spacing<=position){
             boolean recent=position-(2000+bulletNext*spacing)<2500;
-            if(recent)danmaku.add(bullets.get(bulletNext),false);
+            if(recent)danmaku.add(bullets.get(bulletNext).display(),false);
             bulletNext++;
         }
     }

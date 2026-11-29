@@ -4,12 +4,15 @@ on:
   push:
     branches: [ main ]
     tags: [ 'v*', 'core-v*' ]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
   pull_request:
     branches: [ main ]
   workflow_dispatch:
     inputs:
       release_tag:
-        description: '可选：指定 Release Tag（客户端 v3.0.5 或 Core core-v1.0.1），留空仅生成 Actions 全量产物'
+        description: '可选：指定 Release Tag（客户端 v3.1.0 或 Core core-v1.1.0），留空仅生成 Actions 全量产物'
         required: false
         default: ''
 
@@ -43,9 +46,9 @@ jobs:
             EFFECTIVE_TAG="${{ inputs.release_tag }}"
           fi
 
-          VER="$(python3 -c 'import re,pathlib; m=re.search(r"version-name.*default=\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.0.5")')"
-          CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3005")')"
-          CORE_VER="$(python3 -c 'import re,pathlib; m=re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", pathlib.Path("core/Cargo.toml").read_text()); print(m.group(1) if m else "1.0.1")')"
+          VER="$(python3 -c 'import re,pathlib; m=re.search(r"version-name.*default=\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.1.0")')"
+          CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3010")')"
+          CORE_VER="$(python3 -c 'import re,pathlib; m=re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", pathlib.Path("core/Cargo.toml").read_text()); print(m.group(1) if m else "1.1.0")')"
 
           KIND="all"
           if [[ "${EFFECTIVE_TAG}" == core-v* ]]; then
@@ -157,7 +160,7 @@ jobs:
             lvguo-pc [--listen 127.0.0.1:0] [--data-dir PATH] [--browser] [--headless]
 
           三、核心热更新说明
-            自 3.0.0 起采用 Core（1.0.1）与 UI 彻底解耦架构。后续仅通过设置内「Core 更新」单文件热替换即可升级协议与解密核心；
+            自 3.0.0 起采用 Core（1.1.0）与 UI 彻底解耦架构。后续仅通过设置内「Core 更新」单文件热替换即可升级协议与解密核心；
             如本地安装有 mpv，可解锁独立硬解播放与 GPU 着色器增强。
           EOF
             tar -czf "out/pc/LvguoPC-${VER}-linux-${{ matrix.deb_arch }}.tar.gz" -C out/pc "LvguoPC-${VER}-linux-${{ matrix.deb_arch }}.deb" "使用说明.txt"
@@ -275,7 +278,7 @@ jobs:
             2. 安装向导会自动识别 64 位（x64）或 32 位（x86）系统并写入对应核心组件。
 
           二、功能提示
-            - 自 3.0.0 起采用 Core（1.0.1）与 UI 彻底解耦架构，后续协议修复只需在「设置 -> Core 更新」单文件热替换。
+            - 自 3.0.0 起采用 Core（1.1.0）与 UI 彻底解耦架构，后续协议修复只需在「设置 -> Core 更新」单文件热替换。
             - 若系统安装有 mpv，可在设置内切换外部播放器解锁独立硬解窗与着色器增强。
           "@ | Set-Content -Path "out/pc-dist/使用说明.txt" -Encoding UTF8
             Compress-Archive -Path "out/pc-dist/LvguoPC-Setup-$env:VER-win.exe", "out/pc-dist/使用说明.txt" -DestinationPath "out/pc-dist/LvguoPC-$env:VER-win.zip" -Force

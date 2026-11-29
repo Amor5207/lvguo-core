@@ -129,6 +129,16 @@ public final class Browse {
         return cachedFilterGroups;
     }
 
+    /** 拉取分集原生时间轴弹幕（TV 端只读，返回 items 含 text/offsetMs/likes）。 */
+    public static JSONObject danmaku(String id, String episodeId, int durationSec) throws Exception {
+        JSONObject p = new JSONObject()
+                .put("id", id == null ? "" : id)
+                .put("vid", episodeId == null ? "" : episodeId)
+                .put("durationMs", durationSec > 0 ? (long) durationSec * 1000L : 0L)
+                .put("all", true);
+        return CoreBridge.call("danmaku", p);
+    }
+
     public static JSONObject comments(String id, int offset) throws Exception {
         return comments(id, null, offset);
     }

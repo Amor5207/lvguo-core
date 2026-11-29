@@ -66,13 +66,13 @@ GET https://example.com/lvguo/core-manifest.json?target=android-armeabi-v7a&vers
 {
   "schema": 1,
   "abiVersion": 1,
-  "version": "1.0.1",
+  "version": "1.1.0",
   "notes": "修复播放签名参数，优化缓冲速度",
   "publishedAt": "2026-11-26T12:00:00Z",
   "update": true,
   "artifact": {
     "filename": "liblvguo_core.so",
-    "url": "https://cdn.example.com/lvguo-core/1.0.1/android-armeabi-v7a/liblvguo_core.so",
+    "url": "https://cdn.example.com/lvguo-core/1.1.0/android-armeabi-v7a/liblvguo_core.so",
     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "size": 2948120
   }
@@ -85,18 +85,18 @@ GET https://example.com/lvguo/core-manifest.json?target=android-armeabi-v7a&vers
 {
   "schema": 1,
   "abiVersion": 1,
-  "version": "1.0.1",
-  "notes": "1.0.1 更新说明",
+  "version": "1.1.0",
+  "notes": "1.1.0 更新说明",
   "artifacts": {
     "windows-x86_64": {
       "filename": "lvguo_core.dll",
-      "url": "https://cdn.example.com/1.0.1/windows-x86_64/lvguo_core.dll",
+      "url": "https://cdn.example.com/1.1.0/windows-x86_64/lvguo_core.dll",
       "sha256": "...",
       "size": 4512000
     },
     "linux-x86_64": {
       "filename": "liblvguo_core.so",
-      "url": "https://cdn.example.com/1.0.1/linux-x86_64/liblvguo_core.so",
+      "url": "https://cdn.example.com/1.1.0/linux-x86_64/liblvguo_core.so",
       "sha256": "...",
       "size": 5210000
     }
@@ -107,6 +107,6 @@ GET https://example.com/lvguo/core-manifest.json?target=android-armeabi-v7a&vers
 ### 字段校验规则
 
 - `abiVersion`：必须等于当前宿主支持的 ABI 版本（当前为 `1`）。若不一致，Core 将拒绝下载热更，避免跨 ABI 破坏二进制兼容；
-- `version`：采用点分语义版本号比较（如 `1.0.1 > 1.0.0`）；若服务端下发 `update: false`，则不下载；
+- `version`：采用点分语义版本号比较（如 `1.1.0 > 1.0.0`）；若服务端下发 `update: false`，则不下载；
 - `sha256`：必填 64 位十六进制 SHA-256 校验和（大小写不敏感）；
 - `url`：仅允许合法 `http://` 或 `https://` 二进制直链，限制单包最大 `128 MiB`。

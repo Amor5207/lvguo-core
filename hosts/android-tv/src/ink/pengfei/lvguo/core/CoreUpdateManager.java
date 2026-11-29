@@ -29,7 +29,6 @@ public final class CoreUpdateManager {
 
     private static volatile boolean checking;
     private static volatile String latestVersion = "";
-    private static volatile boolean stagedExists;
     private static volatile boolean restartRequired;
     private static volatile String mode = "default";
     private static volatile String customUrl = "";
@@ -60,7 +59,7 @@ public final class CoreUpdateManager {
             try {
                 JSONObject st = CoreBridge.call("core.update.check", quietBool("autoDownload", true));
                 applyStatus(st);
-                if (restartRequired || stagedExists) {
+                if (restartRequired) {
                     msg = "已就绪新版 Core " + (latestVersion.isEmpty() ? "" : latestVersion) + "，重启应用后生效";
                 } else if (!lastError.isEmpty()) {
                     msg = lastError;
@@ -80,7 +79,7 @@ public final class CoreUpdateManager {
     public static String statusLabel() {
         refreshAsyncIfNeeded();
         if (checking) return "检查中…";
-        if (restartRequired || stagedExists) {
+        if (restartRequired) {
             return "重启生效";
         }
         String v = CoreBridge.version();
@@ -89,7 +88,7 @@ public final class CoreUpdateManager {
     }
 
     public static String availableVersion() {
-        return (restartRequired || stagedExists) && !latestVersion.isEmpty() ? latestVersion : null;
+        return restartRequired && !latestVersion.isEmpty() ? latestVersion : null;
     }
 
     public static String currentMode() {
@@ -143,7 +142,6 @@ public final class CoreUpdateManager {
         mode = st.optString("mode", "default");
         customUrl = st.optString("customUrl", "");
         latestVersion = st.optString("latestVersion", "");
-        stagedExists = st.optBoolean("stagedExists", false);
         restartRequired = st.optBoolean("restartRequired", false);
         lastError = st.optString("lastError", "");
     }

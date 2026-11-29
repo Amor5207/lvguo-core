@@ -209,12 +209,72 @@ pub fn default_api_configs() -> HashMap<String, ApiEndpointConfig> {
         "comments_item".into(),
         ApiEndpointConfig {
             method: "GET".into(),
-            host: primary,
-            backup_host: backup,
+            host: primary.clone(),
+            backup_host: backup.clone(),
             path: "/reading/ugc/novel_comment/item/v1/".into(),
             sign: "v5".into(),
             query: HashMap::new(),
             body: None,
+        },
+    );
+
+    m.insert(
+        "danmaku_list".into(),
+        ApiEndpointConfig {
+            method: "POST".into(),
+            host: primary.clone(),
+            backup_host: backup.clone(),
+            path: "/novel/commentapi/comment/list/{ep}/v1/".into(),
+            sign: "v5".into(),
+            query: HashMap::new(),
+            body: Some(serde_json::json!({
+                "aid": 8662,
+                "comment_source": 601,
+                "server_channel": 1000,
+                "comment_type": 20,
+                "compliance_status": 0,
+                "group_type": 30,
+                "sort": 1
+            })),
+        },
+    );
+
+    m.insert(
+        "danmaku_action".into(),
+        ApiEndpointConfig {
+            method: "POST".into(),
+            host: primary.clone(),
+            backup_host: backup.clone(),
+            path: "/novel/commentapi/comment/do_action/v1/".into(),
+            sign: "v5".into(),
+            query: HashMap::new(),
+            body: Some(serde_json::json!({
+                "comment_type": 20,
+                "object_type": 2,
+                "business_param": {}
+            })),
+        },
+    );
+
+    m.insert(
+        "danmaku_add".into(),
+        ApiEndpointConfig {
+            method: "POST".into(),
+            host: primary.clone(),
+            backup_host: backup.clone(),
+            path: "/novel/commentapi/comment/add/v1/".into(),
+            sign: "v5".into(),
+            query: HashMap::new(),
+            body: Some(serde_json::json!({
+                "aid": 8662,
+                "comment_source": 601,
+                "server_channel": 1000,
+                "comment_type": 20,
+                "commit_source": 1500,
+                "data_type": 20,
+                "group_type": 30,
+                "rich_text": []
+            })),
         },
     );
 

@@ -469,6 +469,63 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
                 .map_err(map_err)?;
             Ok((200, raw))
         }
+        ("GET", "/api/danmaku") => {
+            let vid = {
+                let e = qstr("ep");
+                if e.is_empty() { qstr("vid") } else { e }
+            };
+            let start_ms = {
+                let s = qstr("startMs");
+                if s.is_empty() { qint("start_ms") } else { s.parse::<i64>().unwrap_or(0) }
+            };
+            let duration_ms = {
+                let d = qstr("durationMs");
+                if !d.is_empty() {
+                    d.parse::<i64>().unwrap_or(0)
+                } else {
+                    let d2 = qstr("duration_ms");
+                    if !d2.is_empty() {
+                        d2.parse::<i64>().unwrap_or(0)
+                    } else {
+                        qint("duration")
+                    }
+                }
+            };
+            let all_flag = matches!(qstr("all").as_str(), "1" | "true");
+            let raw = core
+                .dispatch_session(
+                    sid,
+                    "danmaku",
+                    json!({
+                        "id": qstr("id"),
+                        "vid": vid,
+                        "startMs": start_ms,
+                        "durationMs": duration_ms,
+                        "count": qint("count"),
+                        "cursor": qstr("cursor"),
+                        "all": all_flag,
+                    }),
+                )
+                .await
+                .map_err(map_err)?;
+            Ok((200, raw))
+        }
+        ("POST", "/api/danmaku/send") => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+            let raw = core
+                .dispatch_session(sid, "danmaku.send", body)
+                .await
+                .map_err(map_err)?;
+            Ok((200, raw))
+        }
+        ("POST", "/api/danmaku/like") => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+            let raw = core
+                .dispatch_session(sid, "danmaku.like", body)
+                .await
+                .map_err(map_err)?;
+            Ok((200, raw))
+        }
         ("GET", "/api/play") => {
             let vid = qstr("vid");
             let quality = qstr("q");

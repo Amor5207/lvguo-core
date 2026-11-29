@@ -17,7 +17,7 @@ use crate::updater::CoreUpdater;
 use once_cell::sync::OnceCell;
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -57,6 +57,8 @@ pub struct AppCore {
     /// 登录临时 id -> (所属会话 sid, 手机号登录流程)。
     phone_sessions: tokio::sync::Mutex<HashMap<String, (String, PhoneLogin)>>,
     last_heartbeat_at: Mutex<i64>,
+    /// 本会话发送的弹幕 ID 集合（用于在查询列表时准确标记 isMine）。
+    my_danmaku_ids: Mutex<HashMap<String, HashSet<String>>>,
 }
 
 static CORE: OnceCell<Mutex<Option<Arc<AppCore>>>> = OnceCell::new();
@@ -235,6 +237,7 @@ pub fn init_core(cfg: CoreInitConfig) -> Result<Arc<AppCore>, String> {
         qr_sessions: tokio::sync::Mutex::new(HashMap::new()),
         phone_sessions: tokio::sync::Mutex::new(HashMap::new()),
         last_heartbeat_at: Mutex::new(0),
+        my_danmaku_ids: Mutex::new(HashMap::new()),
     });
 
     // 提前预热设备身份、推荐首页；已登录用户顺便对齐脏进度，消除首屏冷启动卡顿
@@ -463,6 +466,9 @@ impl AppCore {
             "detail" => self.act_detail(acct, &params).await,
             "seasons" => self.act_seasons(acct, &params).await,
             "comments" => self.act_comments(acct, &params).await,
+            "danmaku" | "danmaku.list" => self.act_danmaku(sid, acct, &params).await,
+            "danmaku.send" => self.act_danmaku_send(sid, acct, &params).await,
+            "danmaku.like" => self.act_danmaku_like(acct, &params).await,
             "play" => self.act_play(&params).await,
 
             // ---------------- 历史 / 收藏 / 预约 / 进度 ----------------
@@ -870,6 +876,103 @@ impl AppCore {
         self.content.comments(&cookie_of(&acct.user), &id, &vid, offset).await
     }
 
+    async fn act_danmaku(
+        &self,
+        sid: &str,
+        acct: &Arc<Account>,
+        params: &Value,
+    ) -> Result<Value, String> {
+        let id = pstr(params, "id");
+        let vid = {
+            let v = pstr(params, "vid");
+            if v.is_empty() { pstr(params, "ep") } else { v }
+        };
+        let start_ms = params["startMs"]
+            .as_i64()
+            .or_else(|| params["start_ms"].as_i64())
+            .unwrap_or(0);
+        let duration_ms = params["durationMs"]
+            .as_i64()
+            .or_else(|| params["duration_ms"].as_i64())
+            .or_else(|| params["duration"].as_i64().map(|s| if s > 0 && s < 100_000 { s * 1000 } else { s }))
+            .unwrap_or(0);
+        let count = params["count"].as_i64().unwrap_or(90) as i32;
+        let cursor = pstr(params, "cursor");
+        let fetch_all = params["all"].as_bool().unwrap_or(false);
+        let cookie = cookie_of(&acct.user);
+        let my_uid = if acct.user.logged_in() {
+            acct.profile().await.map(|p| p.uid).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let owned_ids = self
+            .my_danmaku_ids
+            .lock()
+            .unwrap()
+            .get(sid)
+            .cloned()
+            .unwrap_or_default();
+        let page = if fetch_all {
+            self.content
+                .danmaku_all(&cookie, &id, &vid, start_ms, duration_ms, &my_uid, &owned_ids)
+                .await?
+        } else {
+            self.content
+                .danmaku_page(&cookie, &id, &vid, start_ms, duration_ms, count, &cursor, &my_uid, &owned_ids)
+                .await?
+        };
+        Ok(serde_json::to_value(page).unwrap())
+    }
+
+    async fn act_danmaku_send(
+        &self,
+        sid: &str,
+        acct: &Arc<Account>,
+        params: &Value,
+    ) -> Result<Value, String> {
+        let id = pstr(params, "id");
+        let vid = {
+            let v = pstr(params, "vid");
+            if v.is_empty() { pstr(params, "ep") } else { v }
+        };
+        let text = pstr(params, "text");
+        let offset_ms = params["offsetMs"]
+            .as_i64()
+            .or_else(|| params["offset_ms"].as_i64())
+            .or_else(|| params["timeMs"].as_i64())
+            .unwrap_or(0);
+        let color = pstr(params, "color");
+        let mode = pstr(params, "mode");
+        let item = self
+            .content
+            .danmaku_send(&cookie_of(&acct.user), &id, &vid, &text, offset_ms, &color, &mode)
+            .await?;
+        if !item.id.is_empty() {
+            self.my_danmaku_ids
+                .lock()
+                .unwrap()
+                .entry(sid.to_string())
+                .or_default()
+                .insert(item.id.clone());
+        }
+        Ok(json!({ "ok": true, "item": item }))
+    }
+
+    async fn act_danmaku_like(
+        &self,
+        acct: &Arc<Account>,
+        params: &Value,
+    ) -> Result<Value, String> {
+        let comment_id = {
+            let c = pstr(params, "commentId");
+            if c.is_empty() { pstr(params, "id") } else { c }
+        };
+        let liked = params["liked"].as_bool().unwrap_or(true);
+        self.content
+            .danmaku_like(&cookie_of(&acct.user), &comment_id, liked)
+            .await
+    }
+
     async fn act_play(&self, params: &Value) -> Result<Value, String> {
         let vid = pstr(params, "vid");
         let quality = pstr(params, "q");
@@ -916,10 +1019,9 @@ impl AppCore {
     async fn act_history_list(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
         let limit = params["limit"].as_u64().unwrap_or(100) as usize;
         let items = if acct.user.logged_in() {
-            match acct.cloud_history(limit).await {
-                Ok(items) => items,
-                Err(_) => acct.local_history(limit),
-            }
+            acct.cloud_history(limit)
+                .await
+                .map_err(|e| format!("云端观看历史加载失败，请重试：{e}"))?
         } else {
             acct.local_history(limit)
         };

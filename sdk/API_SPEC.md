@@ -46,6 +46,9 @@
 | `detail` | `{"id":"seriesId","lite":false}` | 剧集详情、全集列表、演职员、分季标记及本地/云端进度 |
 | `seasons` | `{"id":"seriesId","quick":false}` | 同专辑多季列表 |
 | `comments` | `{"id":"seriesId","vid":"epVid","offset":0}` | 剧评与分集评论 |
+| `danmaku` | `{"id":"seriesId","vid":"epVid","startMs":0,"durationMs":0,"count":90,"cursor":"","all":false}` | 原生时间轴弹幕查询（含 `offsetMs`、`likes`、`plusOnes`、`liked`、`isMine`；`all:true` 自动翻页拉取整集） |
+| `danmaku.send` | `{"id":"seriesId","vid":"epVid","text":"弹幕内容","offsetMs":12500,"color":"#FFFFFF","mode":"scroll"}` | 发送带时间轴位置的弹幕（需登录） |
+| `danmaku.like` | `{"commentId":"...","liked":true}` | 弹幕点赞 / 取消点赞（需登录） |
 | `play` | `{"vid":"epVid","q":"1080p","fresh":false,"prefetch":false}` | 清晰度列表、分辨率与本地解密流地址 `mediaUrl` |
 
 ### 可选账号同步

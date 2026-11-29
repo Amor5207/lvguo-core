@@ -305,8 +305,26 @@ mark{background:none;color:var(--primary-text);font-weight:600}
 #player.noar .stage{opacity:0}
 .stage{height:auto;width:min(100%,calc(100vh * var(--ar)))}
 .stage video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;box-shadow:0 0 140px rgba(0,0,0,.7)}
-.dml{position:absolute;left:0;right:0;top:84px;bottom:130px;z-index:4;pointer-events:none;overflow:hidden}
-.dm{position:absolute;left:0;white-space:nowrap;font-weight:700;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.9),0 0 8px rgba(0,0,0,.6);will-change:transform}
+.dml{position:absolute;left:0;right:0;top:84px;bottom:130px;z-index:7;pointer-events:none;overflow:hidden}
+.dm{position:absolute;left:0;display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;white-space:nowrap;font-weight:700;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.9),0 0 8px rgba(0,0,0,.6);will-change:transform;pointer-events:auto;transition:background .16s ease,box-shadow .16s ease}
+.dm.hover{background:rgba(12,14,18,.72);box-shadow:0 4px 18px rgba(0,0,0,.45);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);z-index:5}
+.dm.mine .dm-txt{text-decoration:underline;text-decoration-color:rgba(255,255,255,.5);text-underline-offset:4px}
+.dm-act{display:inline-flex;align-items:center;gap:3px;border:0;background:transparent;color:rgba(255,255,255,.78);cursor:pointer;padding:2px 5px;border-radius:999px;font-size:.66em;font-weight:600;line-height:1;transition:color .15s,background .15s,opacity .15s}
+.dm-act svg{width:1.15em;height:1.15em;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.dm-act:hover{background:rgba(255,255,255,.16);color:#fff}
+.dm-like.zero{display:none}
+.dm.hover .dm-like.zero,.dm-like.zero:focus-visible{display:inline-flex}
+.dm-like.on{color:#ff5a6e}
+.dm-like.on svg{fill:currentColor;stroke:currentColor}
+.dm-cnt{font-variant-numeric:tabular-nums}
+.dm-send{display:inline-flex;align-items:center;gap:4px;margin-left:10px;padding:3px 4px 3px 12px;border-radius:999px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.16);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);pointer-events:auto}
+.dm-send.guest{opacity:.72;cursor:pointer}
+.dm-inp{width:168px;background:transparent;border:0;outline:none;color:#fff;font-size:13px;line-height:1.4}
+.dm-inp::placeholder{color:rgba(255,255,255,.62)}
+.dm-sub{border:0;border-radius:999px;padding:5px 12px;background:var(--primary,#10b981);color:#fff;font-size:12.5px;font-weight:700;cursor:pointer;transition:opacity .15s,filter .15s}
+.dm-sub:hover:not(:disabled){filter:brightness(1.08)}
+.dm-sub:disabled{opacity:.42;cursor:not-allowed}
+@media (max-width:767px){.dm-send{display:none}}
 .ui{position:absolute;inset:0;z-index:6;pointer-events:none;transition:opacity .5s var(--ease)}
 #player.idle:not(.paused) .ui{opacity:0;visibility:hidden}
 .ui .shade{position:absolute;left:0;right:0;pointer-events:none}
@@ -1327,3 +1345,27 @@ html[data-standalone="1"] #nav,html[data-standalone="1"] #topbar,html[data-stand
 /* 设置-更新区：小号紧凑按钮（与设置其他控件一致） */
 .srow .upd-acts{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
 .srow .upd-acts .btn{height:28px;padding:0 11px;font-size:12.5px;border-radius:8px;box-shadow:none}
+/* Preview: integrated danmaku composer */
+.dm-act{min-width:30px;min-height:28px;display:inline-flex;justify-content:center;align-items:center;gap:4px;font-size:14px;line-height:1;padding:3px 6px;vertical-align:middle}
+.dm-act svg{width:18px;height:18px;display:block;flex:none}
+.dm-cnt{line-height:18px;display:inline-flex;align-items:center}
+.dm-send{height:36px;width:clamp(200px,25vw,360px);gap:0;padding:0;margin-left:14px;border-radius:6px;overflow:hidden;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.15)}
+.dm-inp{width:0;flex:1;min-width:0;height:100%;padding:0 12px;font-size:13px}
+.dm-sub{height:100%;min-width:62px;padding:0 14px;border-radius:0;background:#0db982;font-size:13px}
+.dml{top:0;bottom:0}
+/* Center the danmaku composer above the transport controls. */
+.pbot .dm-send{position:absolute;left:50%;bottom:60px;transform:translateX(-50%);width:min(520px,52vw);height:40px;margin:0;background:rgba(24,26,29,.9);border:1px solid rgba(255,255,255,.18);border-radius:8px;box-shadow:0 8px 24px #0005}
+.dm-inp{font-size:14px}.dm-sub{min-width:72px;font-size:14px}
+.dm-act{border-radius:6px;min-width:32px;min-height:30px;gap:5px;color:rgba(255,255,255,.9);text-shadow:none}
+.dm-act svg{width:18px;height:18px;stroke-width:1.8}
+.dm-cnt{font-size:13px;font-weight:500}
+.pbot .ctrl .dm-send{position:static;left:auto;bottom:auto;transform:none;flex:1 1 300px;min-width:160px;max-width:520px;width:auto;height:36px;margin:0 auto}
+.pbot .ctrl .dm-send + .sp{display:none}
+/* Playback controls and dialogs take precedence over interactive danmaku. */
+#player .dml{z-index:5}
+.pbot .ctrl .dm-send{height:40px;border-radius:12px;background:rgba(28,31,32,.88);border:1px solid rgba(255,255,255,.16);box-shadow:0 4px 16px rgba(0,0,0,.2);transition:border-color .2s,background .2s;overflow:hidden}
+.pbot .ctrl .dm-send:focus-within{border-color:rgba(117,214,178,.75);background:rgba(29,33,32,.96)}
+.dm-compose-icon{display:grid;place-items:center;margin-left:12px;color:rgba(255,255,255,.58);flex:none}.dm-compose-icon svg{width:18px;height:18px;display:block}
+.dm-inp{padding:0 12px;color:#fff}.dm-inp::placeholder{color:rgba(255,255,255,.54)}
+.dm-sub{height:30px;min-width:62px;margin-right:5px;padding:0 15px;border-radius:8px;background:#bde9a8;color:#153a29;font-weight:700;letter-spacing:.04em}
+.dm-send.guest{opacity:1}.dm-send.guest .dm-sub{background:rgba(189,233,168,.35);color:#edf6e8}
