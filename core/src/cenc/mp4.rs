@@ -135,9 +135,12 @@ fn hevc_level_idc_for(width: u64, height: u64) -> u8 {
     186
 }
 
-/// hvcC 内嵌 SPS 的 general_level_idc 位于 NAL 头之后的第 13 个 RBSP 字节
-/// （profile_tier_level 的第 12 字节）；扫描时需跳过防竞争字节 0x000003。
-fn patch_sps_level(d: &mut [u8], hvcc: BoxRef, level: u8) {
+/// hvcC 内嵌参数集的 general_level_idc（相对 NAL 头之后的 RBSP 偏移）：
+/// VPS 为 2 字节层信息 + 2 字节 0xFFFF 保留 + profile_tier_level，等级在第 15 字节；
+/// SPS 为 1 字节层信息 + profile_tier_level，等级在第 12 字节。
+/// 扫描时需跳过防竞争字节 0x000003。VPS 与 SPS 的 profile_tier_level 必须一致，
+/// 只改 SPS 会让严格校验的解码器在 configure 阶段直接拒绝初始化。
+fn patch_parameter_set_level(d: &mut [u8], hvcc: BoxRef, level: u8) {
     let p = hvcc.pay_start;
     if p + 23 > hvcc.end {
         return;
@@ -148,7 +151,11 @@ fn patch_sps_level(d: &mut [u8], hvcc: BoxRef, level: u8) {
         if at + 3 > hvcc.end {
             return;
         }
-        let nal_type = d[at] & 0x3f;
+        let target = match d[at] & 0x3f {
+            32 => Some(15usize),
+            33 => Some(12usize),
+            _ => None,
+        };
         let count = u16::from_be_bytes([d[at + 1], d[at + 2]]) as usize;
         at += 3;
         for _ in 0..count {
@@ -160,21 +167,23 @@ fn patch_sps_level(d: &mut [u8], hvcc: BoxRef, level: u8) {
             if at + len > hvcc.end {
                 return;
             }
-            if nal_type == 33 && len > 2 {
-                let mut i = at + 2;
-                let mut rbsp = 0usize;
-                while i < at + len {
-                    if rbsp == 12 {
-                        d[i] = level;
-                        return;
+            if let Some(target) = target {
+                if len > 2 {
+                    let mut i = at + 2;
+                    let mut rbsp = 0usize;
+                    while i < at + len {
+                        if rbsp == target {
+                            d[i] = level;
+                            break;
+                        }
+                        if i + 2 < at + len && d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 3 {
+                            i += 3;
+                            rbsp += 2;
+                            continue;
+                        }
+                        i += 1;
+                        rbsp += 1;
                     }
-                    if i + 2 < at + len && d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 3 {
-                        i += 3;
-                        rbsp += 2;
-                        continue;
-                    }
-                    i += 1;
-                    rbsp += 1;
                 }
             }
             at += len;
@@ -227,7 +236,7 @@ fn patch_hevc_level(d: &mut [u8]) {
                 continue;
             }
             d[hvcc.pay_start + 12] = target;
-            patch_sps_level(d, hvcc, target);
+            patch_parameter_set_level(d, hvcc, target);
         }
     }
 }
@@ -677,11 +686,19 @@ mod tests {
         let mut sps = vec![
             0x42, 0x01, 0x01, 0x01, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xBA,
         ];
+        // 最小 VPS：NAL 头 + 2 字节层信息 + 2 字节 0xFFFF + profile_tier_level（等级偏移 15）。
+        let mut vps = vec![
+            0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xBA,
+        ];
         let mut hvcc_payload = vec![0u8; 23];
         hvcc_payload[0] = 1;
         hvcc_payload[1] = 1;
         hvcc_payload[12] = 0xBA;
-        hvcc_payload[22] = 1; // 一个数组
+        hvcc_payload[22] = 2; // VPS + SPS 两个数组
+        hvcc_payload.push(0x20); // nal_unit_type = 32 (VPS)
+        hvcc_payload.extend_from_slice(&(1u16).to_be_bytes());
+        hvcc_payload.extend_from_slice(&(vps.len() as u16).to_be_bytes());
+        hvcc_payload.append(&mut vps);
         hvcc_payload.push(0x21); // nal_unit_type = 33 (SPS)
         hvcc_payload.extend_from_slice(&(1u16).to_be_bytes());
         hvcc_payload.extend_from_slice(&(sps.len() as u16).to_be_bytes());
@@ -707,6 +724,12 @@ mod tests {
         patch_hevc_level(&mut moov);
         let hv = moov.windows(4).position(|w| w == b"hvcC").unwrap();
         assert_eq!(moov[hv + 4 + 12], 123);
+        // VPS 里也必须同步，否则参数集等级不一致会让解码器拒绝初始化。
+        let vps_at = moov
+            .windows(6)
+            .position(|w| w == b"\x40\x01\x0c\x01\xff\xff")
+            .unwrap();
+        assert_eq!(moov[vps_at + 2 + 15], 123);
         assert_eq!(moov[moov.len() - 1], 123);
     }
 }
