@@ -684,3 +684,4 @@ jobs:
           tag_name: ${{ needs.test.outputs.tag }}
           body_path: release-notes.md
           files: release-assets/*
+          overwrite_files: true
