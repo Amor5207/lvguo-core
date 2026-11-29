@@ -28,6 +28,18 @@ use std::time::Duration;
 /// 热更目录名（位于 data_dir 下，仅存放单个最新 core 二进制文件与瞬态加载保护标记）。
 pub const CORE_HOT_DIR: &str = "core_hot";
 
+/// Windows 上正在运行的 DLL 无法被覆盖，热更新先落到 *.next.*，由宿主下次启动前替换。
+fn staged_next_path(hot: &Path) -> PathBuf {
+    let stem = hot.file_stem().and_then(|s| s.to_str()).unwrap_or("lvguo_core");
+    let ext = hot.extension().and_then(|s| s.to_str()).unwrap_or("");
+    let name = if ext.is_empty() {
+        format!("{stem}.next")
+    } else {
+        format!("{stem}.next.{ext}")
+    };
+    hot.with_file_name(name)
+}
+
 /// 单个平台的 Core 产物描述。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -482,7 +494,11 @@ impl CoreUpdater {
         if let Some(parent) = hot_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("创建热更目录失败: {e}"))?;
         }
-        let part = hot_path.with_extension("part");
+        #[cfg(windows)]
+        let target_path = if hot_path.is_file() { staged_next_path(&hot_path) } else { hot_path.clone() };
+        #[cfg(not(windows))]
+        let target_path = hot_path.clone();
+        let part = target_path.with_extension("part");
         std::fs::write(&part, &bytes).map_err(|e| format!("写入核心文件失败: {e}"))?;
 
         // Android 14+ 要求动态加载的原生库为只读，否则可能被系统拒绝加载
@@ -490,12 +506,12 @@ impl CoreUpdater {
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o444));
-            if hot_path.exists() {
-                let _ = std::fs::set_permissions(&hot_path, std::fs::Permissions::from_mode(0o644));
+            if target_path.exists() {
+                let _ = std::fs::set_permissions(&target_path, std::fs::Permissions::from_mode(0o644));
             }
         }
-        std::fs::rename(&part, &hot_path).map_err(|e| format!("切换核心文件失败: {e}"))?;
-        let _ = std::fs::remove_file(hot_path.with_extension("attempt"));
+        std::fs::rename(&part, &target_path).map_err(|e| format!("切换核心文件失败: {e}"))?;
+        let _ = std::fs::remove_file(target_path.with_extension("attempt"));
 
         let mut st = self.state.lock().unwrap();
         st.staged_version = next_version.to_string();
@@ -509,7 +525,7 @@ impl CoreUpdater {
         let provider = self.active_provider();
         let st = self.state.lock().unwrap();
         let hot = self.hot_library_path();
-        let staged_exists = hot.is_file();
+        let staged_exists = hot.is_file() || staged_next_path(&hot).is_file();
         let update_available = !st.latest_version.is_empty()
             && is_newer_version(&st.latest_version, CORE_VERSION);
         CoreUpdateStatus {

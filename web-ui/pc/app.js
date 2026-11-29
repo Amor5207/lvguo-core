@@ -3476,6 +3476,28 @@
       if (then) then(); else route();
     }, function () { closeLoginFn = null; });
   }
+  // 启动时检查 Core 更新；已就绪新版则提示重启。
+  function checkCoreUpdateOnce() {
+    if (!LV.caps || !LV.caps.coreUpdate) return;
+    try { if (sessionStorage.getItem('lvguo.core.checked')) return; sessionStorage.setItem('lvguo.core.checked', '1'); } catch (e) {}
+    api('/api/core/update/check', { body: { autoDownload: true } }).then(function (st) {
+      if (st && st.restartRequired) showCoreRestart(st);
+    }).catch(function () {});
+  }
+  function showCoreRestart(st) {
+    if (document.getElementById('coreRestart')) return;
+    var d = document.createElement('div');
+    d.id = 'coreRestart';
+    d.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center';
+    d.innerHTML = '<div style="max-width:360px;background:var(--bg,#fff);color:var(--fg,#111);border-radius:16px;padding:22px 22px 16px;box-shadow:0 20px 60px rgba(0,0,0,.35)">' +
+      '<h3 style="margin:0 0 8px;font-size:17px">Core 已更新</h3>' +
+      '<p style="margin:0 0 16px;font-size:14px;line-height:1.6;opacity:.8">核心已更新到 ' + LV.esc((st && st.latestVersion) || (st && st.stagedVersion) || '新版本') + '，重启应用后生效。</p>' +
+      '<div style="text-align:right"><button type="button" class="btn sm" style="min-width:72px" id="coreRestartOk">知道了</button></div></div>';
+    document.body.appendChild(d);
+    var ok = d.querySelector('#coreRestartOk');
+    if (ok) ok.addEventListener('click', function () { d.remove(); });
+  }
+
   async function boot() {
     LV.onAuthLost = function () { me = { loggedIn: false }; LV.loggedIn = false; hist = []; recentPlayback.clear(); historyLoaded = false; ++historyRequest; persist('me', me, 7 * 86400e3); persist('hist', [], 7 * 86400e3); renderAcct(); LV.toast('登录已过期，请重新登录'); };
     var capsPromise = LV.loadCaps().then(function (caps) {
@@ -3506,6 +3528,7 @@
       renderAcct();
       await capsPromise;
     }
+    checkCoreUpdateOnce();
     var prevLogged = !!me.loggedIn;
     try { me = await api('/api/me'); } catch (e) { me = { loggedIn: false }; }
     persist('me', me, 7 * 86400e3);

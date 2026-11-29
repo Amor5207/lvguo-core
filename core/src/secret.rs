@@ -35,19 +35,28 @@ fn master(dir: &Path) -> [u8; 32] {
         return *k;
     }
     let path = dir.join(".lvguo_key");
+    let backup = dir.join(".lvguo_key.bak");
     let mut key = [0u8; 32];
     match std::fs::read(&path) {
         Ok(b) if b.len() == 32 => key.copy_from_slice(&b),
-        _ => {
-            rand::thread_rng().fill_bytes(&mut key);
-            let _ = std::fs::create_dir_all(dir);
-            let _ = std::fs::write(&path, key);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        _ => match std::fs::read(&backup) {
+            Ok(b) if b.len() == 32 => {
+                key.copy_from_slice(&b);
+                let _ = std::fs::write(&path, key);
             }
-        }
+            _ => {
+                rand::thread_rng().fill_bytes(&mut key);
+                let _ = std::fs::create_dir_all(dir);
+                let _ = std::fs::write(&path, key);
+                let _ = std::fs::write(&backup, key);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                    let _ = std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o600));
+                }
+            }
+        },
     }
     g.insert(dir.to_path_buf(), key);
     key

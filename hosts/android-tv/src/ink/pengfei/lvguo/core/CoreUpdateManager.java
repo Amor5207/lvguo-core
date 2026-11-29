@@ -1,6 +1,8 @@
 package ink.pengfei.lvguo.core;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
@@ -33,6 +35,7 @@ public final class CoreUpdateManager {
     private static volatile String mode = "default";
     private static volatile String customUrl = "";
     private static volatile String lastError = "";
+    private static volatile boolean prompted;
 
     public static void cleanup(Context c) {
         POOL.execute(CoreUpdateManager::refreshStatusSync);
@@ -42,9 +45,40 @@ public final class CoreUpdateManager {
         POOL.execute(() -> {
             refreshStatusSync();
             if ("disabled".equals(mode)) return;
+            maybePrompt(host);
             CoreBridge.callQuiet("core.update.check", quietBool("autoDownload", true));
             refreshStatusSync();
+            if (restartRequired) maybePrompt(host);
         });
+    }
+
+    /** 启动/回前台时若已就绪新版 Core，弹窗提示重启。 */
+    private static void maybePrompt(Activity host) {
+        if (!restartRequired || prompted || host == null || host.isFinishing()) return;
+        prompted = true;
+        final String ver = latestVersion;
+        MAIN.post(() -> {
+            if (host.isFinishing()) return;
+            new AlertDialog.Builder(host)
+                    .setTitle("Core 已更新")
+                    .setMessage("核心已更新到 " + (ver.isEmpty() ? "新版本" : ver) + "，重启应用后生效。")
+                    .setPositiveButton("立即重启", (d, w) -> restart(host))
+                    .setNegativeButton("稍后", null)
+                    .show();
+        });
+    }
+
+    private static void restart(Activity host) {
+        try {
+            Intent i = host.getPackageManager().getLaunchIntentForPackage(host.getPackageName());
+            if (i != null) {
+                i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+                host.startActivity(i);
+            }
+            host.finishAffinity();
+            android.os.Process.killProcess(android.os.Process.myPid());
+        } catch (Throwable ignored) {
+        }
     }
 
     public static void onItemClick(Activity host) {

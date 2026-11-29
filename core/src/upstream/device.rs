@@ -582,6 +582,11 @@ impl UserJar {
         // 登录态（上游 cookie）落盘加密；旧明文会在下次写入时自动迁移。
         let jar = crate::secret::read(&path)
             .and_then(|b| serde_json::from_slice::<HashMap<String, String>>(&b).ok())
+            .or_else(|| {
+                let bak = path.with_extension("json.bak");
+                crate::secret::read(&bak)
+                    .and_then(|b| serde_json::from_slice::<HashMap<String, String>>(&b).ok())
+            })
             .unwrap_or_default();
         Self {
             path,
@@ -665,6 +670,8 @@ impl UserJar {
     fn save_locked(&self, g: &HashMap<String, String>) {
         if let Ok(json) = serde_json::to_vec(g) {
             let _ = crate::secret::write(&self.path, &json);
+            let bak = self.path.with_extension("json.bak");
+            let _ = crate::secret::write(&bak, &json);
         }
     }
 }

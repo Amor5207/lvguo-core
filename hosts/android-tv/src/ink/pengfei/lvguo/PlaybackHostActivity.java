@@ -91,11 +91,6 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private static final class Bullet{
         final String text;final int offsetMs;final long likes;
         Bullet(String text,int offsetMs,long likes){this.text=text;this.offsetMs=offsetMs;this.likes=likes;}
-        String display(){
-            if(likes<=0)return text;
-            String cnt=likes>=10000?String.format(java.util.Locale.US,"%.1fw",likes/10000.0):String.valueOf(likes);
-            return text+"  \uD83D\uDC4D"+cnt;
-        }
     }
     private final List<Bullet> bullets=new ArrayList<>();
     private boolean bulletsTimed;
@@ -3018,18 +3013,6 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                     }
                 }
             }catch(Exception error){android.util.Log.w("Danmaku","native danmaku failed",error);}
-            if(found.isEmpty()){
-                int offset=0;
-                try{for(int page=0;page<3;page++){
-                    org.json.JSONObject data=ink.pengfei.lvguo.net.Browse.comments(sid,vid,offset);
-                    org.json.JSONArray rows=data.optJSONArray("comment");
-                    if(rows!=null)for(int n=0;n<rows.length();n++){org.json.JSONObject row=rows.optJSONObject(n);if(row==null)continue;
-                        String text=ink.pengfei.lvguo.net.Browse.commentText(row);
-                        long likes=Math.max(0L,row.optLong("digg_count",0L));
-                        if(text!=null && !text.trim().isEmpty())found.add(new Bullet(text.trim(),-1,likes));}
-                    if(!data.optBoolean("has_more"))break;offset=data.optInt("next_offset",offset+20);
-                }}catch(Exception error){android.util.Log.w("Danmaku","load failed",error);}
-            }
             final boolean isTimed=timed;
             ui.post(()->{if(destroyed || !vid.equals(bulletVid))return;bullets.clear();bullets.addAll(found);bulletsTimed=isTimed;bulletNext=0;});
         });
@@ -3046,7 +3029,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             bulletLastPosition=position;
             while(bulletNext<bullets.size() && bullets.get(bulletNext).offsetMs<=position){
                 Bullet b=bullets.get(bulletNext);
-                if(position-b.offsetMs<2500)danmaku.add(b.display(),false);
+                if(position-b.offsetMs<10000)danmaku.add(b.text,b.likes,false);
                 bulletNext++;
             }
             return;
@@ -3055,8 +3038,8 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         if(position+3000<bulletLastPosition){bulletNext=Math.max(0,Math.min(bullets.size(),(position-2000)/spacing));danmaku.clear();}
         bulletLastPosition=position;
         while(bulletNext<bullets.size() && 2000+bulletNext*spacing<=position){
-            boolean recent=position-(2000+bulletNext*spacing)<2500;
-            if(recent)danmaku.add(bullets.get(bulletNext).display(),false);
+            boolean recent=position-(2000+bulletNext*spacing)<10000;
+            if(recent)danmaku.add(bullets.get(bulletNext).text,bullets.get(bulletNext).likes,false);
             bulletNext++;
         }
     }

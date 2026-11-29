@@ -289,7 +289,7 @@
     };
     this.tick = function (t) {
       if (!cfg.on || !playing) return;
-      while (next < items.length && items[next].t <= t) { if (t - items[next].t < 3) emit(items[next]); next++; }
+      while (next < items.length && items[next].t <= t) { if (t - items[next].t < 10) emit(items[next]); next++; }
     };
 
     this.push = function (rawItem) {

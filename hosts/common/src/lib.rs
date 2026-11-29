@@ -33,6 +33,15 @@ type FnRegPlay = unsafe extern "C" fn(Option<NativePlayCallback>) -> c_int;
 type FnVoid = unsafe extern "C" fn();
 type FnFree = unsafe extern "C" fn(*mut c_char);
 
+/// 热更新暂存文件（Windows 正在运行的 DLL 无法覆盖）。
+#[cfg(target_os = "windows")]
+fn staged_next_path(hot: &Path) -> PathBuf {
+    let stem = hot.file_stem().and_then(|s| s.to_str()).unwrap_or("lvguo_core");
+    let ext = hot.extension().and_then(|s| s.to_str()).unwrap_or("");
+    let name = if ext.is_empty() { format!("{stem}.next") } else { format!("{stem}.next.{ext}") };
+    hot.with_file_name(name)
+}
+
 /// 当前平台 Core 动态库标准文件名。
 pub fn core_filename() -> &'static str {
     #[cfg(target_os = "windows")]
@@ -117,7 +126,15 @@ impl LoadedCore {
         }
 
         let filename = core_filename();
-        let hot_path = data_dir.join("core_hot").join(filename);
+        #[allow(unused_mut)]
+        let mut hot_path = data_dir.join("core_hot").join(filename);
+        #[cfg(target_os = "windows")]
+        {
+            let next = staged_next_path(&hot_path);
+            if next.is_file() && std::fs::rename(&next, &hot_path).is_err() {
+                hot_path = next;
+            }
+        }
         let attempt_flag = hot_path.with_extension("attempt");
 
         // 1) 若存在热更新单文件 core 且无上次未清除的崩溃标记，则优先尝试加载热更版
