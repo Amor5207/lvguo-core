@@ -1064,7 +1064,8 @@
     form.addEventListener('submit', function (e) { e.preventDefault(); run(inp.value, true); });
     clr.onclick = function () { inp.value = ''; run('', false); inp.focus(); };
     root.addEventListener('click', function (e) {
-      var qbtn = e.target.closest('[data-q]'), cl = e.target.closest('[data-clear]'), rs = e.target.closest('[data-reset]'), cid = e.target.closest('[data-id]');
+      // 只把热搜词 / 最近搜索按钮当作关键词；封面占位图 span.im 也带 data-q（32px 缩略图），不能误触发搜索
+      var qbtn = e.target.closest('.hot-kw[data-q], .chip[data-q]'), cl = e.target.closest('[data-clear]'), rs = e.target.closest('[data-reset]'), cid = e.target.closest('[data-id]');
       if (cid && inp.value.trim()) saveRecent(inp.value.trim());
       if (qbtn) { inp.value = qbtn.dataset.q; run(qbtn.dataset.q, true); }
       else if (cl) { recent = []; try { localStorage.removeItem('lvguo.recent'); } catch (x) {} lastQ = null; run('', false); }

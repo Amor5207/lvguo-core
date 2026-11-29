@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: '可选：指定 Release Tag（客户端 v3.1.3 或 Core core-v1.1.2），留空仅生成 Actions 全量产物'
+        description: '可选：指定 Release Tag（客户端 v3.1.4 或 Core core-v1.1.2），留空仅生成 Actions 全量产物'
         required: false
         default: ''
 
@@ -46,8 +46,8 @@ jobs:
             EFFECTIVE_TAG="${{ inputs.release_tag }}"
           fi
 
-          VER="$(python3 -c 'import re,pathlib; m=re.search(r"version-name.*default=\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.1.3")')"
-          CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3013")')"
+          VER="$(python3 -c 'import re,pathlib; m=re.search(r"version-name.*default=\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.1.4")')"
+          CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3014")')"
           CORE_VER="$(python3 -c 'import re,pathlib; m=re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", pathlib.Path("core/Cargo.toml").read_text()); print(m.group(1) if m else "1.1.2")')"
 
           KIND="all"
@@ -609,9 +609,9 @@ jobs:
 
           ### 本次更新
 
-          - **PC / Web 播放器收藏按钮**：播放器控制栏新增收藏按钮，可一键收藏或取消收藏；从详情页、下载列表或刷剧进入时，按钮状态与账号收藏同步，未登录时先引导登录。
-          - **内嵌 Core 升级至 1.1.2**：修复部分 HEVC 片源把视频等级标记为 Level 6.2、导致播放器判定超出设备解码能力而无法起播的问题；播放时按实际分辨率校正等级后再交给解码器。
-          - **热更兼容**：Android TV 的 Core 版本记录与防崩回退保持不变，已安装 3.1.x 的用户升级本版本即可生效。
+          - **搜索页返回修复**：在搜索结果中点击封面图片进入详情后，返回时不再把搜索词替换为封面图片地址，而是回到原来的关键词与结果列表。
+          - **播放器收藏按钮**：从 3.1.2 及更早版本升级时，本版本同时包含播放器控制栏收藏按钮；详情页、下载列表与刷剧入口的收藏状态保持同步。
+          - **内嵌 Core 1.1.2**：修复部分 HEVC 片源把视频等级标记为 Level 6.2、导致播放器判定超出设备解码能力而无法起播的问题。
 
           > 本次客户端包内嵌 Core 1.1.2；已安装旧版的用户也可以在「设置 → 关于 → Core 更新」中单独热更新 Core。
 
