@@ -16,7 +16,7 @@
 [![Arch](https://img.shields.io/badge/arch-ARMv7%20%7C%20ARM64%20%7C%20x86%20%7C%20x86__64-0d9488?style=flat-square)](#下载与安装)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
 
-[下载 v3.1.1](https://github.com/Amor5207/lvguo-core/releases/tag/v3.1.1) · [Core 与 SDK 发布](https://github.com/Amor5207/lvguo-core/releases) · [功能特性](#功能特性) · [幕间 AI 演示](#ai-项目演示幕间-mujian) · [界面预览](#界面预览) · [架构设计](#架构设计) · [SDK 接入与 AI 构建](#sdk-接入与-ai-协同开发) · [构建项目](#构建项目)
+[下载 v3.1.1](https://github.com/Amor5207/lvguo-core/releases/tag/v3.1.1) · [Core 与 SDK 发布](https://github.com/Amor5207/lvguo-core/releases) · [功能特性](#功能特性) · [幕间 AI 演示](#ai-项目演示幕间-mujian) · [界面预览](#界面预览) · [架构设计](#架构设计) · [SDK 接入与 AI 构建](#sdk-接入与-ai-协同开发) · [构建项目](#构建项目) · [致谢](#致谢)
 
 <br>
 
@@ -372,9 +372,18 @@ cargo build --workspace --release
 ```bash
 python3 hosts/android-tv/build_apk.py \
   --version-name 3.1.1 \
-  --version-code 3000 \
+  --version-code 3011 \
   --out dist/LvguoTV-3.1.1.apk
 ```
+
+---
+
+## 致谢
+
+- 感谢开源项目 [aston314/hongguo-tv](https://github.com/aston314/hongguo-tv) 提供的请求签名与手机号登录实现参考。
+- 感谢开源项目 [N3urda/hongguoTV](https://github.com/N3urda/hongguoTV) 提供的播放 V5 签名实现参考。
+- 感谢 [@useveil](https://github.com/useveil) 在 V5 安全请求头、动态设备令牌持久化与跨版本更新机制上的联合贡献。
+- 感谢开源项目 [beilunyang/openhongguo](https://github.com/beilunyang/openhongguo) 提供的弹幕接口与协议实现参考。
 
 ---
 
