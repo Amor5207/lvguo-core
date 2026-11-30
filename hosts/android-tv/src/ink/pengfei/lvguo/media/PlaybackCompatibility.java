@@ -33,7 +33,7 @@ public final class PlaybackCompatibility {
             if(!App.prefs().contains("decode_rung"))App.prefs().edit().putInt("decode_rung",RUNG_MEDIA3).apply();
             return;
         }
-        boolean supported=false,hardware=false,software=false;
+        boolean supported=false,hardware=false,software=false;String hardwareName="";
         try{for(MediaCodecInfo codec:new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()){
             if(codec.isEncoder())continue;
             boolean hevc=false;
@@ -41,6 +41,7 @@ public final class PlaybackCompatibility {
             if(!hevc)continue;
             if(!isHardware(codec)){software=true;continue;}
             hardware=true;
+            hardwareName=codec.getName();
             try{
                 MediaCodecInfo.VideoCapabilities video=codec.getCapabilitiesForType("video/hevc").getVideoCapabilities();
                 if(video!=null && video.areSizeAndRateSupported(1080,1920,30))supported=true;
@@ -49,7 +50,7 @@ public final class PlaybackCompatibility {
         // 硬件 HEVC 优先；完全没有硬件解码器时，Media3 才允许使用系统软解。
         // 不动 quality：默认画质由上面的 720p-default 迁移负责，这里换解码档案不能覆盖用户选过的清晰度。
         App.prefs().edit().putString("decode_profile",current).putInt("decode_1080",0).putInt("decode_rung",RUNG_MEDIA3).apply();
-        PlaybackDiagnostics.event("capability_screen",(hardware?"hardware HEVC advertised":software?"software HEVC advertised":"no HEVC decoder advertised")+"; "+(supported?"1080P candidate":"default 720P")+"; Media3 HEVC hardware-first with software fallback");
+        PlaybackDiagnostics.event("capability_screen",(hardware?"hardware HEVC advertised":software?"software HEVC advertised":"no HEVC decoder advertised")+"; "+(supported?"1080P candidate":"default 720P")+(hardwareName.isEmpty()?"":" ("+hardwareName+")")+"; Media3 HEVC hardware-first with software fallback");
     }
 
     /** 软解码器的名字特征（API 29 以前没有 isSoftwareOnly）。 */

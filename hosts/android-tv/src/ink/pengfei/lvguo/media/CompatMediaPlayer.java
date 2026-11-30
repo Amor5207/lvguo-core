@@ -40,6 +40,9 @@ public final class CompatMediaPlayer extends MediaPlayer {
     private int lagWindowDropped, lateReports;
     private static final long LAG_WINDOW_MS=10_000L, LAG_NOTIFY_COOLDOWN_MS=30_000L, LATE_FRAME_OFFSET_US=80_000L;
     private static final int LAG_DROP_LIMIT=20;
+    /** 进程中仍存活的播放器数量：用于诊断「解码器是不是被旧实例占着」。 */
+    private static final java.util.concurrent.atomic.AtomicInteger LIVE=new java.util.concurrent.atomic.AtomicInteger();
+    public static int liveCount(){return LIVE.get();}
 
     public interface EpisodeTransitionListener {
         void onTransition(String mediaId, int oldPositionMs, boolean completed);
@@ -51,6 +54,7 @@ public final class CompatMediaPlayer extends MediaPlayer {
     }
 
     public CompatMediaPlayer(Context context) {
+        LIVE.incrementAndGet();
         DefaultRenderersFactory renderers = new DefaultRenderersFactory(context)
                 .setEnableDecoderFallback(true)
                 .setMediaCodecSelector((mime, secure, tunneling) -> {
@@ -263,5 +267,5 @@ public final class CompatMediaPlayer extends MediaPlayer {
     @Override public void setPlaybackParams(PlaybackParams params){backend.setPlaybackParameters(new PlaybackParameters(params.getSpeed(),params.getPitch()));}
     @Override public PlaybackParams getPlaybackParams(){PlaybackParameters p=backend.getPlaybackParameters();return new PlaybackParams().setSpeed(p.speed).setPitch(p.pitch);}
     @Override public void reset(){if(!released){backend.stop();backend.clearMediaItems();ready=false;pendingSeek=false;frameSeen=false;frameNotified=false;}}
-    @Override public void release(){if(released)return;released=true;if(holder!=null)holder.setKeepScreenOn(false);backend.release();super.release();}
+    @Override public void release(){if(released)return;released=true;LIVE.decrementAndGet();if(holder!=null)holder.setKeepScreenOn(false);try{backend.release();}catch(Throwable ignored){}try{super.release();}catch(Throwable ignored){}}
 }

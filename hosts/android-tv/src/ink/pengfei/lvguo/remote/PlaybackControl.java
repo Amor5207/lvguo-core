@@ -14,6 +14,8 @@ public final class PlaybackControl {
     private static long version,loadingSince;
     private static String errorTitle="",errorMessage="";
     private static float speed=1;
+    /** 启动独立播放器前释放当前播放器（单实例硬解设备必须让出解码器）。 */
+    public static void releaseForExternalPlayback(){PlaybackHostActivity p=activity.get();if(p!=null)p.releaseForExternalPlayback();}
     /** 弹幕设置变了（手机端修改）：通知正在播放的画面立即生效。 */
     public static void danmakuChanged(){PlaybackHostActivity p=activity.get();if(p!=null)p.danmakuSettingsChanged();}
     public static synchronized void attach(PlaybackHostActivity player){activity=new WeakReference<>(player);seriesId=player.playbackIntent().getStringExtra(PlaybackHostActivity.EXTRA_SERIES);title="正在载入剧集";episode=position=duration=buffered=0;paused=ended=false;loading=true;loadingSince=SystemClock.elapsedRealtime();version++;}

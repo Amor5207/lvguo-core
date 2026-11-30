@@ -13,18 +13,20 @@ public final class PlaybackDiagnostics {
         try{
             JSONArray events=new JSONArray(App.prefs().getString("playback_diagnostics","[]"));
             events.put(new JSONObject().put("time",System.currentTimeMillis()).put("stage",stage).put("detail",message==null?"":message.replaceAll("https?://[^\\s]+","[media-url]")));
-            JSONArray bounded=new JSONArray();for(int i=Math.max(0,events.length()-24);i<events.length();i++)bounded.put(events.get(i));
+            JSONArray bounded=new JSONArray();for(int i=Math.max(0,events.length()-200);i<events.length();i++)bounded.put(events.get(i));
             App.prefs().edit().putString("playback_diagnostics",bounded.toString()).apply();
         }catch(Exception ignored){}
     }
     public static void source(Gear gear,String engine){if(gear!=null)event("source",engine+" "+gear.definition+" "+gear.width+"x"+gear.height+" codec="+gear.codec+" fps="+gear.fps);}
     public static JSONObject snapshot()throws JSONException{
-        int appVersionCode=0;
+        int appVersionCode=0;String appVersionName="";
         try{
             android.content.pm.PackageInfo packageInfo=App.ctx().getPackageManager().getPackageInfo(App.ctx().getPackageName(),0);
             appVersionCode=Build.VERSION.SDK_INT>=28?(int)packageInfo.getLongVersionCode():packageInfo.versionCode;
+            appVersionName=packageInfo.versionName;
         }catch(Exception ignored){}
-        JSONObject result=new JSONObject().put("appVersionCode",appVersionCode).put("manufacturer",Build.MANUFACTURER).put("model",Build.MODEL).put("android",Build.VERSION.RELEASE).put("sdk",Build.VERSION.SDK_INT);
+        String coreVersion="";try{coreVersion=ink.pengfei.lvguo.core.CoreBridge.version();}catch(Throwable ignored){}
+        JSONObject result=new JSONObject().put("appVersionCode",appVersionCode).put("appVersionName",appVersionName).put("coreVersion",coreVersion).put("manufacturer",Build.MANUFACTURER).put("model",Build.MODEL).put("brand",Build.BRAND).put("device",Build.DEVICE).put("product",Build.PRODUCT).put("board",Build.BOARD).put("android",Build.VERSION.RELEASE).put("sdk",Build.VERSION.SDK_INT).put("livePlayers",CompatMediaPlayer.liveCount());
         JSONArray codecs=new JSONArray();
         try{for(MediaCodecInfo info:new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()){
             if(info.isEncoder())continue;for(String type:info.getSupportedTypes())if("video/hevc".equalsIgnoreCase(type)){

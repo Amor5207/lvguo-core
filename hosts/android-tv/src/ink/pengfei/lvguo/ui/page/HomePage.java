@@ -465,6 +465,7 @@ public class HomePage extends Page {
                 int pos = item.positionMs;
                 if (item.durationMs > 0 && pos >= item.durationMs - 1500) pos = 0;
                 intent.putExtra("position_ms", pos);
+                if (host instanceof ink.pengfei.lvguo.PlaybackHostActivity) ((ink.pengfei.lvguo.PlaybackHostActivity) host).releaseForExternalPlayback();
                 host.startActivity(intent);
             });
             if (n == 1) card.setNextFocusLeftId(navId);

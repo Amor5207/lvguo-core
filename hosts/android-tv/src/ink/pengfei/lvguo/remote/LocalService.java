@@ -226,7 +226,7 @@ public final class LocalService extends Service {
                 play.putExtra(PlayerActivity.EXTRA_SERIES,id).putExtra(PlayerActivity.EXTRA_TITLE,detail.title).putExtra(PlayerActivity.EXTRA_INDEX,index);
                 play.putExtra(PlayerActivity.EXTRA_VID,selected.vid).putExtra(PlayerActivity.EXTRA_EPISODE_NO,selected.index);
                 play.putExtra("position_ms",position);
-                play.putExtra(PlayerActivity.EXTRA_COVER,body.optString("cover"));new Handler(Looper.getMainLooper()).post(()->{Pairing.dismiss();startActivity(play);});result.put("ok",true);
+                play.putExtra(PlayerActivity.EXTRA_COVER,body.optString("cover"));new Handler(Looper.getMainLooper()).post(()->{Pairing.dismiss();ink.pengfei.lvguo.remote.PlaybackControl.releaseForExternalPlayback();startActivity(play);});result.put("ok",true);
             }else if("/api/control".equals(path) && "POST".equals(method)){
                 String action=body.optString("action");if(!Arrays.asList("toggle","play","pause","seek","next","previous","forward","rewind","back","episodes","comments","menu","speed","quality","speedLock","autoplay").contains(action))throw new IOException("未知操作");result=PlaybackControl.command(action,body);
             }else{json(client,404,new JSONObject().put("error","页面不存在"));return;}

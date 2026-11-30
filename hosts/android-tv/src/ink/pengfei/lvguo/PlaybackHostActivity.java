@@ -110,6 +110,9 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private StreamingSource stream;
     private StreamingSource pendingStream;
     private boolean surfaceReady, prepared, paused, chromeVisible, failed, foreground, resumeAfterPause;
+    /** 退到后台时释放播放器，避免与刷剧内嵌播放器/独立播放器争用单实例硬件解码器。 */
+    private boolean releasedForBackground, backgroundWasPaused;
+    private int backgroundResumePosition;
     private volatile boolean destroyed;
     private String seriesId, seriesTitle, prefer;
     private List<Episode> episodes;
@@ -162,6 +165,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         speedLocked=App.prefs().getBoolean("speed_lock",false);
         playbackSpeed=speedLocked?App.prefs().getFloat("play_speed",1f):1f;
         feedMode=playbackIntent().getBooleanExtra(EXTRA_FEED,false) && (seriesId==null || seriesId.isEmpty());
+        ink.pengfei.lvguo.media.PlaybackDiagnostics.event("playback_open","embedded="+embedded+" feed="+feedMode+" index="+index);
         buildUi();
         ink.pengfei.lvguo.remote.PlaybackControl.attach(this);
         if(feedMode){buildFeedUi();loadFeed();}else loadSeries();
@@ -466,6 +470,8 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private volatile int rung=ink.pengfei.lvguo.media.PlaybackCompatibility.RUNG_MEDIA3;
     private int networkRetries;
     private int sourceRetries,profileRefreshes;
+    /** 解码器被占用的重试次数：先等旧实例释放，再按原清晰度重试，避免 0.25s 连刷多个档位。 */
+    private int decodeBusyRetries;
     private boolean waitingForNetwork,profileRefreshInFlight;
     private int recoveryPosition;
     private String recoveryVid;
@@ -531,6 +537,15 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 }else showError(seq,error);
                 return;
             default:
+                // 这颗芯片只有 1 路 HEVC 硬解：旧播放器还在释放时，新实例会报 4001/InsufficientResources。
+                // 先按原清晰度等一会儿再重试，避免 0.25 秒内连刷多个档位、把失败次数放大。
+                if(decodeBusyRetries<2){
+                    decodeBusyRetries++;
+                    long delay=decodeBusyRetries==1?1500L:3000L;
+                    ink.pengfei.lvguo.media.PlaybackDiagnostics.event("decoder_busy_retry","attempt="+decodeBusyRetries+" delayMs="+delay+" live="+ink.pengfei.lvguo.media.CompatMediaPlayer.liveCount());
+                    restartEpisode(position,"解码器忙，正在重试…",delay);
+                    return;
+                }
                 // 已超出当前清晰度上限的唯一档位仍然解码失败，说明本机确实放不了，直接报错避免无限重试。
                 if(forcedAboveCeiling){showError(seq,error);return;}
                 int current=activeGear==null?effectiveCeiling():activeGear.shortSide();
@@ -664,7 +679,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         waitingForNetwork=false;profileRefreshInFlight=false;ui.removeCallbacks(waitForNetwork);
         savePlaybackPosition();
         if(target!=index){keepRate=false;retainRung=false;switchMessage=null;}
-        if(!retainRung){rungFromTimeout=false;rung=ink.pengfei.lvguo.media.PlaybackCompatibility.startRung();networkRetries=0;sourceRetries=0;profileRefreshes=0;playbackCeiling=ink.pengfei.lvguo.media.PlaybackCompatibility.maxShortSide();}
+        if(!retainRung){rungFromTimeout=false;rung=ink.pengfei.lvguo.media.PlaybackCompatibility.startRung();networkRetries=0;sourceRetries=0;profileRefreshes=0;decodeBusyRetries=0;playbackCeiling=ink.pengfei.lvguo.media.PlaybackCompatibility.maxShortSide();}
         retainRung=false;
         final String restartMessage=switchMessage;switchMessage=null;
         if(destroyed || isFinishing()) return;
@@ -906,6 +921,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             }else{
                 releasePlayer();
                 media=new ink.pengfei.lvguo.media.CompatMediaPlayer(this);player=media;usingMedia3=true;
+                ink.pengfei.lvguo.media.PlaybackDiagnostics.event("player_create","live="+ink.pengfei.lvguo.media.CompatMediaPlayer.liveCount());
                 ink.pengfei.lvguo.media.PlaybackDiagnostics.source(activeGear,"Media3 hardware-only video rung="+rung);
                 configurePlayer(media);
                 media.setDisplay(surface.getHolder());
@@ -985,7 +1001,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         });
         media.setOnErrorListener((mp,what,extra)->{
             if(player!=mp || destroyed)return true;
-            ink.pengfei.lvguo.media.PlaybackDiagnostics.event("decoder_error",what+"/"+extra);
+            ink.pengfei.lvguo.media.PlaybackDiagnostics.event("decoder_error",what+"/"+extra+" live="+ink.pengfei.lvguo.media.CompatMediaPlayer.liveCount());
             boolean codecFailure=what==MediaPlayer.MEDIA_ERROR_UNSUPPORTED
                     || what==MediaPlayer.MEDIA_ERROR_MALFORMED
                     || what==MediaPlayer.MEDIA_ERROR_NOT_VALID_FOR_PROGRESSIVE_PLAYBACK
@@ -1101,7 +1117,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             seekNative(media,startupPosition);
             return;
         }
-        firstFrame=true;buffering=false;feedErrors=0;media.setVolume(1f,1f);setLoading(false,null);hideEpisodeCard();paintFeedActions();
+        firstFrame=true;buffering=false;feedErrors=0;decodeBusyRetries=0;media.setVolume(1f,1f);setLoading(false,null);hideEpisodeCard();paintFeedActions();
         // 取消延时封面（或淡出已展示的封面）；若还在推拉滑入中则淡出黑遮罩直接露出新剧视频
         int slideDir=pendingSlideDir;pendingSlideDir=0;
         if(switchCover!=null && switchCover.getVisibility()==View.VISIBLE){
@@ -2487,6 +2503,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         if(player!=null) {
             try { player.reset(); player.release(); } catch(RuntimeException ignored) { }
             player=null;
+            ink.pengfei.lvguo.media.PlaybackDiagnostics.event("player_release","live="+ink.pengfei.lvguo.media.CompatMediaPlayer.liveCount());
         }
     }
     /** 换集前的清理：复用播放器时只做轻量复位（保留画面与解码器，旧流等换源后再关）；否则彻底释放重建。 */
@@ -2511,6 +2528,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     }
     @Override public void surfaceCreated(SurfaceHolder holder) {
         surfaceReady=true;
+        ink.pengfei.lvguo.media.PlaybackDiagnostics.event("surface_created","player="+(player!=null));
         if(pendingFile!=null || pendingStream!=null) attachPending();
         else if(player!=null) try { player.setDisplay(holder); } catch(IllegalStateException ignored) { }
         resumeAfterSurfaceReady();
@@ -2518,6 +2536,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int width,int height) { attachPending(); }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
         surfaceReady=false;
+        ink.pengfei.lvguo.media.PlaybackDiagnostics.event("surface_destroyed","player="+(player!=null));
         if(player!=null) {
             boolean shouldResume=foreground && !paused && !commentsOpen && !ended && !failed;
             if(shouldResume){
@@ -2530,6 +2549,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     }
     @Override protected void onResume() {
         super.onResume();
+        ink.pengfei.lvguo.media.PlaybackDiagnostics.event("lifecycle_resume","player="+(player!=null)+" prepared="+prepared);
         if(root!=null && (!isEmbeddedPlaybackHost() || embeddedActive)){
             ink.pengfei.lvguo.remote.PlaybackControl.attach(this);resumePlayback();
         }
@@ -2540,6 +2560,15 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         ui.removeCallbacks(careTick);ui.post(careTick);
         if(loadingRequested){ui.removeCallbacks(delayedLoading);ui.postDelayed(delayedLoading,failed?0:Math.max(0,1000-(android.os.SystemClock.elapsedRealtime()-loadingStartedAt)));}
         if(loading!=null && loading.getVisibility()==View.VISIBLE){ui.removeCallbacks(loadingTick);ui.post(loadingTick);}
+        if(releasedForBackground){
+            releasedForBackground=false;
+            if(!failed && !destroyed && episodes!=null && !episodes.isEmpty()){
+                paused=backgroundWasPaused;
+                ink.pengfei.lvguo.media.PlaybackDiagnostics.event("player_reinit_background","positionMs="+backgroundResumePosition+" paused="+backgroundWasPaused);
+                restartEpisode(backgroundResumePosition,null,0);
+                return;
+            }
+        }
         resumeAfterSurfaceReady();
     }
     @Override protected void onPause() {
@@ -2553,12 +2582,39 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         ink.pengfei.lvguo.net.LibrarySync.flushProgress();
         foreground=false;ui.removeCallbacks(delayedLoading);
         ui.removeCallbacks(loadingTick);
+        ink.pengfei.lvguo.media.PlaybackDiagnostics.event("lifecycle_pause","player="+(player!=null)+" prepared="+prepared+" live="+ink.pengfei.lvguo.media.CompatMediaPlayer.liveCount());
         // Native startup can temporarily be stopped while the user's intent is still play.
         resumeAfterPause=!paused && !ended && !failed && !commentsOpen;
+        if(player!=null && !destroyed && !failed && !isEmbeddedPlaybackHost()) {
+            // 独立播放器退到后台只暂停会让单实例硬解一直被占着，后面再起播放器就失败；
+            // 内嵌刷剧/预览不在这里释放，避免来回切标签页时反复重建。
+            backgroundWasPaused=paused || !prepared;
+            backgroundResumePosition=restartPosition();
+            releasedForBackground=true;
+            releasePlayer();
+            prepared=false; firstFrame=false; paused=backgroundWasPaused;
+            ink.pengfei.lvguo.media.PlaybackDiagnostics.event("player_released_background","positionMs="+backgroundResumePosition+" paused="+backgroundWasPaused);
+            return;
+        }
         if(prepared && player!=null) {
             try { if(player.isPlaying())player.pause(); paused=true; refreshPauseState(); }
             catch(IllegalStateException ignored) { }
         }
+    }
+    /**
+     * 启动另一个播放器之前调用：释放本实例的解码器并记住进度。
+     * 小米/红米电视只有 1 路 HEVC 硬解，内嵌刷剧/预览不释放，独立播放器就申请不到。
+     */
+    public final void releaseForExternalPlayback(){
+        if(destroyed || failed || player==null){releasedForBackground=false;return;}
+        savePlaybackPosition();
+        backgroundWasPaused=paused || !prepared;
+        backgroundResumePosition=restartPosition();
+        releasedForBackground=true;
+        releasePlayer();
+        prepared=false; firstFrame=false; paused=backgroundWasPaused;
+        ink.pengfei.lvguo.media.PlaybackDiagnostics.event("player_released_external",
+                "positionMs="+backgroundResumePosition+" embedded="+isEmbeddedPlaybackHost());
     }
     /** 播放中登录失效：关掉播放器（主界面会转到扫码页并提示「登录已过期」），不留在一个已经不能用的播放页上。 */
     private final Runnable sessionWatcher=()->runOnUiThread(()->{
@@ -2568,6 +2624,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     });
 
     @Override protected void onDestroy() {
+        ink.pengfei.lvguo.media.PlaybackDiagnostics.event("playback_destroy","embedded="+isEmbeddedPlaybackHost());
         ink.pengfei.lvguo.net.Session.unlisten(sessionWatcher);
         savePlaybackPosition();
         ink.pengfei.lvguo.net.LibrarySync.flushProgress();   // 关闭时再上报一次（onPause 之外的退出路径）
@@ -2756,13 +2813,15 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     }
     protected final void showEmbeddedPlayback(){
         embeddedActive=true;
+        ink.pengfei.lvguo.media.PlaybackDiagnostics.event("feed_show","player="+(player!=null)+" live="+ink.pengfei.lvguo.media.CompatMediaPlayer.liveCount());
         ink.pengfei.lvguo.remote.PlaybackControl.attach(this);
         setFeedMask(true);
         resumePlayback();
     }
     protected final void hideEmbeddedPlayback(){
         if(feedFullscreen)setFeedFullscreen(false);
-        embeddedActive=false;pausePlayback();
+        embeddedActive=false;
+        ink.pengfei.lvguo.media.PlaybackDiagnostics.event("feed_hide","player="+(player!=null)+" live="+ink.pengfei.lvguo.media.CompatMediaPlayer.liveCount());pausePlayback();
         setFeedMask(true);
         pendingSlideDir=0;cancelSlideTransition();clearOutgoingFrame();hideIncomingMask(true);
         hideSwitchCover(true);

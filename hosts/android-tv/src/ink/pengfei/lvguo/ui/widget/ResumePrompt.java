@@ -73,6 +73,7 @@ public final class ResumePrompt {
         int pos = it.positionMs;
         if (it.durationMs > 0 && pos >= it.durationMs - 1500) pos = 0;
         intent.putExtra("position_ms", pos);
+        if (host instanceof ink.pengfei.lvguo.PlaybackHostActivity) ((ink.pengfei.lvguo.PlaybackHostActivity) host).releaseForExternalPlayback();
         host.startActivity(intent);
     }
 

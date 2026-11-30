@@ -825,6 +825,7 @@ public class DetailPage extends Page {
             i.putExtra(PlayerActivity.EXTRA_VID, vid);
             i.putExtra(PlayerActivity.EXTRA_EPISODE_NO, epNo);
         }
+        if (host instanceof ink.pengfei.lvguo.PlaybackHostActivity) ((ink.pengfei.lvguo.PlaybackHostActivity) host).releaseForExternalPlayback();
         host.startActivity(i);
     }
 
