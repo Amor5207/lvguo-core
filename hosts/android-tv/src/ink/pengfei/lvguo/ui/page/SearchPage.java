@@ -41,7 +41,6 @@ public class SearchPage extends Page {
     private static final int CARD_H_DP = 120;
     private static final int CARD_GAP_DP = 8;
     private static final int MAX_CARD_COLS = 10;
-    private static final int CARD_TOTAL_H_DP = CARD_H_DP + 31;   // 封面 + 1 行标题(24) + 间距(7)
     private static final int SUGGEST_DELAY_MS = 160;
     /** 记住上次使用的键盘模式：首次启动默认快搜键盘。 */
     private static final String PREF_FAST_KB = "search_fast_kb";
@@ -822,13 +821,14 @@ public class SearchPage extends Page {
         for (int i = 0; i < list.size(); i++) {
             final Series series = list.get(i);
             PosterCard card = new PosterCard(ctx, series, CARD_W_DP, CARD_H_DP);
+            card.setTitleLines(3);   // 剧名最多 3 行、顶对齐，避免长剧名被截成一行
             card.setOnClickListener(v -> host.openDetail(series));
             android.widget.GridLayout.LayoutParams lp = new android.widget.GridLayout.LayoutParams(
                     android.widget.GridLayout.spec(i / columns),
                     android.widget.GridLayout.spec(i % columns));
             // PosterCard 内部有 2dp 内边距，格子要给「卡片宽 + 4」，否则右边会被裁掉一条
             lp.width = Ui.dp(ctx, CARD_W_DP + 4);
-            lp.height = Ui.dp(ctx, CARD_TOTAL_H_DP + 4);
+            lp.height = card.totalHeightPx();
             lp.setMargins(0, 0, Ui.dp(ctx, CARD_GAP_DP), Ui.dp(ctx, 6));
             mCardGrid.addView(card, lp);
         }

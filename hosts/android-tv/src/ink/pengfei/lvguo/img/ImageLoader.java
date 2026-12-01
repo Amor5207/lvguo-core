@@ -40,6 +40,9 @@ public final class ImageLoader {
     private static final LruCache<String, Bitmap> MEM;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     /** 同一 URL 的并发请求合并：等待队列里的 ImageView 会在解码完成后统一回填 */
+    /** 每个 key 已经为「暂时没有等待者」重试过几次，避免无限重排 */
+    private static final java.util.concurrent.ConcurrentHashMap<String, Integer> RETRIES =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, java.util.List<java.lang.ref.WeakReference<ImageView>>> WAITERS =
             new ConcurrentHashMap<>();
     private static final java.util.Set<String> PRELOADING =
@@ -122,25 +125,59 @@ public final class ImageLoader {
             }catch(Throwable ignored){}
             if(preview!=null)publish(list,url,preview,1);
         });
-        IMAGES.execute(() -> {
-            boolean wanted=false;
-            synchronized(list){for(java.lang.ref.WeakReference<ImageView> ref:list){ImageView target=ref.get();if(target!=null && url.equals(target.getTag(ink.pengfei.lvguo.R.id.img_tag)) && target.isShown()){wanted=true;break;}}}
-            if(!wanted){WAITERS.remove(k,list);return;}
-            Bitmap bmp = null;
-            try {
-                if (f.exists() && f.length() > 0) bmp = decode(f, reqW);
-                if (bmp == null) {
-                    bmp = download(url, reqW);
-                    // download() 保存原始图片，避免缩略图破坏后续大尺寸封面的清晰度。
+        IMAGES.execute(() -> fetchAndPublish(url, k, reqW, f, list));
+    }
+
+    /**
+     * 下载并按卡片尺寸解码后回填给所有等待者。
+     *
+     * 关键点：等待队列的「判断有没有人在等」和「移除队列」必须和 load() 的登记在**同一把锁**里，
+     * 否则会出现：新卡片刚把自己加进队列、另一个线程正好把整条队列删掉 —— 这张卡片既没有缓存、
+     * 也没有在跑的任务，于是永远停在 48px 预览图上（快搜面板每次输入都会重建卡片，最容易撞上）。
+     */
+    private static void fetchAndPublish(final String url, final String k, final int reqW, final File f,
+                                        final java.util.List<java.lang.ref.WeakReference<ImageView>> list) {
+        boolean wanted = false;
+        synchronized (ImageLoader.class) {
+            if (WAITERS.get(k) != list) return;   // 队列已被接管/清理，交给新任务
+            for (java.lang.ref.WeakReference<ImageView> ref : list) {
+                ImageView target = ref.get();
+                if (target != null && url.equals(target.getTag(ink.pengfei.lvguo.R.id.img_tag))
+                        && target.isAttachedToWindow()) {
+                    wanted = true;
+                    break;
                 }
-            } catch (Throwable ignored) {
             }
-            java.util.List<java.lang.ref.WeakReference<ImageView>> ws;
-            synchronized(ImageLoader.class){ws=WAITERS.remove(k);}
-            if (bmp == null) return;
-            MEM.put(k, bmp);
-            if(ws!=null)publish(ws,url,bmp,2);
-        });
+            if (!wanted) {
+                // 暂时没有挂着的等待者（都在重建中被摘掉了）：不要立刻丢掉整条队列，
+                // 给它几次机会再试，避免把「马上会被重新挂上」的卡片一起废掉。
+                int times = RETRIES.merge(k, 1, Integer::sum);
+                if (times <= 2) {
+                    MAIN.postDelayed(() -> IMAGES.execute(() -> fetchAndPublish(url, k, reqW, f, list)), 150);
+                    return;
+                }
+                WAITERS.remove(k);
+                RETRIES.remove(k);
+                return;
+            }
+        }
+        Bitmap bmp = null;
+        try {
+            if (f.exists() && f.length() > 0) bmp = decode(f, reqW);
+            if (bmp == null) {
+                bmp = download(url, reqW);
+                // download() 保存原始图片，避免缩略图破坏后续大尺寸封面的清晰度。
+            }
+        } catch (Throwable ignored) {
+        }
+        java.util.List<java.lang.ref.WeakReference<ImageView>> ws;
+        synchronized (ImageLoader.class) {
+            ws = WAITERS.remove(k);
+            RETRIES.remove(k);
+        }
+        if (bmp == null) return;
+        MEM.put(k, bmp);
+        if (ws != null) publish(ws, url, bmp, 2);
     }
 
     private static void publish(java.util.List<java.lang.ref.WeakReference<ImageView>> views,String url,Bitmap bitmap,int stage){

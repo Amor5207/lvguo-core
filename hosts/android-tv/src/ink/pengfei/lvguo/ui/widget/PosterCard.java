@@ -287,4 +287,28 @@ public class PosterCard extends LinearLayout implements HScrollRow.Visible {
     public void forceLoad() {
         ensureLoaded();
     }
+
+    private int mTitleHeightPx = -1;
+
+    /** 标题最多显示几行（候选卡片用 3 行，避免剧名被截成一行）；多行时顶对齐。 */
+    public void setTitleLines(int lines) {
+        if (lines <= 1 || mTitle == null) return;
+        mTitle.setSingleLine(false);
+        mTitle.setMaxLines(lines);
+        mTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        mTitle.setGravity(Gravity.TOP | Gravity.START);
+        android.view.ViewGroup.LayoutParams lp = mTitle.getLayoutParams();
+        if (lp != null) {
+            // 按实际行高算，避免第三行被切掉
+            mTitleHeightPx = mTitle.getLineHeight() * lines + Ui.dp(getContext(), 6);
+            lp.height = mTitleHeightPx;
+            mTitle.setLayoutParams(lp);
+        }
+    }
+
+    /** 卡片整体高度（封面 + 间距 + 标题 + 上下内边距），供外部网格算格子高度。 */
+    public int totalHeightPx() {
+        int title = mTitleHeightPx > 0 ? mTitleHeightPx : Ui.dp(getContext(), 24);
+        return mH + Ui.dp(getContext(), 7) + title + Ui.dp(getContext(), 4);
+    }
 }
