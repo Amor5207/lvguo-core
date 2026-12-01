@@ -218,6 +218,15 @@ public class SettingsPage extends Page {
                     host.applyRailLabels();
                     refreshRows();
                 })));
+
+        look.items.add(new Item("search_page", "搜索页键盘", () ->
+                        App.prefs().getInt("search_page", 0) == 1 ? "快搜键盘" : "系统键盘", row ->
+                TvDialog.choose(host, "搜索页键盘", "从首页进入搜索时使用哪种输入方式",
+                        new String[]{"系统键盘", "快搜键盘"}, App.prefs().getInt("search_page", 0), row, i -> {
+                            App.prefs().edit().putInt("search_page", i).apply();
+                            host.invalidateSearchPage();
+                            refreshRows();
+                        })));
         sections.add(look);
 
         // 数据：缓存、观看记录各一行，清理操作都在二级菜单里
