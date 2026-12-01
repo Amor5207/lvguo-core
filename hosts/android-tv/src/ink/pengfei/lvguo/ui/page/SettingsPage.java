@@ -212,6 +212,14 @@ public class SettingsPage extends Page {
                     Ui.saveMode(i);
                     host.applyThemeInPlace("theme");
                 })));
+
+        final String[] cardLines = {"1 行", "2 行", "3 行"};
+        look.items.add(new Item("card_lines", "剧名行数", () -> cardLines[Ui.cardTitleLines - 1], row ->
+                TvDialog.choose(host, "剧名行数", "卡片标题最多显示几行", cardLines, Ui.cardTitleLines - 1, row, i -> {
+                    App.prefs().edit().putInt("card_title_lines", i + 1).apply();
+                    Ui.loadCardTitleLines(host);
+                    host.recreate();   // 行高变了，整页重建一次
+                })));
         look.items.add(new Item("rail_labels", "导航文字", () -> ink.pengfei.lvguo.ui.RootActivity.railLabels() ? "显示" : "隐藏", row ->
                 TvDialog.choose(host, "导航文字", null, new String[]{"显示", "隐藏"}, ink.pengfei.lvguo.ui.RootActivity.railLabels() ? 0 : 1, row, i -> {
                     App.prefs().edit().putBoolean("rail_labels", i == 0).apply();

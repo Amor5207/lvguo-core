@@ -113,6 +113,7 @@ public class PosterCard extends LinearLayout implements HScrollRow.Visible {
         tp.topMargin = Ui.dp(c, 7);
         mTitle.setPadding(Ui.dp(c, 2), 0, Ui.dp(c, 2), 0);
         addView(mTitle, tp);
+        if (Ui.cardTitleLines > 1) setTitleLines(Ui.cardTitleLines);   // 全局「剧名行数」设置
 
         setOnFocusChangeListener((v, has) -> {
             Ui.focus(mFrame);               // 卡片获得焦点时保持原尺寸
@@ -287,4 +288,22 @@ public class PosterCard extends LinearLayout implements HScrollRow.Visible {
     public void forceLoad() {
         ensureLoaded();
     }
+
+    private int mTitleHeightPx = -1;
+
+    /** 标题最多显示几行；多行时顶对齐，高度按实际行高计算，避免最后一行被裁。 */
+    public void setTitleLines(int lines) {
+        if (lines <= 1 || mTitle == null) return;
+        mTitle.setSingleLine(false);
+        mTitle.setMaxLines(lines);
+        mTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        mTitle.setGravity(Gravity.TOP | Gravity.START);
+        android.view.ViewGroup.LayoutParams lp = mTitle.getLayoutParams();
+        if (lp != null) {
+            mTitleHeightPx = mTitle.getLineHeight() * lines + Ui.dp(getContext(), 6);
+            lp.height = mTitleHeightPx;
+            mTitle.setLayoutParams(lp);
+        }
+    }
+
 }
