@@ -9,10 +9,12 @@ import android.text.style.ImageSpan;
 import android.widget.TextView;
 import ink.pengfei.lvguo.R;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.*;
 public final class CommentEmoji {
     private static final Map<String,Integer> IDS=new HashMap<>();
-    private static final Pattern TOKEN=Pattern.compile("\\[[^\\[\\]\\r\\n]{1,16}\\]");
+    private static final ConcurrentHashMap<Integer,Drawable.ConstantState> STATE_CACHE=new ConcurrentHashMap<>();
+    public static final Pattern TOKEN=Pattern.compile("\\[[^\\[\\]\\r\\n]{1,16}\\]");
     static {
         IDS.put("[微笑]",R.drawable.comment_emoji_1);
         IDS.put("[偷笑]",R.drawable.comment_emoji_2);
@@ -68,12 +70,29 @@ public final class CommentEmoji {
         IDS.put("[没看够]",R.drawable.comment_emoji_52);
         IDS.put("[送花]",R.drawable.comment_emoji_53);
     }
+    public static Drawable drawable(Context context,String token,int size){
+        if(context==null||token==null)return null;
+        Integer id=IDS.get(token);
+        if(id==null)return null;
+        Drawable.ConstantState cached=STATE_CACHE.get(id);
+        Drawable drawable=cached!=null?cached.newDrawable(context.getResources()).mutate():null;
+        if(drawable==null){
+            drawable=context.getResources().getDrawable(id,context.getTheme());
+            if(drawable==null)return null;
+            Drawable.ConstantState st=drawable.getConstantState();
+            if(st!=null)STATE_CACHE.putIfAbsent(id,st);
+            drawable=drawable.mutate();
+        }
+        drawable.setBounds(0,0,size,size);
+        return drawable;
+    }
     public static void bind(TextView view,String text){
         if(text==null)text="";
         SpannableStringBuilder body=new SpannableStringBuilder(text);Matcher matcher=TOKEN.matcher(text);
         int size=Math.round(view.getTextSize()*1.05f);
-        while(matcher.find()){Integer id=IDS.get(matcher.group());if(id==null)continue;
-            Drawable drawable=view.getResources().getDrawable(id,view.getContext().getTheme());drawable.setBounds(0,0,size,size);
+        while(matcher.find()){
+            Drawable drawable=drawable(view.getContext(),matcher.group(),size);
+            if(drawable==null)continue;
             body.setSpan(new CenteredEmojiSpan(drawable),matcher.start(),matcher.end(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         view.setText(body);

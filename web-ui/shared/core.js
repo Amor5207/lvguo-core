@@ -287,7 +287,22 @@
     var self = this;
 
     this.setHooks = function (h) { opt = Object.assign({}, opt, h || {}); };
-    this.config = (c) => { Object.assign(cfg, c); layer.style.opacity = cfg.on ? cfg.op : 0; layer.style.visibility = cfg.on ? 'visible' : 'hidden'; };
+    this.config = (c) => {
+      Object.assign(cfg, c);
+      layer.style.opacity = cfg.on ? cfg.op : 0;
+      layer.style.visibility = cfg.on ? 'visible' : 'hidden';
+      if (!cfg.on) {
+        live.forEach((a) => { try { a.anim.cancel(); } catch (e) {} a.el.remove(); });
+        live = [];
+        lanes = [];
+      }
+    };
+
+    function clearLive() {
+      live.forEach((a) => { try { a.anim.cancel(); } catch (e) {} a.el.remove(); });
+      live = [];
+      lanes = [];
+    }
 
     function normalizeItem(x, i, total, d) {
       var hasOffset = typeof x.offsetMs === 'number' && x.offsetMs >= 0;
@@ -306,14 +321,14 @@
     }
 
     this.load = function (list, duration) {
-      items = []; next = 0; live.forEach((a) => { a.el.remove(); }); live = []; lanes = []; layer.innerHTML = '';
+      items = []; next = 0; clearLive(); layer.innerHTML = '';
       list = (list || []).filter((x) => x.text && x.text.length <= 100);
       var d = Math.max(30, duration || 120);
       items = list.map((x, i) => normalizeItem(x, i, list.length, d)).sort((a, b) => a.t - b.t);
     };
 
-    this.clear = function () { fetchGen++; items = []; next = 0; live.forEach((a) => { a.el.remove(); }); live = []; lanes = []; layer.innerHTML = ''; };
-    this.seek = function (t) { next = items.findIndex((x) => x.t >= t); if (next < 0) next = items.length; live.forEach((a) => a.el.remove()); live = []; lanes = []; };
+    this.clear = function () { fetchGen++; items = []; next = 0; clearLive(); layer.innerHTML = ''; };
+    this.seek = function (t) { next = items.findIndex((x) => x.t >= t); if (next < 0) next = items.length; clearLive(); };
     this.setPlaying = function (p) {
       playing = p;
       live.forEach((a) => {
@@ -341,15 +356,12 @@
     function emit(it, force) {
       var W = layer.clientWidth, H = layer.clientHeight;
       if (!W || !H) return;
+      if (!force && live.length >= 70) return;
       var lh = Math.round(36 * cfg.size), n = Math.max(1, Math.floor(H * (cfg.area || 1) / lh)), now = performance.now();
-      var lane = -1;
-      for (var i = 0; i < n; i++) if (!lanes[i] || lanes[i] < now) { lane = i; break; }
-      var delay = 0;
-      if (lane < 0) { lane = lanes.indexOf(Math.min.apply(Math, lanes)); delay = Math.max(0, lanes[lane] - now); if (delay > 3000 && !force) return; if (force) delay = 0; }
+      if (lanes.length > n) lanes.length = n;
 
       var el = document.createElement('div');
       el.className = 'dm' + (it.isMine ? ' mine' : '');
-      el.style.top = (lane * lh + 6) + 'px';
       el.style.fontSize = Math.round(20 * cfg.size) + 'px';
       if (it.color && it.color !== '#FFFFFF') el.style.color = it.color;
 
@@ -395,12 +407,27 @@
           }
         });
         el.appendChild(likeBtn);
-
       }
 
       layer.appendChild(el);
-      var w = el.offsetWidth, dist = W + w, dur = 9000 / cfg.speed * (0.8 + dist / 1800);
-      lanes[lane] = now + delay + (w + 48) / dist * dur;
+      var w = el.offsetWidth, dist = W + w, dur = 9000 / cfg.speed * (0.8 + dist / 1800), spd = dist / dur;
+      var lane = -1, bestLane = 0, bestAvail = Infinity;
+      for (var i = 0; i < n; i++) {
+        var ln = lanes[i];
+        var avail = ln ? Math.max(now, ln.rightFree, ln.endTime - W / spd) : now;
+        if (avail <= now) { lane = i; break; }
+        if (avail < bestAvail) { bestAvail = avail; bestLane = i; }
+      }
+      var delay = 0;
+      if (lane < 0) {
+        lane = bestLane;
+        delay = Math.max(0, bestAvail - now);
+        if (delay > 3000 && !force) { el.remove(); return; }
+        if (force) delay = 0;
+      }
+      el.style.top = (lane * lh + 6) + 'px';
+      var tStart = now + delay;
+      lanes[lane] = { rightFree: tStart + (w + 48) / spd, endTime: tStart + dur };
       var anim = el.animate([{ transform: 'translateX(' + W + 'px)' }, { transform: 'translateX(-' + w + 'px)' }], { duration: dur, delay: delay, fill: 'backwards', easing: 'linear' });
       if (!playing && !force) anim.pause();
       var rec = { el: el, anim: anim, hovered: false, item: it };

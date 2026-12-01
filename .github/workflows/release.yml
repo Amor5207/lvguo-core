@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: '可选：指定 Release Tag（客户端 v3.1.6 或 Core core-v1.1.4），留空仅生成 Actions 全量产物'
+        description: '可选：指定 Release Tag（客户端 v3.1.7 或 Core core-v1.1.5），留空仅生成 Actions 全量产物'
         required: false
         default: ''
 
@@ -46,9 +46,9 @@ jobs:
             EFFECTIVE_TAG="${{ inputs.release_tag }}"
           fi
 
-          VER="$(python3 -c 'import re,pathlib; m=re.search(r"version-name.*default=\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.1.6")')"
-          CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3015")')"
-          CORE_VER="$(python3 -c 'import re,pathlib; m=re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", pathlib.Path("core/Cargo.toml").read_text()); print(m.group(1) if m else "1.1.4")')"
+          VER="$(python3 -c 'import re,pathlib; m=re.search(r"version-name.*default=\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.1.7")')"
+          CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3017")')"
+          CORE_VER="$(python3 -c 'import re,pathlib; m=re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", pathlib.Path("core/Cargo.toml").read_text()); print(m.group(1) if m else "1.1.5")')"
 
           KIND="all"
           if [[ "${EFFECTIVE_TAG}" == core-v* ]]; then
@@ -609,12 +609,11 @@ jobs:
 
           ### 本次更新
 
-          - **评论**：修复评论面板读取弹幕数据、不显示真实评论的问题，改为调用评论接口，支持分页、发布时间、附图、点赞、删除与树形回复。
-          - **弹幕**：支持站内表情。
-          - **播放器**：选集与评论移入右侧抽屉，画面自适应让位；换集使用统一加载页；界面跟随主题。
-          - **搜索**：修复从详情返回丢失搜索词；联想走 App 签名通道，拼音命中可直接进入剧集。
-          - **桌面端**：支持应用内下载安装包并调用系统安装程序。
-          - **Core ${CORE_VER}**：评论接口改为游标分页并支持发表、回复、点赞、删除与图片，新增搜索联想与安装包下载接口。
+          - **Web / PC 弹幕**：恢复播放器弹幕自动拉取与开关同步；优化轨道调度以防止长短弹幕追尾重叠、限制同屏渲染上限并在关闭时清理在屏节点。
+          - **Web / PC 选集**：修复切换选集范围时点击穿透触发播放/暂停的问题；仅局部更新剧集列表，消除顶部剧集信息卡片闪动。
+          - **Web / PC 播放稳定性**：缩短缓冲等待恢复耗时，新增播放时间停滞与有声无画定帧自动唤醒和恢复检测。
+          - **Android TV 弹幕**：支持在滚动弹幕中渲染站内表情并缓存表情绘制状态；修复新增弹幕重置帧计时引起的卡顿，优化续播与快进时的弹幕时间对齐。
+          - **Core ${CORE_VER}**：静态表情资源启用不可变长缓存与 ETag / 304 协商，且不附带会话 Cookie；流媒体代理移除 30 秒总超时限制并支持断流自动续拉。
 
           > 本次客户端包内嵌 Core ${CORE_VER}；已安装旧版的用户也可以在「设置 → 关于 → Core 更新」中单独热更新 Core。
 
@@ -678,9 +677,8 @@ jobs:
 
           ### 本次更新
 
-          - **评论接口**：评论列表改为游标分页并返回作者、时间、点赞数与回复数，新增发表评论/回复、点赞、删除本人内容、评论图片上传与图片代理。
-          - **搜索联想**：新增签名联想聚合接口，按拼音返回剧集卡片，带缓存与失败熔断。
-          - **下载接口**：新增安装包下载接口，流式写入本地更新目录并校验完整性。
+          - **流媒体代理稳定性**：`MediaServer` 改用无整请求总超时的流式客户端，避免长视频流在 30 秒被硬切断导致画面卡住；新增单块 25 秒空闲超时与精确字节偏移断点续拉（含直链失效自动刷新）。
+          - **静态资源缓存**：为 `/shared/emoji/*` 静态表情资源新增内容指纹 `ETag` 与 `If-None-Match`（`304 Not Modified`）支持，默认返回 `Cache-Control: public, max-age=31536000, immutable` 且不附带 `Set-Cookie`，便于浏览器与 CDN 长期缓存。
 
           ### 附件
 

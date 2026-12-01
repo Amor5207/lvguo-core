@@ -3073,16 +3073,31 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 }
             }catch(Exception error){android.util.Log.w("Danmaku","native danmaku failed",error);}
             final boolean isTimed=timed;
-            ui.post(()->{if(destroyed || !vid.equals(bulletVid))return;bullets.clear();bullets.addAll(found);bulletsTimed=isTimed;bulletNext=0;});
+            ui.post(()->{
+                if(destroyed || !vid.equals(bulletVid))return;
+                bullets.clear();bullets.addAll(found);bulletsTimed=isTimed;bulletNext=0;
+                int pos=0;
+                if(prepared && player!=null){try{pos=firstFrame?player.getCurrentPosition():startupPosition;}catch(Exception ignored){}}
+                bulletLastPosition=pos;
+                if(isTimed){
+                    int target=Math.max(0,pos-2000);
+                    while(bulletNext<bullets.size() && bullets.get(bulletNext).offsetMs<target)bulletNext++;
+                }else if(!bullets.isEmpty() && lastKnownDuration>0 && pos>3000){
+                    int spacing=Math.max(900,(lastKnownDuration-6000)/Math.max(1,bullets.size()));
+                    bulletNext=Math.max(0,Math.min(bullets.size(),(pos-2000)/spacing));
+                }
+            });
         });
     }
     /** 按播放位置发弹幕：原生弹幕按 offsetMs 精准投放（仅 likes>0 显示点赞数）；回退评论按间隔铺开。 */
     private void feedDanmaku(int position,int duration){
         if(danmaku==null || bullets.isEmpty() || duration<=0 || !ink.pengfei.lvguo.ui.widget.DanmakuView.enabled())return;
+        boolean jumped=position+3000<bulletLastPosition || position-bulletLastPosition>5000;
         if(bulletsTimed){
-            if(position+3000<bulletLastPosition){
+            if(jumped){
                 bulletNext=0;
-                while(bulletNext<bullets.size() && bullets.get(bulletNext).offsetMs<position)bulletNext++;
+                int target=Math.max(0,position-2000);
+                while(bulletNext<bullets.size() && bullets.get(bulletNext).offsetMs<target)bulletNext++;
                 danmaku.clear();
             }
             bulletLastPosition=position;
@@ -3094,7 +3109,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             return;
         }
         int spacing=Math.max(900,(duration-6000)/Math.max(1,bullets.size()));
-        if(position+3000<bulletLastPosition){bulletNext=Math.max(0,Math.min(bullets.size(),(position-2000)/spacing));danmaku.clear();}
+        if(jumped){bulletNext=Math.max(0,Math.min(bullets.size(),(position-2000)/spacing));danmaku.clear();}
         bulletLastPosition=position;
         while(bulletNext<bullets.size() && 2000+bulletNext*spacing<=position){
             boolean recent=position-(2000+bulletNext*spacing)<10000;

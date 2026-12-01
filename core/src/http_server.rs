@@ -218,6 +218,11 @@ async fn serve_conn(mut stream: TcpStream, core: Arc<AppCore>) -> Result<(), Str
         }
     };
 
+    if req.path.starts_with("/shared/emoji/") {
+        handle_emoji_asset(&mut stream, &req, &core).await;
+        return Ok(());
+    }
+
     let (sid, cookie_hdr) = session_for(&req, &core);
 
     if req.method == "OPTIONS" {
@@ -928,6 +933,55 @@ async fn stream_local_file(
     Ok(())
 }
 
+fn emoji_etag(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("\"e-{hash:016x}\"")
+}
+
+fn etag_matches(if_none_match: Option<&str>, etag: &str) -> bool {
+    let Some(hdr) = if_none_match else {
+        return false;
+    };
+    let clean_target = etag.trim_matches('"');
+    hdr.split(',').any(|part| {
+        let p = part.trim();
+        let p = p.strip_prefix("W/").unwrap_or(p).trim();
+        p == "*" || p == etag || p.trim_matches('"') == clean_target
+    })
+}
+
+async fn handle_emoji_asset(stream: &mut TcpStream, req: &HttpRequest, core: &Arc<AppCore>) {
+    if req.method != "GET" && req.method != "HEAD" {
+        write_json(stream, 405, &json!({ "error": "Method Not Allowed" }), "").await;
+        return;
+    }
+    let Some((mime, bytes)) = core.load_static_asset(&req.path) else {
+        write_json(stream, 404, &json!({ "error": "Not Found" }), "").await;
+        return;
+    };
+    let etag = emoji_etag(&bytes);
+    let cache = "public, max-age=31536000, immutable";
+    let extra = format!("ETag: {etag}\r\n");
+    if etag_matches(req.headers.get("if-none-match").map(|s| s.as_str()), &etag) {
+        write_bytes_with_cache(stream, 304, mime, &[], true, cache, &extra).await;
+        return;
+    }
+    write_bytes_with_cache(
+        stream,
+        200,
+        mime,
+        &bytes,
+        req.method == "HEAD",
+        cache,
+        &extra,
+    )
+    .await;
+}
+
 async fn write_json(stream: &mut TcpStream, status: u16, val: &Value, extra: &str) {
     let bytes = serde_json::to_vec(val).unwrap_or_else(|_| b"{}".to_vec());
     write_bytes(stream, status, "application/json; charset=utf-8", &bytes, false, extra).await;
@@ -941,19 +995,41 @@ async fn write_bytes(
     head_only: bool,
     extra: &str,
 ) {
+    write_bytes_with_cache(stream, status, mime, bytes, head_only, "no-store", extra).await;
+}
+
+fn build_http_head(
+    status: u16,
+    mime: &str,
+    content_len: usize,
+    cache_control: &str,
+    extra: &str,
+) -> String {
     let reason = match status {
         200 => "OK",
         204 => "No Content",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         404 => "Not Found",
         405 => "Method Not Allowed",
         _ => "Bad Gateway",
     };
-    let hdr = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n{extra}Connection: close\r\n\r\n",
-        bytes.len()
-    );
+    format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {mime}\r\nContent-Length: {content_len}\r\nCache-Control: {cache_control}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n{extra}Connection: close\r\n\r\n"
+    )
+}
+
+async fn write_bytes_with_cache(
+    stream: &mut TcpStream,
+    status: u16,
+    mime: &str,
+    bytes: &[u8],
+    head_only: bool,
+    cache_control: &str,
+    extra: &str,
+) {
+    let hdr = build_http_head(status, mime, bytes.len(), cache_control, extra);
     let _ = stream.write_all(hdr.as_bytes()).await;
     if !head_only && !bytes.is_empty() {
         let _ = stream.write_all(bytes).await;
@@ -963,3 +1039,54 @@ async fn write_bytes(
 
 #[allow(dead_code)]
 fn _unused(_: Gear) {}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_http_head, emoji_etag, etag_matches};
+
+    #[test]
+    fn emoji_etag_is_deterministic_and_distinct() {
+        let a1 = emoji_etag(b"webp-emoji-1");
+        let a2 = emoji_etag(b"webp-emoji-1");
+        let b1 = emoji_etag(b"webp-emoji-2");
+        assert_eq!(a1, a2);
+        assert_ne!(a1, b1);
+        assert!(a1.starts_with("\"e-") && a1.ends_with('"'));
+    }
+
+    #[test]
+    fn etag_matching_handles_exact_weak_and_list() {
+        let tag = emoji_etag(b"payload");
+        assert!(etag_matches(Some(&tag), &tag));
+        let weak = format!("W/{tag}");
+        assert!(etag_matches(Some(&weak), &tag));
+        let list = format!("\"other\", {tag}");
+        assert!(etag_matches(Some(&list), &tag));
+        assert!(!etag_matches(Some("\"other\""), &tag));
+        assert!(!etag_matches(None, &tag));
+    }
+
+    #[test]
+    fn emoji_cache_headers_omit_set_cookie() {
+        let tag = emoji_etag(b"payload");
+        let extra = format!("ETag: {tag}\r\n");
+        let head = build_http_head(
+            200,
+            "image/webp",
+            7,
+            "public, max-age=31536000, immutable",
+            &extra,
+        );
+        assert!(head.contains("Cache-Control: public, max-age=31536000, immutable"));
+        assert!(head.contains(&format!("ETag: {tag}")));
+        assert!(!head.contains("Set-Cookie"));
+        let head304 = build_http_head(
+            304,
+            "image/webp",
+            0,
+            "public, max-age=31536000, immutable",
+            &extra,
+        );
+        assert!(head304.starts_with("HTTP/1.1 304 Not Modified\r\n"));
+    }
+}

@@ -26,8 +26,20 @@ public class DanmakuView extends View {
     public static final String[] SIZE_LABELS = {"小", "中", "大"};
     public static final int[] ALPHAS = {25, 50, 75, 100};
 
+    private static final class Segment {
+        final String text;
+        final Drawable emoji;
+        final float width;
+        Segment(String text, Drawable emoji, float width) {
+            this.text = text;
+            this.emoji = emoji;
+            this.width = width;
+        }
+    }
+
     private static final class Item {
-        String text; float x, width, textWidth, iconSize; int lane; boolean mine; long likes; String likesText;
+        final List<Segment> segments = new ArrayList<>();
+        float x, width, textWidth, iconSize; int lane; boolean mine; long likes; String likesText;
     }
 
     private final List<Item> items = new ArrayList<>();
@@ -76,16 +88,69 @@ public class DanmakuView extends View {
     private float lineHeight() { return fill.getTextSize() * 1.55f; }
     private int lanes() { return Math.max(1, (int) (getHeight() * 0.42f / lineHeight())); }
 
-    /** 发一条弹幕。轨道暂时占满时进入等待队列，等有轨道空出后再显示。 */
+    /** 发一条弹幕。支持站内表情并尽量避免与同轨道弹幕重叠；轨道占满时进入等待队列。 */
     public boolean add(String text, long likes, boolean mine) {
         if (!enabled() || getWidth() <= 0 || text == null) return false;
-        String t = text.replaceAll("\\[[^\\]]{1,6}\\]", "").replaceAll("\\s+", " ").trim();
-        if (t.isEmpty()) return false;
-        if (t.length() > 36) t = t.substring(0, 35) + "…";
+        String clean = text.replaceAll("[\\r\\n]+", " ").trim();
+        if (clean.isEmpty()) return false;
 
         Item it = new Item();
-        it.text = t; it.likes = Math.max(0, likes); it.mine = mine;
-        it.textWidth = fill.measureText(t);
+        it.likes = Math.max(0, likes);
+        it.mine = mine;
+
+        int emojiSize = Math.round(fill.getTextSize() * 1.15f);
+        float emojiPad = Ui.dp(getContext(), 2);
+        java.util.regex.Matcher m = CommentEmoji.TOKEN.matcher(clean);
+        int cursor = 0;
+        int charBudget = 36;
+        float totalW = 0f;
+        while (m.find() && charBudget > 0) {
+            if (m.start() > cursor) {
+                String part = clean.substring(cursor, m.start()).replaceAll("\\s+", " ");
+                if (!part.isEmpty()) {
+                    if (part.length() > charBudget) {
+                        part = part.substring(0, Math.max(1, charBudget - 1)) + "…";
+                        charBudget = 0;
+                    } else {
+                        charBudget -= part.length();
+                    }
+                    float w = fill.measureText(part);
+                    it.segments.add(new Segment(part, null, w));
+                    totalW += w;
+                }
+            }
+            if (charBudget <= 0) {
+                cursor = clean.length();
+                break;
+            }
+            String token = m.group();
+            Drawable emo = CommentEmoji.drawable(getContext(), token, emojiSize);
+            if (emo != null) {
+                float w = emojiSize + emojiPad * 2;
+                it.segments.add(new Segment(null, emo, w));
+                totalW += w;
+                charBudget = Math.max(0, charBudget - 2);
+            } else {
+                String fallback = token.length() > charBudget ? token.substring(0, Math.max(1, charBudget - 1)) + "…" : token;
+                float w = fill.measureText(fallback);
+                it.segments.add(new Segment(fallback, null, w));
+                totalW += w;
+                charBudget = Math.max(0, charBudget - fallback.length());
+            }
+            cursor = m.end();
+        }
+        if (cursor < clean.length() && charBudget > 0) {
+            String tail = clean.substring(cursor).replaceAll("\\s+", " ");
+            if (!tail.isEmpty()) {
+                if (tail.length() > charBudget) tail = tail.substring(0, Math.max(1, charBudget - 1)) + "…";
+                float w = fill.measureText(tail);
+                it.segments.add(new Segment(tail, null, w));
+                totalW += w;
+            }
+        }
+        if (it.segments.isEmpty() || totalW <= 0f) return false;
+
+        it.textWidth = totalW;
         it.likesText = it.likes > 0 ? formatLikes(it.likes) : "";
         it.iconSize = it.likes > 0 ? fill.getTextSize() * 0.9f : 0;
         float extra = it.likes > 0 ? Ui.dp(getContext(), 4) + it.iconSize + (it.likesText.isEmpty() ? 0 : Ui.dp(getContext(), 2) + fill.measureText(it.likesText)) : 0;
@@ -95,7 +160,7 @@ public class DanmakuView extends View {
             postInvalidateOnAnimation();
             return true;
         }
-        if (pending.size() < 300) pending.add(it);
+        if (pending.size() < 60) pending.add(it);
         return false;
     }
 
@@ -113,10 +178,11 @@ public class DanmakuView extends View {
         float gap = Ui.dp(getContext(), 24);
         for (int lane = 0; lane < lanes; lane++) {
             if (tail[lane] + gap < w0) {
+                boolean wasEmpty = items.isEmpty();
                 it.lane = lane;
                 it.x = w0;
                 items.add(it);
-                lastFrame = 0;
+                if (wasEmpty) lastFrame = 0;
                 return true;
             }
         }
@@ -132,14 +198,27 @@ public class DanmakuView extends View {
         float pxPerMs = (getWidth() + Ui.dp(getContext(), 200)) / 9000f * SPEEDS[speedIndex()];
         float line = lineHeight(), top = Ui.dp(getContext(), 28);
         Paint.FontMetrics fm = fill.getFontMetrics();
+        float emojiPad = Ui.dp(getContext(), 2);
         for (Iterator<Item> i = items.iterator(); i.hasNext(); ) {
             Item it = i.next();
             it.x -= dt * pxPerMs;
             if (it.x + it.width < 0) { i.remove(); continue; }
             float y = top + it.lane * line + (line - (fm.descent - fm.ascent)) / 2 - fm.ascent;
-            canvas.drawText(it.text, it.x, y, stroke);
             fill.setColor(it.mine ? 0xFF7CF29C : 0xFFFFFFFF);
-            canvas.drawText(it.text, it.x, y, fill);
+            float cursorX = it.x;
+            for (Segment seg : it.segments) {
+                if (seg.emoji != null) {
+                    int size = seg.emoji.getBounds().width();
+                    int et = Math.round(y + (fm.ascent + fm.descent - size) / 2f);
+                    int el = Math.round(cursorX + emojiPad);
+                    seg.emoji.setBounds(el, et, el + size, et + size);
+                    seg.emoji.draw(canvas);
+                } else if (seg.text != null) {
+                    canvas.drawText(seg.text, cursorX, y, stroke);
+                    canvas.drawText(seg.text, cursorX, y, fill);
+                }
+                cursorX += seg.width;
+            }
             if (it.likes > 0) drawLikes(canvas, it, y);
         }
         // 有轨道空出时，把等待队列里的弹幕补上
@@ -161,7 +240,9 @@ public class DanmakuView extends View {
         likeIcon.setTint(it.mine ? 0xFF7CF29C : 0xFFFFFFFF);
         likeIcon.draw(canvas);
         if (!it.likesText.isEmpty()) {
-            canvas.drawText(it.likesText, r + Ui.dp(getContext(), 2), baselineY, fill);
+            float tx = r + Ui.dp(getContext(), 2);
+            canvas.drawText(it.likesText, tx, baselineY, stroke);
+            canvas.drawText(it.likesText, tx, baselineY, fill);
         }
     }
 }

@@ -96,7 +96,18 @@ pub struct MediaServer {
     stop_tx: watch::Sender<bool>,
     content: Arc<Content>,
     http: Client,
+    stream_http: Client,
     cache: Arc<Mutex<MetaCache>>,
+}
+
+pub(crate) fn build_stream_client() -> Client {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .tcp_keepalive(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .pool_max_idle_per_host(32)
+        .build()
+        .expect("stream reqwest client")
 }
 
 impl MediaServer {
@@ -120,9 +131,11 @@ impl MediaServer {
 
         let (stop_tx, mut stop_rx) = watch::channel(false);
         let cache = Arc::new(Mutex::new(MetaCache::new()));
+        let stream_http = build_stream_client();
 
         let loop_content = content.clone();
         let loop_http = http.clone();
+        let loop_stream_http = stream_http.clone();
         let loop_cache = cache.clone();
         rt.spawn(async move {
             loop {
@@ -138,9 +151,10 @@ impl MediaServer {
                                 let _ = stream.set_nodelay(true);
                                 let content_c = loop_content.clone();
                                 let http_c = loop_http.clone();
+                                let stream_http_c = loop_stream_http.clone();
                                 let cache_c = loop_cache.clone();
                                 tokio::spawn(async move {
-                                    let _ = handle_conn(stream, content_c, http_c, cache_c).await;
+                                    let _ = handle_conn(stream, content_c, http_c, stream_http_c, cache_c).await;
                                 });
                             }
                             Err(_) => {
@@ -157,6 +171,7 @@ impl MediaServer {
             stop_tx,
             content,
             http,
+            stream_http,
             cache,
         }))
     }
@@ -214,6 +229,7 @@ impl MediaServer {
             is_head,
             &self.content,
             &self.http,
+            &self.stream_http,
             &self.cache,
             writer,
         )
@@ -225,6 +241,7 @@ async fn handle_conn(
     stream: TcpStream,
     content: Arc<Content>,
     http: Client,
+    stream_http: Client,
     cache: Arc<Mutex<MetaCache>>,
 ) -> Result<(), String> {
     let (reader, mut writer) = stream.into_split();
@@ -288,6 +305,7 @@ async fn handle_conn(
         method == "HEAD",
         &content,
         &http,
+        &stream_http,
         &cache,
         &mut writer,
     )
@@ -306,6 +324,7 @@ async fn stream_media_range<W: AsyncWrite + Unpin>(
     is_head: bool,
     content: &Arc<Content>,
     http: &Client,
+    stream_http: &Client,
     cache: &Arc<Mutex<MetaCache>>,
     writer: &mut W,
 ) -> Result<(), String> {
@@ -351,7 +370,7 @@ async fn stream_media_range<W: AsyncWrite + Unpin>(
     let upstream_start = compute_upstream_start(&meta);
     let mut upstream_resp: Option<reqwest::Response> = None;
     if !is_head && upstream_start <= end {
-        match open_range_stream(&meta.urls, upstream_start, end, http).await {
+        match open_range_stream(&meta.urls, upstream_start, end, stream_http).await {
             Ok(resp) => {
                 upstream_resp = Some(resp);
             }
@@ -367,7 +386,7 @@ async fn stream_media_range<W: AsyncWrite + Unpin>(
                 let retry_start = compute_upstream_start(&meta);
                 if retry_start <= end {
                     upstream_resp = Some(
-                        open_range_stream(&meta.urls, retry_start, end, http)
+                        open_range_stream(&meta.urls, retry_start, end, stream_http)
                             .await
                             .map_err(|(_, msg)| msg)?,
                     );
@@ -420,28 +439,78 @@ async fn stream_media_range<W: AsyncWrite + Unpin>(
         }
     }
 
-    // 2) 剩余字节直接按上游 Range 分块拉流，边收边 AES-CTR 原地解密并吐给客户端
+    // 2) 剩余字节直接按上游 Range 分块拉流，边收边 AES-CTR 原地解密并吐给客户端；
+    //    单块设置 25s 空闲超时，断流时自动从当前偏移断点续拉，避免长片源被客户端总超时硬截断。
     if cur <= end {
-        if let Some(mut resp) = upstream_resp {
-            let expected_end = end;
-            while let Ok(Some(chunk)) = resp.chunk().await {
-                if cur > expected_end {
-                    break;
-                }
-                let max_take = (expected_end - cur + 1).min(chunk.len());
-                if max_take == 0 {
-                    break;
-                }
-                let mut buf = chunk[..max_take].to_vec();
-                if let Some(ref idx) = meta.index {
-                    if idx.transform(&mut buf, cur as i64).is_err() {
+        let mut current_resp = upstream_resp;
+        let mut resume_retries: u8 = 0;
+        let expected_end = end;
+        while cur <= expected_end {
+            let Some(mut resp) = current_resp.take() else {
+                break;
+            };
+            let mut need_resume = false;
+            loop {
+                match tokio::time::timeout(Duration::from_secs(25), resp.chunk()).await {
+                    Ok(Ok(Some(chunk))) => {
+                        if cur > expected_end {
+                            break;
+                        }
+                        let max_take = (expected_end - cur + 1).min(chunk.len());
+                        if max_take == 0 {
+                            break;
+                        }
+                        let mut buf = chunk[..max_take].to_vec();
+                        if let Some(ref idx) = meta.index {
+                            if idx.transform(&mut buf, cur as i64).is_err() {
+                                return Ok(());
+                            }
+                        }
+                        if writer.write_all(&buf).await.is_err() {
+                            return Ok(());
+                        }
+                        cur += buf.len();
+                        if cur > expected_end {
+                            break;
+                        }
+                    }
+                    Ok(Ok(None)) => {
+                        if cur <= expected_end {
+                            need_resume = true;
+                        }
+                        break;
+                    }
+                    Ok(Err(_)) | Err(_) => {
+                        need_resume = true;
                         break;
                     }
                 }
-                if writer.write_all(&buf).await.is_err() {
-                    break;
+            }
+            if !need_resume || cur > expected_end || resume_retries >= 2 {
+                break;
+            }
+            resume_retries += 1;
+            match open_range_stream(&meta.urls, cur, expected_end, stream_http).await {
+                Ok(next_resp) => {
+                    current_resp = Some(next_resp);
                 }
-                cur += buf.len();
+                Err((true, _)) => {
+                    cache.lock().await.invalidate(&cache_key);
+                    content.forget_play(vid);
+                    if let Ok(fresh_meta) =
+                        get_or_resolve_meta(vid, quality, content, http, cache).await
+                    {
+                        if fresh_meta.total_size == total {
+                            meta = fresh_meta;
+                            if let Ok(next_resp) =
+                                open_range_stream(&meta.urls, cur, expected_end, stream_http).await
+                            {
+                                current_resp = Some(next_resp);
+                            }
+                        }
+                    }
+                }
+                Err((false, _)) => break,
             }
         }
     }
@@ -460,8 +529,13 @@ async fn open_range_stream(
     let mut last_err = String::from("上游请求失败");
     let range_val = format!("bytes={start}-{end}");
     for url in urls {
-        match http.get(url).header("Range", &range_val).send().await {
-            Ok(resp) => {
+        match tokio::time::timeout(
+            Duration::from_secs(15),
+            http.get(url).header("Range", &range_val).send(),
+        )
+        .await
+        {
+            Ok(Ok(resp)) => {
                 let code = resp.status().as_u16();
                 if matches!(code, 401 | 403 | 410) {
                     need_refresh = true;
@@ -474,7 +548,8 @@ async fn open_range_stream(
                 }
                 return Ok(resp);
             }
-            Err(e) => last_err = format!("请求媒体流失败: {e}"),
+            Ok(Err(e)) => last_err = format!("请求媒体流失败: {e}"),
+            Err(_) => last_err = "请求媒体流响应超时".to_string(),
         }
     }
     Err((need_refresh, last_err))
@@ -810,5 +885,10 @@ mod tests {
         cache.put("v1|1080p".into(), meta);
         assert_eq!(cache.get("v1|1080p").unwrap().head_bytes, &[1, 2, 3, 4]);
         assert!(cache.get("missing").is_none());
+    }
+
+    #[test]
+    fn test_build_stream_client_constructs() {
+        let _client = build_stream_client();
     }
 }

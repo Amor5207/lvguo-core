@@ -2444,7 +2444,7 @@
     });
     var gpuFx = (LV.caps.desktop && LV.caps.gpuShaders && LV.supportsGpuEnhancement() && LV.GpuVideoFX) ? new LV.GpuVideoFX(stage) : null;
     var fdCover = $('.fd-cover', stage), fdBar = $('.fd-bar i', el);
-    var S = { d: d, i: Math.max(0, Math.min(index, d.episodes.length - 1)), gears: [], quality: LV.get('quality'), activeQuality: LV.get('quality'), def: '', start: posMs / 1000, idle: 0, token: 0, tab: 'eps', cmN: 30, cmCursor: '', cmItems: [], cmHasMore: false, cmLoading: false, cmTotal: 0, cmOpen: false, cmReplies: {}, pre: null, browseDetail: d, browseSeasonID: d.id, seasonDetails: {}, seasonRequest: 0, browseLoading: false, recovery: { attempts: 0, timer: null, stable: null, stall: null },
+    var S = { d: d, i: Math.max(0, Math.min(index, d.episodes.length - 1)), gears: [], quality: LV.get('quality'), activeQuality: LV.get('quality'), def: '', start: posMs / 1000, idle: 0, token: 0, tab: 'eps', cmN: 30, cmCursor: '', cmItems: [], cmHasMore: false, cmLoading: false, cmTotal: 0, cmOpen: false, cmReplies: {}, pre: null, browseDetail: d, browseSeasonID: d.id, seasonDetails: {}, seasonRequest: 0, browseLoading: false, dockTopKey: '', dockDetailId: '', dockDetailLoading: false, dmFetchedVid: '', loadDanmaku: null, recovery: { attempts: 0, timer: null, stable: null, stall: null },
       feed: feed || null, feedIdx: feed ? feed.index : 0, feedWarms: Object.create(null), feedNavToken: 0, fav: !!d.favorite, slideTimer: null,
       outroSkipped: false, srcAr: null,
       feedHistoryEligible: !feed || index >= 1 || !!progressOf(d.id) };
@@ -3317,6 +3317,18 @@
       }
     }
 
+    function fetchEpisodeDanmaku(tk, seriesId, ep) {
+      if (!ep || !ep.vid || !LV.get('danmaku') || S.dmFetchedVid === ep.vid) return;
+      S.dmFetchedVid = ep.vid;
+      var dur = (v && Number.isFinite(v.duration) && v.duration > 0) ? v.duration : (ep.duration || 0);
+      dm.fetch(seriesId, ep.vid, dur).then(function (count) {
+        if (PL === S && tk === S.token && count > 0) {
+          var cur = v ? (v.currentTime || 0) : 0;
+          dm.seek(Math.max(0, cur - 2));
+        }
+      });
+    }
+
     function drawDock() {
       $$('.dtab', el).forEach(function (t) { t.classList.toggle('on', t.dataset.dt === S.tab); });
       var on2 = $('.dtab.on', el), ind = $('.dseg i', el); if (on2 && ind) { ind.style.width = on2.offsetWidth + 'px'; ind.style.transform = 'translateX(' + on2.offsetLeft + 'px)'; }
@@ -3334,35 +3346,72 @@
         }
         var seasLoading = d.multiSeason && S.seasons === null;
         var seas = S.seasons && S.seasons.length > 1 ? S.seasons : null;
-        var seasBar = seas
-          ? '<div class="epseas">' + seas.map(function (x) { var cur = x.id === S.browseSeasonID, soon = !x.episodes; return '<button class="' + (cur ? 'on' : '') + (soon ? ' soon' : '') + '" data-season="' + x.id + '"' + (cur ? ' disabled' : '') + '>第 ' + x.number + ' 季' + (soon ? '<em>待上线</em>' : '') + '</button>'; }).join('') + '</div>'
-          : (seasLoading ? '<div class="epseas sk"><span class="skel"></span><span class="skel"></span><span class="skel"></span><span class="skel"></span></div>' : '');
-        var browseSeason = (S.seasons || []).filter(function (x) { return x.id === S.browseSeasonID; })[0];
         var currentEpisode = d.episodes[S.i], currentSeason = (S.seasons || []).filter(function (x) { return x.id === d.id; })[0];
+        var episodeList = S.browseLoading ? epSk(12) : total && groups.length
+          ? listDetail.episodes.slice(groups[gi][0] - 1, groups[gi][1]).map(function (e, k) { var i = groups[gi][0] - 1 + k; return epNum(e, i, sameSeason && i === S.i, sameSeason && i < S.i, sameSeason); }).join('')
+          : '<div class="epempty">这一季暂时没有可播放的剧集</div>';
+        var topKey = [
+          listDetail.id || '',
+          S.browseLoading ? 1 : 0,
+          seasLoading ? 1 : 0,
+          seas ? seas.map(function (x) { return x.id + ':' + (x.episodes ? 1 : 0); }).join(',') : '',
+          S.browseSeasonID || '',
+          sameSeason ? 1 : 0,
+          !sameSeason && currentEpisode ? currentEpisode.index : '',
+          groups.length
+        ].join('|');
+        var browseSeason = (S.seasons || []).filter(function (x) { return x.id === S.browseSeasonID; })[0];
         var metaParts = [];
         if (browseSeason) metaParts.push('第 ' + browseSeason.number + ' 季');
         if (total) metaParts.push('全 ' + total + ' 集');
         if (listDetail.plays) metaParts.push(playsShort(listDetail.plays) + '播放');
         if (listDetail.tag) metaParts.push(listDetail.tag);
-        var detailCard = S.browseLoading
-          ? '<div class="epdetail sk"><div class="epd-cov skel"></div><div class="epd-body"><div class="skel t m"></div><div class="skel t s"></div><div class="skel t l"></div></div></div>'
-          : '<div class="epdetail"><div class="epd-cov poster">' + (listDetail.cover ? LV.img(listDetail.cover, listDetail.title, 200) : '') + '</div>' +
-            '<div class="epd-body"><div class="epd-title">' + esc(listDetail.title || '') + '</div>' +
-            (metaParts.length ? '<div class="epd-meta">' + esc(metaParts.join(' · ')) + '</div>' : '') +
-            (listDetail.intro ? '<div class="epd-intro">' + esc(listDetail.intro) + '</div>' : '') + '</div></div>';
+        var seasBar = seas
+          ? '<div class="epseas">' + seas.map(function (x) { var cur = x.id === S.browseSeasonID, soon = !x.episodes; return '<button class="' + (cur ? 'on' : '') + (soon ? ' soon' : '') + '" data-season="' + x.id + '"' + (cur ? ' disabled' : '') + '>第 ' + x.number + ' 季' + (soon ? '<em>待上线</em>' : '') + '</button>'; }).join('') + '</div>'
+          : (seasLoading ? '<div class="epseas sk"><span class="skel"></span><span class="skel"></span><span class="skel"></span><span class="skel"></span></div>' : '');
         var status = !sameSeason && currentEpisode ? '<div class="epstatus">当前仍在播放：' + (currentSeason ? '第 ' + currentSeason.number + ' 季 · ' : '') + '第 ' + currentEpisode.index + ' 集</div>' : '';
-        var episodeList = S.browseLoading ? epSk(12) : total && groups.length
-          ? listDetail.episodes.slice(groups[gi][0] - 1, groups[gi][1]).map(function (e, k) { var i = groups[gi][0] - 1 + k; return epNum(e, i, sameSeason && i === S.i, sameSeason && i < S.i, sameSeason); }).join('')
-          : '<div class="epempty">这一季暂时没有可播放的剧集</div>';
-        db.innerHTML = '<div class="eptop">' + detailCard + seasBar +
-          status + (groups.length > 1 ? '<div class="rngs">' + groups.map(function (g, k) { var playing = sameSeason && S.i >= g[0] - 1 && S.i <= g[1] - 1; return '<button class="' + (k === gi ? 'on' : '') + (playing ? ' has' : '') + '" data-gi="' + k + '">' + g[0] + '–' + g[1] + '</button>'; }).join('') + '</div>' : '') + '</div>' +
-          '<div class="deps' + (S.browseLoading ? ' loading' : '') + '">' + episodeList + '</div>';
+        var rngsHtml = groups.length > 1 ? '<div class="rngs">' + groups.map(function (g, k) { var playing = sameSeason && S.i >= g[0] - 1 && S.i <= g[1] - 1; return '<button class="' + (k === gi ? 'on' : '') + (playing ? ' has' : '') + '" data-gi="' + k + '">' + g[0] + '–' + g[1] + '</button>'; }).join('') + '</div>' : '';
+        var existingTop = $('.eptop', db), existingDeps = $('.deps', db), existingDetail = existingTop ? $('.epdetail', existingTop) : null;
+        if (existingTop && existingDeps && S.dockTopKey === topKey) {
+          $$('.rngs button', existingTop).forEach(function (btn, k) {
+            var g = groups[k];
+            var playing = !!(g && sameSeason && S.i >= g[0] - 1 && S.i <= g[1] - 1);
+            btn.classList.toggle('on', k === gi);
+            btn.classList.toggle('has', playing);
+          });
+          existingDeps.className = 'deps' + (S.browseLoading ? ' loading' : '');
+          existingDeps.innerHTML = episodeList;
+        } else if (existingTop && existingDeps && existingDetail && S.dockDetailId === (listDetail.id || '') && S.dockDetailLoading === !!S.browseLoading) {
+          S.dockTopKey = topKey;
+          var metaEl = $('.epd-meta', existingDetail);
+          if (metaEl) metaEl.textContent = metaParts.join(' · ');
+          Array.prototype.slice.call(existingTop.children).forEach(function (ch) {
+            if (ch !== existingDetail) ch.remove();
+          });
+          existingTop.insertAdjacentHTML('beforeend', seasBar + status + rngsHtml);
+          existingDeps.className = 'deps' + (S.browseLoading ? ' loading' : '');
+          existingDeps.innerHTML = episodeList;
+          var sr = $('.epseas', db), so = $('.epseas .on', db); if (sr && so) sr.scrollLeft = so.offsetLeft - (sr.clientWidth - so.offsetWidth) / 2;
+        } else {
+          S.dockTopKey = topKey;
+          S.dockDetailId = listDetail.id || '';
+          S.dockDetailLoading = !!S.browseLoading;
+          var detailCard = S.browseLoading
+            ? '<div class="epdetail sk"><div class="epd-cov skel"></div><div class="epd-body"><div class="skel t m"></div><div class="skel t s"></div><div class="skel t l"></div></div></div>'
+            : '<div class="epdetail"><div class="epd-cov poster">' + (listDetail.cover ? LV.img(listDetail.cover, listDetail.title, 200) : '') + '</div>' +
+              '<div class="epd-body"><div class="epd-title">' + esc(listDetail.title || '') + '</div>' +
+              (metaParts.length ? '<div class="epd-meta">' + esc(metaParts.join(' · ')) + '</div>' : '') +
+              (listDetail.intro ? '<div class="epd-intro">' + esc(listDetail.intro) + '</div>' : '') + '</div></div>';
+          db.innerHTML = '<div class="eptop">' + detailCard + seasBar + status + rngsHtml + '</div>' +
+            '<div class="deps' + (S.browseLoading ? ' loading' : '') + '">' + episodeList + '</div>';
+          var sr2 = $('.epseas', db), so2 = $('.epseas .on', db); if (sr2 && so2) sr2.scrollLeft = so2.offsetLeft - (sr2.clientWidth - so2.offsetWidth) / 2;   // 当前季滚到中间
+        }
         var c = $('.epn.cur', db), top = $('.eptop', db); if (c) db.scrollTop = Math.max(0, c.offsetTop - (top ? top.offsetHeight : 0) - (db.clientHeight - (top ? top.offsetHeight : 0)) / 2 + c.offsetHeight / 2);
         var rg = $('.rngs .on', db); if (rg) rg.scrollIntoView({ block: 'nearest', inline: 'center' });
-        var sr = $('.epseas', db), so = $('.epseas .on', db); if (sr && so) sr.scrollLeft = so.offsetLeft - (sr.clientWidth - so.offsetWidth) / 2;   // 当前季滚到中间
       }
     }
     $('.dock', el).addEventListener('click', function (e) {
+      e.stopPropagation();
       var g = e.target.closest('[data-gi]'), b = e.target.closest('[data-ep]'), se = e.target.closest('[data-season]');
       if (se && !se.disabled) {
         if (se.classList.contains('soon')) {
@@ -3401,7 +3450,7 @@
       syncFeedUI();
       if (fdCover) { fdCover.classList.remove('show'); fdCover.style.backgroundImage = cssUrl(LV.sized(ep.cover || d.cover, 720)); }
       var pe = $('.perr', el); if (pe) pe.remove(); var un = $('.upnext', el); if (un) un.remove(); clearTimeout(S.nextT);
-      dm.clear(); dm.setPlaying(false);
+      dm.clear(); dm.setPlaying(false); S.dmFetchedVid = ''; S.loadDanmaku = null;
       S.cmCursor = ''; S.cmItems = []; S.cmHasMore = false; S.cmTotal = 0; S.cmReplies = {}; S.cmLoading = false; setReplyTarget(null);
       if (S.cmOpen) loadComments(true);
       if (el.classList.contains('dock-on')) drawDock();
@@ -3488,6 +3537,7 @@
           rep.start(d.id, ep.vid, i, function () { return vv.currentTime; }, {title:d.title,cover:d.cover,episodeCount:d.episodes.length});
         };
         S.loadComments = null; if (S.cmOpen) { S.cmItems = []; loadComments(true); }
+        S.loadDanmaku = function () { S.loadDanmaku = null; fetchEpisodeDanmaku(tk, d.id, ep); };
       } catch (e) { if (tk === S.token) autoRecover(tk); }
     }
     function tryStartPlayback(nv, tk) {
@@ -3583,7 +3633,7 @@
       },
       playing: function () {
         clearTimeout(S.recovery.stall); clearTimeout(S.loadingTimer);
-        watchDrops(S.token); if (S.report) S.report(); if (S.loadComments) S.loadComments(); presentFirstFrame();
+        watchDrops(S.token); if (S.report) S.report(); if (S.loadComments) S.loadComments(); if (S.loadDanmaku) S.loadDanmaku(); presentFirstFrame();
         el.classList.remove('paused'); ppIcon('pause'); dm.setPlaying(true);
         clearTimeout(S.recovery.stable); var stableToken = S.token;
         S.recovery.stable = setTimeout(function () { if (PL === S && S.token === stableToken) { S.recovery.attempts = 0; S.recovery.qualityFailures = 0; } }, 6000);
@@ -3617,7 +3667,7 @@
           recoveryState.stall = null;
           if (PL !== S || S.token !== waitingToken || v !== waitingVideo || !v || v.paused) return;
           if (v.readyState < 3 || Math.abs(v.currentTime - waitingAt) < 0.25) autoRecover(waitingToken);
-        }, 18000);
+        }, 8000);
       },
       pause: function () { clearTimeout(S.recovery.stall); $('.pload', el).classList.add('hide'); if (v.ended && LV.get('autonext') && (feed || S.i + 1 < d.episodes.length || (S.nextSeasonWarm && S.nextSeasonWarm.next && S.nextSeasonWarm.next.episodes > 0))) { dm.setPlaying(false); rep.flush(); return; } if (v.readyState >= 2) el.classList.add('paused'); ppIcon('play'); dm.setPlaying(false); showUI(); rep.flush(); },
       play: function () { S.userPaused = false; el.classList.remove('paused'); ppIcon('pause'); if (!el.classList.contains('idle')) showUI(); },
@@ -3706,26 +3756,65 @@
         }).catch(function () {});
       }).catch(function () { if(PL===S&&S.token===tk)LV.toast('下一季加载失败，请重试'); });
     }
-    // 1080p 掉帧监测：这台电脑解码吃力（无 HEVC 硬解）时自动降到 720p，下次直接从 720p 起播
+    // 播放健康看门狗：覆盖全清晰度的时间停滞检测、有声无画定帧唤醒/恢复与 1080p 掉帧自动降档
     function watchDrops(tk) {
       clearInterval(S.dropT);
-      if (!v || !v.getVideoPlaybackQuality || !/1080/.test(S.def || '')) return;
-      // 持续严重掉帧才降到 720p：连续 3 个 4 秒窗口掉帧都超过 20%；刚起播 / 刚拖动后的第一个窗口不算（解码器预热本来就会丢几帧）。
-      // 只对本次播放生效，不改「默认清晰度」设置——下次打开仍按用户选的清晰度。
-      var last = v.getVideoPlaybackQuality(), bad = 0, skip = 1;
+      if (!v) return;
+      var hasQuality = typeof v.getVideoPlaybackQuality === 'function';
+      var last = hasQuality ? v.getVideoPlaybackQuality() : null;
+      var lastTime = v.currentTime || 0, bad = 0, skip = 1, timeStall = 0, frozenFrames = 0, dropWinTot = 0, dropWinDr = 0, dropTicks = 0;
       S.dropT = setInterval(function () {
         if (PL !== S || S.token !== tk || !v) { clearInterval(S.dropT); return; }
-        if (v.paused || v.seeking || document.hidden || !/1080/.test(S.def || '')) { skip = 1; return; }
-        var q = v.getVideoPlaybackQuality(), tot = q.totalVideoFrames - last.totalVideoFrames, dr = q.droppedVideoFrames - last.droppedVideoFrames; last = q;
-        if (skip) { skip = 0; return; }
-        if (tot < 40) return;
-        bad = dr / tot > 0.2 ? bad + 1 : 0;
-        if (bad >= 3) {
-          clearInterval(S.dropT); S.quality = '720p'; dropPre();dropNextSeason();
-          LV.toast('播放卡顿，本次改用 720p');
-          load(S.i, v.currentTime || 0, 0);
+        if (v.paused || v.seeking || v.ended || document.hidden) {
+          skip = 1; timeStall = 0; frozenFrames = 0; dropWinTot = 0; dropWinDr = 0; dropTicks = 0;
+          lastTime = v.currentTime || 0;
+          if (hasQuality) last = v.getVideoPlaybackQuality();
+          return;
         }
-      }, 4000);
+        var curTime = v.currentTime || 0, dt = curTime - lastTime;
+        lastTime = curTime;
+        if (Math.abs(dt) < 0.05) {
+          if (++timeStall >= 3 && !S.recovery.timer) {
+            timeStall = 0;
+            autoRecover(tk);
+            return;
+          }
+        } else {
+          timeStall = 0;
+        }
+
+        if (!hasQuality) return;
+        var q = v.getVideoPlaybackQuality(), tot = q.totalVideoFrames - last.totalVideoFrames, dr = q.droppedVideoFrames - last.droppedVideoFrames;
+        last = q;
+        if (skip) { skip = 0; return; }
+
+        if (dt > 0.4 && tot === 0) {
+          frozenFrames++;
+          if (frozenFrames === 2 && Number.isFinite(v.duration) && curTime + 0.2 < v.duration) {
+            try { v.currentTime = curTime + 0.01; } catch (e) {}
+          } else if (frozenFrames >= 3 && !S.recovery.timer) {
+            frozenFrames = 0;
+            if (/1080/.test(S.def || '')) S.recovery.qualityFailures = Math.max(S.recovery.qualityFailures || 0, 2);
+            autoRecover(tk);
+            return;
+          }
+        } else {
+          frozenFrames = 0;
+        }
+
+        if (/1080/.test(S.def || '')) {
+          dropWinTot += tot; dropWinDr += dr; dropTicks++;
+          if (dropTicks >= 2) {
+            if (dropWinTot >= 40) bad = dropWinDr / dropWinTot > 0.2 ? bad + 1 : 0;
+            dropWinTot = 0; dropWinDr = 0; dropTicks = 0;
+            if (bad >= 3) {
+              clearInterval(S.dropT); S.quality = '720p'; dropPre(); dropNextSeason();
+              LV.toast('播放卡顿，本次改用 720p');
+              load(S.i, v.currentTime || 0, 0);
+            }
+          }
+        }
+      }, 2000);
     }
     function frame() {
       if (!PL) return; var du = v && v.duration || 0, t = v && v.currentTime || 0;
@@ -3798,7 +3887,14 @@
       m.addEventListener('click', function (e) {
         e.stopPropagation();
         var s = e.target.closest('[data-k=sw]'), a = e.target.closest('[data-area]');
-        if (s) { var o = !LV.get('danmaku'); LV.set('danmaku', o); dm.config({ on: o }); s.classList.toggle('on', o); $('[data-a=dm]', el).classList.toggle('on', o); }
+        if (s) {
+          var o = !LV.get('danmaku'); LV.set('danmaku', o); dm.config({ on: o }); s.classList.toggle('on', o); $('[data-a=dm]', el).classList.toggle('on', o);
+          if (o) {
+            var curEp = d.episodes[S.i];
+            if (curEp && S.dmFetchedVid !== curEp.vid) fetchEpisodeDanmaku(S.token, d.id, curEp);
+            else dm.seek(v ? v.currentTime : 0);
+          }
+        }
         else if (a) { LV.set('dmArea', +a.dataset.area); dm.config({ area: +a.dataset.area }); $$('[data-area]', m).forEach(function (b) { b.classList.toggle('on', b === a); }); }
       });
       m.addEventListener('input', function (e) {
@@ -3969,7 +4065,14 @@
           });
           break;
         case 'dl': closePm(); openDownloadDialog(d); break;
-        case 'dm': var o = !LV.get('danmaku'); LV.set('danmaku', o); dm.config({ on: o }); $('[data-a=dm]', el).classList.toggle('on', o); LV.toast(o ? '弹幕已开启' : '弹幕已关闭'); break;
+        case 'dm':
+          var o = !LV.get('danmaku'); LV.set('danmaku', o); dm.config({ on: o }); $('[data-a=dm]', el).classList.toggle('on', o);
+          if (o) {
+            var curEp = d.episodes[S.i];
+            if (curEp && S.dmFetchedVid !== curEp.vid) fetchEpisodeDanmaku(S.token, d.id, curEp);
+            else dm.seek(v ? v.currentTime : 0);
+          }
+          LV.toast(o ? '弹幕已开启' : '弹幕已关闭'); break;
         case 'vol': return volPanel();
         case 'mute': v.muted = !v.muted; LV.set('muted', v.muted); volIcon(); LV.toast(v.muted ? '已静音' : '音量 ' + Math.round(v.volume * 100) + '%'); break;
         case 'full': return toggleFull();
@@ -3984,27 +4087,38 @@
         case 'quality': if (!S.gears.length) return; return pmenu('quality', S.gears.map(function (g) { return [g.definition, g.definition, g.definition === S.def]; }).reverse(), function (q) { S.quality = q; LV.set('quality', q); dropPre();dropNextSeason();dropFeedWarms(); load(S.i, (v && v.currentTime > 0 ? v.currentTime : S.start) || 0, 0); });
       }
     }
+    function hitIn(e, sel) {
+      if (e.target && e.target.closest && e.target.closest(sel)) return e.target.closest(sel);
+      if (e.composedPath) {
+        var path = e.composedPath();
+        for (var idx = 0; idx < path.length; idx++) {
+          var node = path[idx];
+          if (node && node.matches && node.matches(sel)) return node;
+        }
+      }
+      return null;
+    }
     var ac = new AbortController(), sig = { signal: ac.signal };
     el.addEventListener('pointerdown', function (e) {
       if (PL !== S) return;
-      if (e.target.closest('.pbot,.ptop,.pmenu,.dock,.fd-nav')) showUI();
-      if (e.button === 0 && LV.caps.customTitlebar && !feed && (e.target.closest('.ptop,.dock .dh,.cmp .dh') || (e.clientY <= 48 && e.target.closest('.dock,.cmp'))) && !e.target.closest('button,[data-win],[data-a]')) {
+      if (hitIn(e, '.pbot,.ptop,.pmenu,.dock,.cmp,.fd-nav')) showUI();
+      if (e.button === 0 && LV.caps.customTitlebar && !feed && (hitIn(e, '.ptop,.dock .dh,.cmp .dh') || (e.clientY <= 48 && hitIn(e, '.dock,.cmp'))) && !hitIn(e, 'button,[data-win],[data-a]')) {
         sendWinAction('drag');
       }
     }, sig);
     el.addEventListener('dblclick', function (e) {
-      if (PL === S && LV.caps.customTitlebar && !feed && (e.target.closest('.ptop,.dock .dh,.cmp .dh') || (e.clientY <= 48 && e.target.closest('.dock,.cmp'))) && !e.target.closest('button,[data-win],[data-a]')) {
+      if (PL === S && LV.caps.customTitlebar && !feed && (hitIn(e, '.ptop,.dock .dh,.cmp .dh') || (e.clientY <= 48 && hitIn(e, '.dock,.cmp'))) && !hitIn(e, 'button,[data-win],[data-a]')) {
         e.stopPropagation();
         sendWinAction('maximize');
       }
     }, sig);
     el.addEventListener('click', function (e) {
       if (PL !== S) return;
-      if (dmEmojiPop && !dmEmojiPop.hidden && !e.target.closest('.dm-send')) { dmEmojiPop.hidden = true; if (dmEmojiBtn) dmEmojiBtn.classList.remove('on'); }
-      if (e.target.closest('.pbot,.ptop,.pmenu,.dock,.cmp,.fd-nav')) showUI();
-      var wb = e.target.closest('[data-win]'); if (wb) { e.stopPropagation(); return sendWinAction(wb.dataset.win); }
-      var b = e.target.closest('[data-a]'); if (b) { e.stopPropagation(); return act(b.dataset.a); }
-      if (e.target.closest('.dock,.cmp,.pbot,.ptop,.pmenu,.upnext,.perr,.mid,.fd-nav')) { if (!e.target.closest('.pmenu')) closePm(); return; }
+      if (dmEmojiPop && !dmEmojiPop.hidden && !hitIn(e, '.dm-send')) { dmEmojiPop.hidden = true; if (dmEmojiBtn) dmEmojiBtn.classList.remove('on'); }
+      if (hitIn(e, '.pbot,.ptop,.pmenu,.dock,.cmp,.fd-nav')) showUI();
+      var wb = hitIn(e, '[data-win]'); if (wb) { e.stopPropagation(); return sendWinAction(wb.dataset.win); }
+      var b = hitIn(e, '[data-a]'); if (b) { e.stopPropagation(); return act(b.dataset.a); }
+      if (hitIn(e, '.dock,.cmp,.pbot,.ptop,.pmenu,.upnext,.perr,.mid,.fd-nav')) { if (!hitIn(e, '.pmenu')) closePm(); return; }
       if ($('.pmenu', el)) return closePm();
       // 触屏：点画面只呼出 / 收起控件（播放暂停用中间按钮），和手机视频 App 一致
       if (TOUCH) { if (el.classList.contains('dock-on')) return; if (el.classList.contains('idle') || (v && v.paused)) showUI(); else { clearTimeout(S.idle); el.classList.add('idle'); } return; }
@@ -4012,7 +4126,7 @@
     }, sig);
     // 触屏：画面上下滑切集/切剧，抽屉把手下滑收起
     var sw = null;
-    el.addEventListener('touchstart', function (e) { if (PL !== S) return; if (e.touches.length !== 1) { sw = null; return; } var t = e.touches[0]; sw = { x: t.clientX, y: t.clientY, at: Date.now(), dock: !!e.target.closest('.dh'), skip: !!e.target.closest('.dock:not(.dh),.pbot,.pmenu,.perr,.upnext,.fd-nav') && !e.target.closest('.dh') }; }, { passive: true, signal: ac.signal });
+    el.addEventListener('touchstart', function (e) { if (PL !== S) return; if (e.touches.length !== 1) { sw = null; return; } var t = e.touches[0]; sw = { x: t.clientX, y: t.clientY, at: Date.now(), dock: !!hitIn(e, '.dh'), skip: !!hitIn(e, '.dock:not(.dh),.cmp,.pbot,.pmenu,.perr,.upnext,.fd-nav') && !hitIn(e, '.dh') }; }, { passive: true, signal: ac.signal });
     el.addEventListener('touchend', function (e) {
       if (PL !== S || !sw || sw.skip) return; var t = e.changedTouches[0], dx = t.clientX - sw.x, dy = t.clientY - sw.y, fast = Date.now() - sw.at < 600; var s0 = sw; sw = null;
       if (!fast || Math.abs(dy) < 70 || Math.abs(dy) < Math.abs(dx) * 1.5) return;
@@ -4021,7 +4135,7 @@
       clearTimeout(S.ck);
       if (feed) feedStep(dy < 0 ? 1 : -1); else step(dy < 0 ? 1 : -1);
     }, { passive: true, signal: ac.signal });
-    el.addEventListener('dblclick', function (e) { if (PL === S && !e.target.closest('.dock,.cmp,.pbot,.ptop,.pmenu,.mid,.fd-nav')) { clearTimeout(S.ck); act('full'); } }, sig);
+    el.addEventListener('dblclick', function (e) { if (PL === S && !hitIn(e, '.dock,.cmp,.pbot,.ptop,.pmenu,.mid,.fd-nav')) { clearTimeout(S.ck); act('full'); } }, sig);
     var lastPointerX = null, lastPointerY = null;
     el.addEventListener('pointermove', function (e) {
       if (PL !== S || e.pointerType !== 'mouse' || (e.clientX === lastPointerX && e.clientY === lastPointerY)) return;
@@ -4033,7 +4147,7 @@
     el.addEventListener('wheel', function (e) {
       if (PL !== S) return;
       if (!el.classList.contains('idle')) showUI();
-      if (e.target.closest('.dock,.pmenu,.cmp,.dm-send,.dm-emoji-pop')) return;
+      if (hitIn(e, '.dock,.pmenu,.cmp,.dm-send,.dm-emoji-pop')) return;
       e.preventDefault(); var now = Date.now();
       if (now < wheelLock) return;
       wheelAcc += e.deltaY;
