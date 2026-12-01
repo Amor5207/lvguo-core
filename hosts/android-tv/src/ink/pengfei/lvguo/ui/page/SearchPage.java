@@ -5,6 +5,7 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewTreeObserver;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -14,6 +15,7 @@ import android.widget.TextView;
 
 import ink.pengfei.lvguo.App;
 import ink.pengfei.lvguo.model.Series;
+import ink.pengfei.lvguo.net.InitialSuggest;
 import ink.pengfei.lvguo.net.Catalog;
 import ink.pengfei.lvguo.net.Browse;
 import ink.pengfei.lvguo.net.OnlineSearch;
@@ -23,6 +25,8 @@ import ink.pengfei.lvguo.ui.Page;
 import ink.pengfei.lvguo.ui.Ui;
 import ink.pengfei.lvguo.ui.widget.CardGrid;
 import ink.pengfei.lvguo.ui.widget.FocusScrollView;
+import ink.pengfei.lvguo.ui.widget.LetterKeyboard;
+import ink.pengfei.lvguo.ui.widget.PosterCard;
 
 import org.json.JSONArray;
 
@@ -31,6 +35,16 @@ import java.util.List;
 
 /** Native TV search with server pagination and preserved results while returning from details. */
 public class SearchPage extends Page {
+
+    /** 快搜键盘：候选卡片尺寸（封面宽高，标题行高由 PosterCard 决定）。 */
+    private static final int CARD_W_DP = 96;
+    private static final int CARD_H_DP = 120;
+    private static final int CARD_GAP_DP = 8;
+    private static final int MAX_CARD_COLS = 10;
+    private static final int CARD_TOTAL_H_DP = CARD_H_DP + 31;   // 封面 + 1 行标题(24) + 间距(7)
+    private static final int SUGGEST_DELAY_MS = 160;
+    /** 记住上次使用的键盘模式：首次启动默认快搜键盘。 */
+    private static final String PREF_FAST_KB = "search_fast_kb";
 
     private static final String[] FALLBACK_HOT = {
             "总裁", "都市", "甜宠", "逆袭", "战神", "古装", "悬疑", "重生",
@@ -48,6 +62,21 @@ public class SearchPage extends Page {
     private LinearLayout mHotHost, mHotHead;
     private CardGrid mHotGrid;
     private LinearLayout mResultBox;
+
+    private boolean mFastOn = true;             // 快搜键盘是否激活（启动时从偏好读取）
+    private boolean mSuppress;                  // 切换模式时回填文本，不触发联想
+    private String mFastQuery = "", mImeQuery = "";
+    private TextView mGo, mFastBtn;
+    private LinearLayout mKbRow, mPanel;
+    private android.widget.GridLayout mCardGrid;
+    private ViewTreeObserver.OnPreDrawListener mCardPreDraw;
+    private TextView mPanelTitle, mPanelNote;
+    private LetterKeyboard mKeyboard;
+    private int mFastSuggestGen;
+    private boolean mFastSuggestBusy;
+    private String mPendingQuery = "";
+    private Runnable mFastSuggestTask;
+    private final List<Series> mHotPicks = new ArrayList<>();
 
     private String mQuery = "";
     private int searchGeneration;
@@ -124,18 +153,25 @@ public class SearchPage extends Page {
         inLp.leftMargin = Ui.dp(ctx, 14);
         box.addView(mInput, inLp);
         // 搜索键与输入框融为一体：静止是淡色胶囊，聚焦才实心高亮（不再用整块亮绿）
-        TextView go = Ui.text(ctx, "搜索", 15, Ui.TEXT, false);
-        go.setGravity(Gravity.CENTER);
-        go.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 8), Ui.dp(ctx, 20), Ui.dp(ctx, 8));
-        go.setFocusable(true);
-        Ui.tile(go, false, false, 100);
-        go.setOnFocusChangeListener((v,focus)->Ui.tile(go,focus,false,100));
-        go.setOnClickListener(v->doSearch(mInput.getText().toString()));
-        box.addView(go);
+        mGo = Ui.text(ctx, "搜索", 15, Ui.TEXT, false);
+        mGo.setGravity(Gravity.CENTER);
+        mGo.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 8), Ui.dp(ctx, 20), Ui.dp(ctx, 8));
+        mGo.setFocusable(true);
+        Ui.tile(mGo, false, false, 100);
+        mGo.setOnFocusChangeListener((v,focus)->Ui.tile(mGo,focus,false,100));
+        mGo.setOnClickListener(v->doSearch(mInput.getText().toString()));
+        box.addView(mGo);
         // 搜索框 + 「用手机输入」并排一行
         LinearLayout searchRow = Ui.row(ctx);
         searchRow.setGravity(Gravity.CENTER_VERTICAL);
         searchRow.addView(box, Ui.lp(0, -2, 1f));
+        mFastBtn = Ui.action(ctx, "快搜键盘", IconView.KEYBOARD, false);
+        mFastBtn.setContentDescription("快搜键盘");
+        mFastBtn.setOnClickListener(v -> setFastMode(!mFastOn, true));
+        mFastBtn.setOnFocusChangeListener((v, focused) -> Ui.buttonState(mFastBtn, focused, mFastOn));
+        LinearLayout.LayoutParams fastLp = Ui.lp(-2, Ui.dp(ctx, 50));
+        fastLp.leftMargin = Ui.dp(ctx, 10);
+        searchRow.addView(mFastBtn, fastLp);
         TextView phone = Ui.action(ctx, "用手机输入", IconView.PHONE, false);
         phone.setOnClickListener(v -> ink.pengfei.lvguo.remote.Pairing.showSearch(host));
         LinearLayout.LayoutParams phLp = Ui.lp(-2, Ui.dp(ctx, 50)); phLp.leftMargin = Ui.dp(ctx, 14);
@@ -143,6 +179,48 @@ public class SearchPage extends Page {
         LinearLayout.LayoutParams boxLp = Ui.lp(-1, -2);
         boxLp.topMargin = Ui.dp(ctx, 18);
         col.addView(searchRow, boxLp);
+
+        // ---- 快搜键盘 + 右侧候选（这套区域只在快搜模式存在）
+        mKbRow = Ui.row(ctx);
+        mKbRow.setGravity(Gravity.TOP);
+        mKbRow.setClipChildren(false);
+        mKeyboard = new LetterKeyboard(ctx);
+        mKbRow.addView(mKeyboard, Ui.lp(Ui.dp(ctx, LetterKeyboard.WIDTH_DP), Ui.dp(ctx, LetterKeyboard.HEIGHT_DP)));
+
+        mPanel = Ui.column(ctx);
+        mPanel.setClipChildren(false);
+        LinearLayout.LayoutParams panelLp = Ui.lp(0, -2, 1f);
+        panelLp.leftMargin = Ui.dp(ctx, 20);
+        mKbRow.addView(mPanel, panelLp);
+
+        mPanelTitle = Ui.text(ctx, "热搜榜", 16, Ui.TEXT, true);
+        mPanel.addView(mPanelTitle, Ui.lp(-1, -2));
+
+        // 网格直接放在页面流里（与系统键盘的搜索结果一致），整页滚动，不做面板内滚动
+        mCardGrid = new android.widget.GridLayout(ctx);
+        LinearLayout.LayoutParams cardGridLp = Ui.lp(-1, -2);
+        cardGridLp.topMargin = Ui.dp(ctx, 6);
+        mPanel.addView(mCardGrid, cardGridLp);
+
+        // 只在无结果/失败时显示一句提示
+        mPanelNote = Ui.text(ctx, "", 13, Ui.TEXT_3, false);
+        mPanelNote.setVisibility(View.GONE);
+        LinearLayout.LayoutParams noteLp = Ui.lp(-1, -2);
+        noteLp.topMargin = Ui.dp(ctx, 4);
+        mPanel.addView(mPanelNote, noteLp);
+
+        LinearLayout.LayoutParams kbRowLp = Ui.lp(-1, -2);
+        kbRowLp.topMargin = Ui.dp(ctx, 30);
+        col.addView(mKbRow, kbRowLp);
+
+        mKeyboard.setListener(new LetterKeyboard.Listener() {
+            @Override public void onChar(char c) { typeChar(c); }
+            @Override public void onBackspace() { backspace(); }
+            @Override public void onClear() {
+                mInput.setText("");
+                mKeyboard.focusLetterM();   // 清空后焦点回到 M
+            }
+        });
 
 
         mInput.setOnFocusChangeListener((v, has) -> {
@@ -168,9 +246,18 @@ public class SearchPage extends Page {
             @Override public void beforeTextChanged(CharSequence c, int a, int b, int d) {}
             @Override public void onTextChanged(CharSequence c, int a, int b, int d) {}
             @Override public void afterTextChanged(android.text.Editable e) {
+                if (mSuppress) return;
                 // 拼音还在组字（没上屏）时不去联想，等选完汉字再查
                 if (android.view.inputmethod.BaseInputConnection.getComposingSpanStart(e) >= 0) return;
-                scheduleSuggest(e.toString().trim());
+                if (mFastOn) {
+                    mFastQuery = e.toString();
+                    scheduleFastSuggest(e.toString());
+                } else {
+                    mImeQuery = e.toString();
+                    scheduleSuggest(e.toString().trim());
+                    renderHomeSections();
+                }
+                syncGoState();
             }
         });
 
@@ -257,6 +344,9 @@ public class SearchPage extends Page {
             if(mScroll.isShown() && searchHasMore && !searchBusy && !searchFailed && ((View)mScroll.getChildAt(0)).getHeight()-mScroll.getScrollY()-mScroll.getHeight()<Ui.dp(ctx,400))loadSearchPage();
         });
 
+        applyFastModeUi();
+        renderFastPanel();
+        syncGoState();
         return root;
     }
 
@@ -395,6 +485,7 @@ public class SearchPage extends Page {
     }
 
     private void doSearch(String q) {
+        if (mFastOn) return;   // 快搜模式下不走中文搜索
         android.view.inputmethod.InputMethodManager im=(android.view.inputmethod.InputMethodManager)
                 ctx.getSystemService(android.content.Context.INPUT_METHOD_SERVICE);
         if(im!=null)im.hideSoftInputFromWindow(mInput.getWindowToken(),0);
@@ -487,6 +578,8 @@ public class SearchPage extends Page {
                     hotWords=new ArrayList<>(words);
                     mHotHost.removeAllViews();mHotHost.setVisibility(View.GONE);
                     mHotGrid.setData(ranked);mHotGrid.setVisibility(hotVisible()?View.VISIBLE:View.GONE);
+                    mHotPicks.clear(); mHotPicks.addAll(ranked);
+                    if (mFastOn) renderFastPanel();
                     if(mNavId!=0)mHotGrid.setLeftNavId(mNavId);
                     return;
                 }
@@ -530,11 +623,296 @@ public class SearchPage extends Page {
         }
     }
 
+    // ------------------------------------------------------------ 快搜键盘
+
+    private void setFastMode(boolean on, boolean moveFocus) {
+        if (mFastOn == on) {
+            applyFastModeUi();
+            if (moveFocus && on) focusEntryKey();
+            return;
+        }
+        // 保存当前模式的输入，回填另一套的输入（两套内容不交叉）
+        if (mFastOn) mFastQuery = mInput.getText().toString();
+        else mImeQuery = mInput.getText().toString();
+        mFastOn = on;
+        App.prefs().edit().putBoolean(PREF_FAST_KB, on).apply();   // 记住这次的选择
+        mSuppress = true;
+        mInput.setText(on ? mFastQuery : mImeQuery);
+        mInput.setSelection(mInput.length());
+        mSuppress = false;
+        hideIme();
+        applyFastModeUi();
+        syncGoState();
+        if (on) {
+            if (InitialSuggest.normalize(mInput.getText().toString()).isEmpty()) renderFastPanel();
+            else scheduleFastSuggest(mInput.getText().toString());
+            if (moveFocus) focusEntryKey();
+        } else {
+            renderHomeSections();
+            if (moveFocus) focusSearchInput();
+        }
+    }
+
+    /** 进入快搜模式时的落点：没有延续的搜索内容 → M；有内容 → A，方便继续输入。 */
+    private void focusEntryKey() {
+        if (mKeyboard == null) return;
+        if (InitialSuggest.normalize(mInput.getText().toString()).isEmpty()) mKeyboard.focusLetterM();
+        else {
+            View first = mKeyboard.firstKey();
+            if (first != null) first.requestFocus();
+        }
+    }
+
+    private void applyFastModeUi() {
+        mKbRow.setVisibility(mFastOn ? View.VISIBLE : View.GONE);
+        mInput.setFocusable(!mFastOn);
+        mInput.setFocusableInTouchMode(!mFastOn);
+        mInput.setShowSoftInputOnFocus(!mFastOn);
+        if (mFastBtn != null) Ui.buttonState(mFastBtn, mFastBtn.hasFocus(), mFastOn);
+        mInput.setHint(mFastOn ? "输入剧名首字母或拼音，如csba" : "输入剧名或首字母，例如 bylxr");
+        if (mKeyboard != null) mKeyboard.bindExits(mFastBtn != null ? mFastBtn.getId() : 0, mNavId);
+        if (mFastOn) {
+            // 快搜模式：页面自带的历史/热搜/结果区都不显示，内容只在右侧面板里
+            mHistoryHead.setVisibility(View.GONE);
+            mHistoryRow.setVisibility(View.GONE);
+            mHotHead.setVisibility(View.GONE);
+            mHotHost.setVisibility(View.GONE);
+            mHotGrid.setVisibility(View.GONE);
+            mResultBox.setVisibility(View.GONE);
+            mCardGrid.removeAllViews();
+        }
+    }
+
+    /** 系统键盘模式下的页面区块：历史 + 热搜（结果页显示时让位）。 */
+    private void renderHomeSections() {
+        if (mFastOn) return;
+        boolean results = mResultBox != null && mResultBox.getVisibility() == View.VISIBLE;
+        boolean empty = mInput.getText().toString().trim().isEmpty();
+        boolean show = !results && empty;
+        renderHistory();
+        mHistoryHead.setVisibility(show && !history().isEmpty() ? View.VISIBLE : View.GONE);
+        mHistoryRow.setVisibility(show && !history().isEmpty() ? View.VISIBLE : View.GONE);
+        mHotHead.setVisibility(show ? View.VISIBLE : View.GONE);
+        boolean grid = mHotGrid != null && mHotGrid.count() > 0;
+        mHotGrid.setVisibility(show && grid ? View.VISIBLE : View.GONE);
+        mHotHost.setVisibility(show && !grid ? View.VISIBLE : View.GONE);
+    }
+
+    private void typeChar(char c) {
+        if (mInput.length() >= 32) return;
+        android.text.Editable text = mInput.getText();
+        int start = mInput.getSelectionStart(), end = mInput.getSelectionEnd();
+        if (start < 0) start = text.length();
+        if (end < 0) end = start;
+        if (start > end) { int swap = start; start = end; end = swap; }
+        text.replace(start, end, String.valueOf(c));
+        mInput.setSelection(start + 1);
+    }
+
+    private void backspace() {
+        android.text.Editable text = mInput.getText();
+        int start = mInput.getSelectionStart(), end = mInput.getSelectionEnd();
+        if (start < 0) return;
+        if (start != end) text.delete(Math.min(start, end), Math.max(start, end));
+        else if (start > 0) text.delete(start - 1, start);
+        // 删到没有内容时，焦点回 M
+        if (mFastOn && mInput.getText().toString().trim().isEmpty()) mKeyboard.focusLetterM();
+    }
+
+    private void hideIme() {
+        if (mInput == null) return;
+        android.view.inputmethod.InputMethodManager im =
+                (android.view.inputmethod.InputMethodManager) ctx.getSystemService(android.content.Context.INPUT_METHOD_SERVICE);
+        if (im != null) im.hideSoftInputFromWindow(mInput.getWindowToken(), 0);
+    }
+
+    /** 快搜模式输入框只读，「搜索」按钮天然不可用；系统键盘模式下中文查询才可用。 */
+    private void syncGoState() {
+        if (mGo == null || mInput == null) return;
+        String text = mInput.getText().toString().trim();
+        boolean usable = !mFastOn && containsCjk(text);
+        mGo.setEnabled(usable);
+        mGo.setFocusable(usable);
+        mGo.setAlpha(usable ? 1f : 0.35f);
+    }
+
+    private static boolean containsCjk(CharSequence text) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c >= 0x4E00 && c <= 0x9FFF) return true;
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------ 快搜候选
+
+    private void scheduleFastSuggest(String raw) {
+        if (mInput == null) return;
+        if (mFastSuggestTask != null) mInput.removeCallbacks(mFastSuggestTask);
+        final String q = InitialSuggest.normalize(raw);
+        if (q.isEmpty()) {
+            mFastSuggestGen++;
+            mPendingQuery = "";
+            renderFastPanel();
+            return;
+        }
+        final int gen = ++mFastSuggestGen;
+        mFastSuggestTask = () -> runFastSuggest(q, gen);
+        mInput.postDelayed(mFastSuggestTask, SUGGEST_DELAY_MS);
+    }
+
+    private void runFastSuggest(final String q, final int gen) {
+        if (!mFastOn || mKbRow == null || mKbRow.getVisibility() != View.VISIBLE) return;
+        if (mFastSuggestBusy) { mPendingQuery = q; return; }
+        mFastSuggestBusy = true;
+        App.io().execute(() -> {
+            InitialSuggest.Hit hit = null;
+            String error = null;
+            try {
+                hit = InitialSuggest.fetch(q);
+            } catch (Exception failure) {
+                error = failure.getMessage() == null ? "联想失败" : failure.getMessage();
+            }
+            final InitialSuggest.Hit result = hit;
+            final String message = error;
+            host.runOnUiThread(() -> {
+                mFastSuggestBusy = false;
+                if (gen == mFastSuggestGen) renderCandidates(result, message);
+                if (!mPendingQuery.isEmpty()) {
+                    String next = mPendingQuery;
+                    mPendingQuery = "";
+                    scheduleFastSuggest(next);
+                }
+            });
+        });
+    }
+
+    /** 没输入 → 热搜榜；输入中 → 搜索结果。条目全部铺出。 */
+    private void renderFastPanel() {
+        if (mCardGrid == null || !mFastOn) return;
+        String q = InitialSuggest.normalize(mInput.getText().toString());
+        if (!q.isEmpty()) return;   // 有输入时由联想结果负责渲染
+        mPanelTitle.setText("热搜榜");
+        fillCards(mHotPicks, "热搜加载中…");
+    }
+
+    private void renderCandidates(InitialSuggest.Hit hit, String error) {
+        if (mCardGrid == null || !mFastOn) return;
+        mPanelTitle.setText("搜索结果");
+        if (error != null) {
+            fillCards(new ArrayList<Series>(), InitialSuggest.cooling() ? "联想暂不可用" : "联想失败，换个字母试试");
+            return;
+        }
+        if (hit == null || hit.series.isEmpty()) {
+            fillCards(new ArrayList<Series>(), "没有匹配的剧，换几个字母试试");
+            return;
+        }
+        fillCards(hit.series, "");
+    }
+
+    /**
+     * 按面板实际宽度算列数，铺满全部条目（与 CardGrid 同一套算法思路）：
+     * 1280dp 电视约 7 列，960dp 窄屏自动降到 4 列。
+     */
+    private void fillCards(List<Series> list, String emptyText) {
+        int columns = cardColumns();
+        // 先清空再设列数：GridLayout 在子视图列索引超过新列数时会抛 IllegalArgumentException
+        mCardGrid.removeAllViews();
+        mCardGrid.setColumnCount(columns);
+        for (int i = 0; i < list.size(); i++) {
+            final Series series = list.get(i);
+            PosterCard card = new PosterCard(ctx, series, CARD_W_DP, CARD_H_DP);
+            card.setOnClickListener(v -> host.openDetail(series));
+            android.widget.GridLayout.LayoutParams lp = new android.widget.GridLayout.LayoutParams(
+                    android.widget.GridLayout.spec(i / columns),
+                    android.widget.GridLayout.spec(i % columns));
+            // PosterCard 内部有 2dp 内边距，格子要给「卡片宽 + 4」，否则右边会被裁掉一条
+            lp.width = Ui.dp(ctx, CARD_W_DP + 4);
+            lp.height = Ui.dp(ctx, CARD_TOTAL_H_DP + 4);
+            lp.setMargins(0, 0, Ui.dp(ctx, CARD_GAP_DP), Ui.dp(ctx, 6));
+            mCardGrid.addView(card, lp);
+        }
+        // 布局完成、即将绘制时再触发加载：这时 isShown() 必为真，ImageLoader 不会丢弃请求
+        scheduleCoverLoad();
+        if (list.isEmpty() && emptyText != null && !emptyText.isEmpty()) {
+            mPanelNote.setText(emptyText);
+            mPanelNote.setVisibility(View.VISIBLE);
+        } else {
+            mPanelNote.setVisibility(View.GONE);
+        }
+    }
+
+    /** 下一次布局/pre-draw 时再触发加载，保证卡片此刻已经真正可见。 */
+    private void scheduleCoverLoad() {
+        if (mCardGrid == null) return;
+        if (mCardPreDraw != null) {
+            ViewTreeObserver observer = mCardGrid.getViewTreeObserver();
+            if (observer.isAlive()) observer.removeOnPreDrawListener(mCardPreDraw);
+        }
+        mCardPreDraw = new ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                ViewTreeObserver observer = mCardGrid.getViewTreeObserver();
+                if (observer.isAlive()) observer.removeOnPreDrawListener(this);
+                mCardPreDraw = null;
+                for (int i = 0; i < mCardGrid.getChildCount(); i++) {
+                    View child = mCardGrid.getChildAt(i);
+                    if (child instanceof PosterCard) ((PosterCard) child).forceLoad();
+                }
+                return true;
+            }
+        };
+        mCardGrid.getViewTreeObserver().addOnPreDrawListener(mCardPreDraw);
+    }
+
+    /** 面板宽度 / (卡片宽 + 4 + 间距)，与 CardGrid 的列数算法一致。 */
+    private int cardColumns() {
+        int widthPx = mPanel == null ? 0 : mPanel.getWidth();
+        if (widthPx <= 0) widthPx = Ui.dp(ctx, 769);   // 首次渲染前按 1280dp 电视的默认面板宽度估算
+        int target = Ui.dp(ctx, CARD_W_DP + 4);
+        int gap = Ui.dp(ctx, CARD_GAP_DP);
+        int columns = Math.max(1, (widthPx + gap) / (target + gap));
+        return Math.min(columns, MAX_CARD_COLS);
+    }
+
+    private boolean insideCardRow(View view) {
+        View current = view;
+        while (current != null) {
+            if (current == mCardGrid) return true;
+            if (!(current.getParent() instanceof View)) return false;
+            current = (View) current.getParent();
+        }
+        return false;
+    }
+
     // ------------------------------------------------------------ 生命周期
 
     @Override
     public void onShow() {
         loadHot();
+        if (mFastOn) renderFastPanel(); else renderHomeSections();
+    }
+
+    @Override
+    public boolean onBack() {
+        // 高亮在候选卡片上按返回 → 回到删除键，而不是清空输入或退出
+        if (mFastOn && insideCardRow(host.getCurrentFocus())) {
+            mKeyboard.focusDelete();
+            return true;
+        }
+        if (mFastOn) {
+            if (mInput != null && !mInput.getText().toString().trim().isEmpty()) {
+                mInput.setText("");
+                renderFastPanel();
+                mKeyboard.focusLetterM();   // 返回清空后，焦点回 M
+                return true;
+            }
+            return false;
+        }
+        if (mQuery.isEmpty()) return false;
+        doSearch("");
+        focusFirst();
+        mScroll.smoothScrollTo(0, 0);
+        return true;
     }
 
     private void renderList(List<Series> list) {
@@ -542,16 +920,11 @@ public class SearchPage extends Page {
     }
 
     @Override
-    public boolean onBack() {
-        if(mQuery.isEmpty())return false;
-        doSearch("");
-        focusFirst();
-        mScroll.smoothScrollTo(0,0);
-        return true;
-    }
-
-    @Override
     public void focusFirst() {
+        if (mFastOn) {
+            focusEntryKey();
+            return;
+        }
         focusSearchInput();
     }
 
@@ -560,9 +933,9 @@ public class SearchPage extends Page {
         mNavId = navViewId;
         if (mGrid != null) mGrid.setLeftNavId(navViewId);
         if (mHotGrid != null) mHotGrid.setLeftNavId(navViewId);
+        if (mKeyboard != null) mKeyboard.bindExits(mFastBtn != null ? mFastBtn.getId() : 0, navViewId);
         if (mInput != null && mInput.getParent() instanceof View) {
             ((View) mInput.getParent()).setNextFocusLeftId(navViewId);
         }
     }
 }
-
