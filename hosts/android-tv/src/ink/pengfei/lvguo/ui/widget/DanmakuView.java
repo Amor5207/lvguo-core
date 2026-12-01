@@ -25,6 +25,9 @@ public class DanmakuView extends View {
     public static final int[] SIZES = {18, 22, 28};
     public static final String[] SIZE_LABELS = {"小", "中", "大"};
     public static final int[] ALPHAS = {25, 50, 75, 100};
+    public static final String[] DENSITY_LABELS = {"少", "正常", "多", "不限"};
+    private static final int[] DENSITY_CAPS = {12, 32, 64, 180};
+    private static final long[] DENSITY_COOLDOWN_MS = {520L, 170L, 65L, 0L};
 
     private static final class Segment {
         final String text;
@@ -39,14 +42,15 @@ public class DanmakuView extends View {
 
     private static final class Item {
         final List<Segment> segments = new ArrayList<>();
-        float x, width, textWidth, iconSize; int lane; boolean mine; long likes; String likesText;
+        float x, width, textWidth, iconSize, speedFactor = 1f; int lane; boolean mine; long likes; String likesText;
     }
 
     private final List<Item> items = new ArrayList<>();
     private final List<Item> pending = new ArrayList<>();
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Drawable likeIcon;
-    private long lastFrame;
+    private long lastFrame, lastSpawnMs;
+    private int laneCursor;
     private boolean paused;
 
     public DanmakuView(Context c) {
@@ -66,6 +70,7 @@ public class DanmakuView extends View {
     public static int speedIndex() { return clamp(App.prefs().getInt("dm_speed", 1), SPEEDS.length); }
     public static int sizeIndex() { return clamp(App.prefs().getInt("dm_size", 1), SIZES.length); }
     public static int alphaIndex() { return clamp(App.prefs().getInt("dm_alpha", 2), ALPHAS.length); }
+    public static int densityIndex() { return clamp(App.prefs().getInt("dm_density", 1), DENSITY_LABELS.length); }
     private static int clamp(int v, int n) { return Math.max(0, Math.min(n - 1, v)); }
 
     public void applySettings() {
@@ -155,12 +160,30 @@ public class DanmakuView extends View {
         it.iconSize = it.likes > 0 ? fill.getTextSize() * 0.9f : 0;
         float extra = it.likes > 0 ? Ui.dp(getContext(), 4) + it.iconSize + (it.likesText.isEmpty() ? 0 : Ui.dp(getContext(), 2) + fill.measureText(it.likesText)) : 0;
         it.width = it.textWidth + extra;
+        float widthFactor = Math.min(0.10f, it.width / Math.max(600f, getWidth()) * 0.22f);
+        float microVar = ((clean.hashCode() & 7) - 3) * 0.014f;
+        it.speedFactor = Math.max(0.90f, Math.min(1.12f, 0.96f + widthFactor + microVar));
 
-        if (place(it)) {
+        int di = densityIndex();
+        int cap = DENSITY_CAPS[di];
+        if (!mine && items.size() >= cap) {
+            if (pending.size() < cap) pending.add(it);
+            return false;
+        }
+        long now = android.os.SystemClock.uptimeMillis();
+        long cooldown = DENSITY_COOLDOWN_MS[di];
+        if (!mine && cooldown > 0 && lastSpawnMs > 0 && now - lastSpawnMs < cooldown) {
+            if (pending.size() < cap) pending.add(it);
+            postInvalidateOnAnimation();
+            return false;
+        }
+
+        if (place(it, di, mine)) {
+            lastSpawnMs = now;
             postInvalidateOnAnimation();
             return true;
         }
-        if (pending.size() < 60) pending.add(it);
+        if (pending.size() < cap) pending.add(it);
         return false;
     }
 
@@ -169,24 +192,48 @@ public class DanmakuView extends View {
         return String.valueOf(n);
     }
 
-    /** 把一条弹幕放到可用轨道；没有空位返回 false。 */
-    private boolean place(Item it) {
+    /** 把一条弹幕尽量均衡错落放到空闲度最高的轨道；不限模式下允许适度叠轨。 */
+    private boolean place(Item it, int di, boolean force) {
         int lanes = lanes(), w0 = getWidth();
         if (lanes <= 0 || w0 <= 0) return false;
+        int cap = DENSITY_CAPS[di];
+        if (!force && items.size() >= cap) return false;
+
         float[] tail = new float[lanes];
         for (Item cur : items) if (cur.lane < lanes) tail[cur.lane] = Math.max(tail[cur.lane], cur.x + cur.width);
-        float gap = Ui.dp(getContext(), 24);
-        for (int lane = 0; lane < lanes; lane++) {
-            if (tail[lane] + gap < w0) {
-                boolean wasEmpty = items.isEmpty();
-                it.lane = lane;
-                it.x = w0;
-                items.add(it);
-                if (wasEmpty) lastFrame = 0;
-                return true;
+        float gap = Ui.dp(getContext(), di == 0 ? 52 : di == 1 ? 28 : di == 2 ? 18 : 10);
+
+        // 优先挑选右侧最空闲、且不堆在顶部的轨道，避免全部挤在第 0 轨
+        int chosen = -1;
+        float bestTail = Float.MAX_VALUE;
+        for (int offset = 0; offset < lanes; offset++) {
+            int lane = (laneCursor + offset) % lanes;
+            if (tail[lane] + gap < w0 && tail[lane] < bestTail) {
+                bestTail = tail[lane];
+                chosen = lane;
+                if (bestTail <= 0f) break;
             }
         }
-        return false;
+        float stagger = 0f;
+        if (chosen < 0) {
+            if (!force && di != 3) return false;
+            chosen = laneCursor % lanes;
+            bestTail = tail[chosen];
+            for (int offset = 1; offset < lanes; offset++) {
+                int lane = (laneCursor + offset) % lanes;
+                if (tail[lane] < bestTail) { bestTail = tail[lane]; chosen = lane; }
+            }
+        } else if (tail[chosen] > w0 * 0.55f) {
+            stagger = Ui.dp(getContext(), ((items.size() + chosen) % 4) * 14);
+        }
+
+        boolean wasEmpty = items.isEmpty();
+        it.lane = chosen;
+        it.x = w0 + stagger;
+        items.add(it);
+        laneCursor = (chosen + 1) % lanes;
+        if (wasEmpty) lastFrame = 0;
+        return true;
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -194,14 +241,14 @@ public class DanmakuView extends View {
         long now = android.os.SystemClock.uptimeMillis();
         float dt = lastFrame == 0 || paused ? 0 : Math.min(64, now - lastFrame);
         lastFrame = now;
-        // 一条弹幕约 9 秒横穿屏幕（标准速度）
+        // 一条弹幕约 9 秒横穿屏幕（标准速度），每条带微调流速保持自然感
         float pxPerMs = (getWidth() + Ui.dp(getContext(), 200)) / 9000f * SPEEDS[speedIndex()];
         float line = lineHeight(), top = Ui.dp(getContext(), 28);
         Paint.FontMetrics fm = fill.getFontMetrics();
         float emojiPad = Ui.dp(getContext(), 2);
         for (Iterator<Item> i = items.iterator(); i.hasNext(); ) {
             Item it = i.next();
-            it.x -= dt * pxPerMs;
+            it.x -= dt * pxPerMs * it.speedFactor;
             if (it.x + it.width < 0) { i.remove(); continue; }
             float y = top + it.lane * line + (line - (fm.descent - fm.ascent)) / 2 - fm.ascent;
             fill.setColor(it.mine ? 0xFF7CF29C : 0xFFFFFFFF);
@@ -221,11 +268,23 @@ public class DanmakuView extends View {
             }
             if (it.likes > 0) drawLikes(canvas, it, y);
         }
-        // 有轨道空出时，把等待队列里的弹幕补上
-        if (!pending.isEmpty()) {
-            for (Iterator<Item> pi = pending.iterator(); pi.hasNext(); ) {
-                Item it = pi.next();
-                if (place(it)) pi.remove(); else break;
+        // 按密度间隔从等待队列平稳释放，避免突发性排成一竖墙
+        if (!pending.isEmpty() && !paused) {
+            int di = densityIndex();
+            long cooldown = DENSITY_COOLDOWN_MS[di];
+            if (cooldown == 0 || lastSpawnMs == 0 || now - lastSpawnMs >= cooldown) {
+                int budget = di == 3 ? 6 : 1;
+                int drained = 0;
+                for (Iterator<Item> pi = pending.iterator(); pi.hasNext() && drained < budget; ) {
+                    Item it = pi.next();
+                    if (place(it, di, it.mine)) {
+                        pi.remove();
+                        lastSpawnMs = now;
+                        drained++;
+                    } else {
+                        break;
+                    }
+                }
             }
         }
         if (!items.isEmpty() && !paused) postInvalidateOnAnimation();

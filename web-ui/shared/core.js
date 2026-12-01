@@ -8,7 +8,7 @@
   LV.esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   // ------------------------------------------------------------ 设置与主题
-  var DEF = { theme: 'auto', quality: '1080p', autonext: true, danmaku: true, dmOpacity: 0.85, dmSpeed: 1, dmSize: 1, dmArea: 0.5, keepRate: false, rate: 1, volume: 1, muted: false, nativePlayer: false, gpuAccel: true, superRes: 'off', frameInterp: 'off', splitCompare: false, aspect: 'fit', mirror: false, rotate: 0, loopOne: false, skipIntro: 0, skipOutro: 0, vBright: 1, vContrast: 1, vSat: 1 };
+  var DEF = { theme: 'auto', quality: '1080p', autonext: true, danmaku: true, dmOpacity: 0.85, dmSpeed: 1, dmSize: 1, dmArea: 0.5, dmDensity: 'normal', keepRate: false, rate: 1, volume: 1, muted: false, nativePlayer: false, gpuAccel: true, superRes: 'off', frameInterp: 'off', splitCompare: false, showFps: false, aspect: 'fit', mirror: false, rotate: 0, loopOne: false, skipIntro: 0, skipOutro: 0, vBright: 1, vContrast: 1, vSat: 1 };
   // 设置存 cookie（名 lvguo_settings）：cookie 按主机名共享、不区分端口，
   // 因此换端口/重启 PC 都不会把设置当成新站点清空；仅设置项，无隐私，无需加密。
   function getCookie(name) {
@@ -56,6 +56,47 @@
     return BASE_PREFIX + p;
   };
   var _gpuSupported = null;
+  var _gpuCapsPromise = null;
+  function classifyRenderer(str) {
+    var s = String(str || ''), low = s.toLowerCase();
+    var isSoftware = /swiftshader|llvmpipe|softpipe|microsoft basic render|software rasterizer|virtualbox|vmware/.test(low);
+    var isNvidia = /nvidia|geforce|quadro|rtx|gtx|tesla/.test(low);
+    var isRtx = /\brtx\s*(?:20|30|40|50|60|a\d|t\d|ada|blackwell)|quadro\s*rtx/.test(low);
+    var isAmd = /\bamd\b|radeon|rx\s*\d/.test(low);
+    var isIntel = /\bintel\b|iris|uhd|arc\b|hd\s*graphics/.test(low);
+    var isApple = /apple\s*(m\d|gpu)/.test(low);
+    return { renderer: s, isSoftware: isSoftware, isNvidia: isNvidia, isRtx: isRtx, isAmd: isAmd, isIntel: isIntel, isApple: isApple };
+  }
+  // 实验功能开关：mpv 外部播放器仍在打磨，默认下架。
+  LV.FLAGS = { mpv: false };
+  function computeGpuTier(caps) {
+    if (caps.isSoftware || (!caps.hasWebGL2 && !caps.hasWebGPU)) return 'software';
+    if (caps.hasWebGPU && (caps.isRtx || caps.isApple || caps.isAmd && /rx\s*(6|7|8|9)\d{3}/i.test(caps.renderer))) return 'high';
+    if (caps.hasWebGPU) return 'mid';
+    return 'low';
+  }
+  function recommendedSrFor(caps) {
+    if (caps.tier === 'software') return 'off';
+    if (caps.hasWebGL2) return 'fsr';
+    return 'off';
+  }
+  LV.gpuCaps = {
+    probed: false,
+    hasWebGL2: false,
+    hasWebGPU: false,
+    fp16: false,
+    vendor: '',
+    architecture: '',
+    renderer: '',
+    isSoftware: true,
+    isNvidia: false,
+    isRtx: false,
+    isAmd: false,
+    isIntel: false,
+    isApple: false,
+    tier: 'software',
+    recommendedSr: 'off'
+  };
   LV.supportsGpuEnhancement = function () {
     if (_gpuSupported !== null) return _gpuSupported;
     try {
@@ -63,8 +104,12 @@
       var gl = c.getContext('webgl2', { failIfMajorPerformanceCaveat: true }) || c.getContext('webgl2');
       if (!gl) { _gpuSupported = false; return false; }
       var dbg = gl.getExtension('WEBGL_debug_renderer_info');
-      var renderer = String((dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : '') || gl.getParameter(gl.RENDERER) || '').toLowerCase();
-      if (/swiftshader|llvmpipe|softpipe|microsoft basic render|software rasterizer|virtualbox|vmware/.test(renderer)) {
+      var renderer = String((dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : '') || gl.getParameter(gl.RENDERER) || '');
+      var cl = classifyRenderer(renderer);
+      Object.assign(LV.gpuCaps, cl, { hasWebGL2: true });
+      LV.gpuCaps.tier = computeGpuTier(LV.gpuCaps);
+      LV.gpuCaps.recommendedSr = recommendedSrFor(LV.gpuCaps);
+      if (cl.isSoftware) {
         _gpuSupported = false;
         return false;
       }
@@ -74,11 +119,50 @@
     }
     return _gpuSupported;
   };
+  LV.detectGpuCaps = function () {
+    if (_gpuCapsPromise) return _gpuCapsPromise;
+    _gpuCapsPromise = (async function () {
+      LV.supportsGpuEnhancement();
+      var caps = Object.assign({}, LV.gpuCaps);
+      if (typeof navigator !== 'undefined' && navigator.gpu && typeof navigator.gpu.requestAdapter === 'function') {
+        try {
+          var ad = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }) || await navigator.gpu.requestAdapter();
+          if (ad) {
+            caps.hasWebGPU = true;
+            caps.fp16 = !!(ad.features && ad.features.has && ad.features.has('shader-f16'));
+            var info = ad.info || null;
+            if (!info && typeof ad.requestAdapterInfo === 'function') {
+              try { info = await ad.requestAdapterInfo(); } catch (e) {}
+            }
+            if (info) {
+              caps.vendor = info.vendor || caps.vendor || '';
+              caps.architecture = info.architecture || caps.architecture || '';
+              var desc = [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(' ').trim();
+              if (desc && (!caps.renderer || /angle/i.test(caps.renderer))) caps.renderer = desc;
+              var cl = classifyRenderer([caps.renderer, desc].filter(Boolean).join(' '));
+              Object.assign(caps, cl, { renderer: caps.renderer || desc });
+            }
+            if (/swiftshader|llvmpipe|softpipe|microsoft basic render|software/i.test(caps.renderer || '')) {
+              caps.isSoftware = true;
+            }
+          }
+        } catch (e) {}
+      }
+      caps.tier = computeGpuTier(caps);
+      caps.recommendedSr = recommendedSrFor(caps);
+      caps.probed = true;
+      LV.gpuCaps = caps;
+      if (caps.hasWebGPU && !caps.isSoftware) _gpuSupported = true;
+      return caps;
+    })();
+    return _gpuCapsPromise;
+  };
+  try { LV.detectGpuCaps(); } catch (e) {}
   LV.loggedIn = false;
   LV.caps = { desktop: false, download: false, nativePlayer: false, gpuShaders: false, standalonePlayer: false, customTitlebar: false, coreUpdate: false, coreVersion: '', appVersion: '', target: '' };
   LV.loadCaps = function () {
     return rawApi('/api/capabilities', {}).then(function (c) {
-      if (c && typeof c === 'object') LV.caps = Object.assign({}, LV.caps, c);
+      if (c && typeof c === 'object') { LV.caps = Object.assign({}, LV.caps, c); if (!LV.FLAGS.mpv) { LV.caps.nativePlayer = false; LV.caps.mpvInstalled = false; } }
       return LV.caps;
     }).catch(function () { return LV.caps; });
   };
@@ -281,14 +365,21 @@
 
   LV.Danmaku = function (layer, hooks) {
     this.raw = [];
-    var items = [], next = 0, lanes = [], live = [], playing = false, fetchGen = 0;
-    var cfg = { on: true, op: 0.85, speed: 1, size: 1, area: 1 };
+    var items = [], next = 0, lanes = [], live = [], playing = false, fetchGen = 0, lastEmitMs = 0;
+    var cfg = { on: true, op: 0.85, speed: 1, size: 1, area: 1, density: 'normal' };
+    var DM_DENSITY = {
+      sparse: { maxLive: 14, minIntervalMs: 420, gapPx: 88, allowStack: false },
+      normal: { maxLive: 42, minIntervalMs: 120, gapPx: 48, allowStack: false },
+      dense: { maxLive: 80, minIntervalMs: 45, gapPx: 28, allowStack: false },
+      unlimited: { maxLive: 220, minIntervalMs: 0, gapPx: 14, allowStack: true }
+    };
     var opt = hooks || {};
     var self = this;
 
     this.setHooks = function (h) { opt = Object.assign({}, opt, h || {}); };
     this.config = (c) => {
       Object.assign(cfg, c);
+      if (!DM_DENSITY[cfg.density]) cfg.density = 'normal';
       layer.style.opacity = cfg.on ? cfg.op : 0;
       layer.style.visibility = cfg.on ? 'visible' : 'hidden';
       if (!cfg.on) {
@@ -327,8 +418,40 @@
       items = list.map((x, i) => normalizeItem(x, i, list.length, d)).sort((a, b) => a.t - b.t);
     };
 
+    function mergeRawItems(moreList, duration) {
+      var valid = (moreList || []).filter((x) => x.text && x.text.length <= 100);
+      if (!valid.length) return 0;
+      var seen = Object.create(null);
+      items.forEach((x) => { seen[x.id ? ('id:' + x.id) : ('t:' + x.offsetMs + ':' + x.text)] = 1; });
+      var d = Math.max(30, duration || 120), added = 0;
+      var lastFiredT = next > 0 && items[next - 1] ? items[next - 1].t : -1;
+      valid.forEach((raw) => {
+        var it = normalizeItem(raw, items.length, items.length + valid.length, d);
+        var key = it.id ? ('id:' + it.id) : ('t:' + it.offsetMs + ':' + it.text);
+        if (seen[key]) return;
+        seen[key] = 1;
+        self.raw.push(raw);
+        items.push(it);
+        added++;
+      });
+      if (added > 0) {
+        items.sort((a, b) => a.t - b.t);
+        if (lastFiredT >= 0) {
+          var idx = items.findIndex((x) => x.t > lastFiredT);
+          next = idx < 0 ? items.length : idx;
+        }
+      }
+      return added;
+    }
+
     this.clear = function () { fetchGen++; items = []; next = 0; clearLive(); layer.innerHTML = ''; };
-    this.seek = function (t) { next = items.findIndex((x) => x.t >= t); if (next < 0) next = items.length; clearLive(); };
+    this.seekKeepLive = function (t) { next = items.findIndex((x) => x.t >= t); if (next < 0) next = items.length; };
+    this.seek = function (t, forceClear) {
+      var prev = next > 0 && items[next - 1] ? items[next - 1].t : 0;
+      next = items.findIndex((x) => x.t >= t);
+      if (next < 0) next = items.length;
+      if (forceClear || Math.abs(t - prev) > 2.5) clearLive();
+    };
     this.setPlaying = function (p) {
       playing = p;
       live.forEach((a) => {
@@ -356,8 +479,11 @@
     function emit(it, force) {
       var W = layer.clientWidth, H = layer.clientHeight;
       if (!W || !H) return;
-      if (!force && live.length >= 70) return;
-      var lh = Math.round(36 * cfg.size), n = Math.max(1, Math.floor(H * (cfg.area || 1) / lh)), now = performance.now();
+      var preset = DM_DENSITY[cfg.density] || DM_DENSITY.normal;
+      var now = performance.now();
+      if (!force && live.length >= preset.maxLive) return;
+      if (!force && preset.minIntervalMs > 0 && lastEmitMs > 0 && now - lastEmitMs < preset.minIntervalMs) return;
+      var lh = Math.round(36 * cfg.size), n = Math.max(1, Math.floor(H * (cfg.area || 1) / lh));
       if (lanes.length > n) lanes.length = n;
 
       var el = document.createElement('div');
@@ -422,12 +548,13 @@
       if (lane < 0) {
         lane = bestLane;
         delay = Math.max(0, bestAvail - now);
-        if (delay > 3000 && !force) { el.remove(); return; }
-        if (force) delay = 0;
+        if (delay > 3000 && !force && !preset.allowStack) { el.remove(); return; }
+        if (force || preset.allowStack) delay = 0;
       }
+      lastEmitMs = now;
       el.style.top = (lane * lh + 6) + 'px';
       var tStart = now + delay;
-      lanes[lane] = { rightFree: tStart + (w + 48) / spd, endTime: tStart + dur };
+      lanes[lane] = { rightFree: tStart + (w + preset.gapPx) / spd, endTime: tStart + dur };
       var anim = el.animate([{ transform: 'translateX(' + W + 'px)' }, { transform: 'translateX(-' + w + 'px)' }], { duration: dur, delay: delay, fill: 'backwards', easing: 'linear' });
       if (!playing && !force) anim.pause();
       var rec = { el: el, anim: anim, hovered: false, item: it };
@@ -447,21 +574,77 @@
       anim.onfinish = () => { el.remove(); live = live.filter((x) => x !== rec); };
     }
 
-    /** 优先拉取本集原生时间轴弹幕，失败或为空时回退至分集评论 */
-    this.fetch = async function (seriesId, episodeVid, duration) {
-      var gen = ++fetchGen, all = [];
+    /** 渐进拉取本集原生时间轴弹幕：首窗立即渲染；稀疏时并行补充首批评论铺开，后续时间窗后台增量合并 */
+    this.fetch = async function (seriesId, episodeVid, duration, onFirstPage) {
+      var gen = ++fetchGen, firstItems = [];
+      var durMs = duration ? Math.round(duration * 1000) : 0;
+      var cursor = '', hasMore = false;
       try {
         var dm = await LV.api('/api/danmaku', {
-          query: { id: seriesId, ep: episodeVid, durationMs: duration ? Math.round(duration * 1000) : 0, all: '1' }
+          query: { id: seriesId, ep: episodeVid, startMs: 0, durationMs: durMs, count: 200 }
         });
         if (gen !== fetchGen) return 0;
-        if (dm && Array.isArray(dm.items) && dm.items.length) {
-          all = dm.items;
-        }
+        if (dm && Array.isArray(dm.items)) firstItems = dm.items;
+        hasMore = !!(dm && dm.hasMore && dm.cursor);
+        cursor = (dm && dm.cursor) || '';
       } catch (e) {}
-      self.raw = all;
-      self.load(all, duration);
-      return all.length;
+      self.raw = firstItems.slice();
+      self.load(firstItems, duration);
+      if (typeof onFirstPage === 'function') onFirstPage(items.length);
+
+      // 原生时间轴弹幕在首窗偏少时，异步补充首屏分集评论均匀铺开，避免开播画面长时间空荡
+      if (firstItems.length < 18 && gen === fetchGen) {
+        LV.api('/api/comments', { query: { id: seriesId, vid: episodeVid } }).then(function (cm) {
+          if (gen !== fetchGen || !cm || !Array.isArray(cm.items) || !cm.items.length) return;
+          var spanMs = Math.max(30000, Math.min(durMs || 120000, 120000));
+          var usable = cm.items.filter(function (c) {
+            var t = (c && c.text ? String(c.text) : '').replace(/[\r\n]+/g, ' ').trim();
+            return t.length > 0 && t.length <= 60;
+          }).slice(0, 28);
+          if (!usable.length) return;
+          var step = Math.max(900, Math.floor((spanMs * 0.85) / usable.length));
+          var mapped = usable.map(function (c, idx) {
+            return {
+              id: c.id ? String(c.id) : '',
+              text: String(c.text).replace(/[\r\n]+/g, ' ').trim(),
+              offsetMs: Math.min(spanMs - 500, 800 + idx * step),
+              likes: Math.max(0, Number(c.likes) || 0),
+              liked: !!c.liked,
+              isMine: !!c.isMine,
+              color: '#FFFFFF',
+              avatar: c.avatar || ''
+            };
+          });
+          mergeRawItems(mapped, duration);
+          if (typeof onFirstPage === 'function') onFirstPage(items.length);
+        }).catch(function () {});
+      }
+
+      if (hasMore && cursor && gen === fetchGen) {
+        (async function () {
+          var pages = 0, emptyStreak = 0;
+          while (hasMore && cursor && gen === fetchGen && pages < 15 && self.raw.length < 2000) {
+            pages++;
+            await new Promise((r) => setTimeout(r, 80));
+            if (gen !== fetchGen) return;
+            try {
+              var nextPage = await LV.api('/api/danmaku', {
+                query: { id: seriesId, ep: episodeVid, durationMs: durMs, count: 200, cursor: cursor }
+              });
+              if (gen !== fetchGen) return;
+              var arr = (nextPage && Array.isArray(nextPage.items)) ? nextPage.items : [];
+              if (arr.length) { emptyStreak = 0; mergeRawItems(arr, duration); }
+              else emptyStreak++;
+              hasMore = !!(nextPage && nextPage.hasMore && nextPage.cursor);
+              cursor = (nextPage && nextPage.cursor) || '';
+              if (emptyStreak >= 4) break;
+            } catch (e) {
+              break;
+            }
+          }
+        })();
+      }
+      return items.length;
     };
   };
 

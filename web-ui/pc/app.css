@@ -960,14 +960,28 @@ html[data-host="pc"] .card:hover .poster{box-shadow:0 12px 28px rgba(0,0,0,.22)}
 #player .pmenu .pm-title{font-size:12px;font-weight:600;color:rgba(255,255,255,.58);margin:8px 0 4px}
 #player .pmenu .pm-title:first-child{margin-top:2px}
 #player .pmenu .pm-seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:4px;padding:3px;border-radius:9px;background:rgba(255,255,255,.08)}
+#player .pmenu .pm-seg.wrap{grid-auto-flow:row;grid-template-columns:repeat(2,minmax(0,1fr))}
 #player .pmenu .pm-seg button{height:28px;border-radius:6px;font-size:12px;color:rgba(255,255,255,.78);padding:0 6px;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}
 #player .pmenu .pm-seg button.on{background:var(--primary);color:#fff;font-weight:600}
+#player .pmenu .pm-seg button:disabled{opacity:.38;cursor:not-allowed}
+.pm-gpu-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;margin-bottom:6px;border-radius:8px;background:rgba(255,255,255,.07);font-size:11.5px;color:rgba(255,255,255,.75)}
+.pm-gpu-bar b{color:#fff;font-weight:700;flex:none}
+.pm-gpu-bar span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pm-note{margin:6px 0 2px;padding:6px 8px;border-radius:7px;background:rgba(245,158,11,.14);color:#fbbf24;font-size:11.5px;line-height:1.4}
+.fps-hud{
+  position:absolute;top:56px;right:18px;z-index:5;pointer-events:none;
+  padding:4px 10px;border-radius:999px;background:rgba(12,14,18,.68);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  border:1px solid rgba(255,255,255,.14);color:#e5f9d6;font-size:12px;font-weight:650;font-variant-numeric:tabular-nums;letter-spacing:.02em
+}
+:root[data-titlebar="1"] #player .fps-hud{top:56px}
+#player.dock-on .fps-hud,#player.cm-on .fps-hud{right:calc(var(--drawer-w, 420px) + 18px)}
+@media (max-width:900px){#player.dock-on .fps-hud,#player.cm-on .fps-hud{right:16px}}
 #player .pmenu .pm-slider{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px;color:rgba(255,255,255,.82)}
 #player .pmenu .pm-slider span{width:54px;flex:none}
 #player .pmenu .pm-slider input{flex:1;height:4px;accent-color:var(--primary)}
 #player .pmenu .pm-slider em{width:42px;text-align:right;font-style:normal;font-variant-numeric:tabular-nums}
 #player .pmenu .pm-acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
-#player .pmenu .pm-acts button{flex:1 1 auto;height:30px;padding:0 10px;border-radius:7px;background:rgba(255,255,255,.1);color:#fff;font-size:12px;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}
+#player .pmenu .pm-acts button{width:auto;gap:0;flex:1 1 0;min-width:0;height:30px;padding:0 10px;border-radius:7px;background:rgba(255,255,255,.1);color:#fff;font-size:12px;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}
 #player .pmenu .pm-acts button.on{background:var(--primary);font-weight:600}
 #player .ab-pill{position:absolute;left:22px;top:66px;z-index:12;padding:5px 12px;border-radius:99px;background:rgba(16,185,129,.22);border:1px solid rgba(52,211,153,.55);color:#ecfdf5;font-size:12px;backdrop-filter:blur(10px);pointer-events:none}
 html[data-standalone="1"] #nav,html[data-standalone="1"] #navbg,html[data-standalone="1"] #view{display:none!important}
@@ -1833,3 +1847,29 @@ html[data-standalone="1"] #nav,html[data-standalone="1"] #topbar,html[data-stand
 .card.off:hover .poster { transform: none; box-shadow: none; }
 .card.off .poster { filter: grayscale(.65); }
 .card.off .badge.off { background: rgba(18, 20, 24, .78); color: #fff; border: 1px solid rgba(255, 255, 255, .18); }
+
+/* 设备诊断卡片网格 */
+.diag-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 0 8px}
+.diag-summary{font-size:13px;color:var(--text-3)}
+.diag-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.diag-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:6px 0 14px}
+.diag-card{border:1px solid var(--win-stroke);border-radius:10px;background:var(--fill-2);padding:12px 14px}
+.diag-card h3{margin:0 0 8px;font-size:13.5px;font-weight:700;color:var(--text);display:flex;align-items:center;justify-content:space-between}
+.diag-tag{font-size:11.5px;font-weight:600;padding:2px 8px;border-radius:99px;background:var(--primary-soft);color:var(--primary-text)}
+.diag-tag.bad{background:rgba(244,63,94,.14);color:#e11d48}
+.diag-kv{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:5px 0;font-size:12.5px;border-top:1px solid var(--win-stroke)}
+.diag-kv:first-of-type{border-top:0}
+.diag-kv span{color:var(--text-3);flex:none}
+.diag-kv b{color:var(--text);font-weight:600;text-align:right;word-break:break-word;font-variant-numeric:tabular-nums}
+@media (max-width:860px){.diag-grid{grid-template-columns:1fr}}
+
+/* Settings: AI / GPU super-resolution row — stacked layout so long GPU names and many engines never squeeze the row */
+.scard .srow.sr-block{flex-direction:column;align-items:stretch;gap:10px;padding:14px 0}
+.sr-block .sr-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;min-width:0}
+.sr-block .sr-head .sl{flex:1;min-width:0}
+.sr-block .sr-sub{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sr-block .sr-badge{flex:none;padding:3px 10px;border-radius:999px;background:var(--primary-soft);color:var(--primary-text);font-size:12px;font-weight:600;white-space:nowrap}
+.sr-block .seg.seg-wrap{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:4px;width:100%;max-width:none}
+.sr-block .seg.seg-wrap .th{display:none}
+.sr-block .seg.seg-wrap button{width:100%;padding:0 8px;overflow:hidden;text-overflow:ellipsis}
+.sr-block .seg.seg-wrap button.on{background:var(--surface);box-shadow:0 1px 2px rgba(0,0,0,.08)}

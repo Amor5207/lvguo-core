@@ -1,10 +1,23 @@
 package ink.pengfei.lvguo.media;
 
+import android.app.ActivityManager;
+import android.content.Context;
 import android.media.*;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
+import android.net.NetworkInfo;
 import android.os.Build;
+import android.os.StatFs;
+import android.util.DisplayMetrics;
+import android.view.Display;
+import android.view.WindowManager;
 import ink.pengfei.lvguo.App;
+import ink.pengfei.lvguo.img.ImageLoader;
 import ink.pengfei.lvguo.model.Gear;
 import org.json.*;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.Locale;
 
 /** Local-only bounded diagnostic snapshot. No media URLs, keys or device IDs. */
 public final class PlaybackDiagnostics {
@@ -38,5 +51,112 @@ public final class PlaybackDiagnostics {
             }
         }}catch(Exception error){result.put("codecRegistryError",error.getClass().getSimpleName());}
         result.put("hevcDecoders",codecs).put("confirmed1080",App.prefs().getInt("decode_1080",0)).put("maximumQuality",PlaybackCompatibility.maxShortSide()).put("events",new JSONArray(App.prefs().getString("playback_diagnostics","[]")));return result;
+    }
+
+    private static JSONObject probeEndpoint(String target) {
+        JSONObject out = new JSONObject();
+        long t0 = android.os.SystemClock.elapsedRealtime();
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(target).openConnection();
+            conn.setRequestMethod("HEAD");
+            conn.setConnectTimeout(3000);
+            conn.setReadTimeout(3000);
+            int code = conn.getResponseCode();
+            out.put("ok", code > 0 && code < 500);
+            out.put("status", code);
+            out.put("ms", Math.max(1L, android.os.SystemClock.elapsedRealtime() - t0));
+        } catch (Exception e) {
+            try {
+                out.put("ok", false);
+                out.put("error", e.getClass().getSimpleName());
+            } catch (Exception ignored) {}
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return out;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static String networkKind(Context ctx) {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return "未知";
+            if (Build.VERSION.SDK_INT >= 23) {
+                android.net.Network nw = cm.getActiveNetwork();
+                if (nw == null) return "无网络连接";
+                NetworkCapabilities nc = cm.getNetworkCapabilities(nw);
+                if (nc == null) return "无网络连接";
+                if (nc.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return "有线网络";
+                if (nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return "Wi-Fi";
+                if (nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return "移动网络";
+                return "已连接";
+            }
+            NetworkInfo ni = cm.getActiveNetworkInfo();
+            if (ni == null || !ni.isConnected()) return "无网络连接";
+            if (ni.getType() == ConnectivityManager.TYPE_ETHERNET) return "有线网络";
+            if (ni.getType() == ConnectivityManager.TYPE_WIFI) return "Wi-Fi";
+            return ni.getTypeName();
+        } catch (Exception e) { return "未知"; }
+    }
+
+    public static JSONObject fullDiagnostics(boolean probeNetwork) throws JSONException {
+        Context ctx = App.ctx();
+        JSONObject pb = snapshot();
+
+        JSONObject net = new JSONObject();
+        net.put("type", networkKind(ctx));
+        String addr = ink.pengfei.lvguo.remote.LocalService.address();
+        net.put("localService", addr == null ? "" : addr);
+        if (probeNetwork) {
+            net.put("probed", true);
+            net.put("upstream", probeEndpoint("https://api5-normal-sinfonlinea.fqnovel.com/"));
+            net.put("update", probeEndpoint("https://update.pengfei.ink/api/v1/core/check"));
+        } else {
+            net.put("probed", false);
+        }
+
+        JSONObject mem = new JSONObject();
+        try {
+            ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+            if (am != null) {
+                am.getMemoryInfo(mi);
+                mem.put("sysAvailMb", mi.availMem / 1048576L);
+                mem.put("sysTotalMb", mi.totalMem / 1048576L);
+                mem.put("lowMemory", mi.lowMemory);
+            }
+        } catch (Exception ignored) {}
+        Runtime rt = Runtime.getRuntime();
+        mem.put("heapUsedMb", (rt.totalMemory() - rt.freeMemory()) / 1048576L);
+        mem.put("heapMaxMb", rt.maxMemory() / 1048576L);
+        try {
+            StatFs sf = new StatFs(ctx.getFilesDir().getAbsolutePath());
+            mem.put("diskAvailMb", sf.getAvailableBytes() / 1048576L);
+        } catch (Exception ignored) {}
+        mem.put("videoCacheMb", VideoCache.usedBytes(ctx) / 1048576.0);
+        mem.put("imageCacheMb", ImageLoader.diskBytes() / 1048576.0);
+
+        JSONObject perf = new JSONObject();
+        perf.put("cpuCores", rt.availableProcessors());
+        perf.put("abi", Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "unknown");
+        try {
+            WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
+            if (wm != null) {
+                Display d = wm.getDefaultDisplay();
+                DisplayMetrics dm = new DisplayMetrics();
+                d.getRealMetrics(dm);
+                perf.put("screen", dm.widthPixels + "x" + dm.heightPixels);
+                perf.put("refreshHz", Math.round(d.getRefreshRate() * 10f) / 10.0);
+            }
+        } catch (Exception ignored) {}
+        perf.put("model", Build.MANUFACTURER + " " + Build.MODEL);
+        perf.put("android", Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")");
+
+        return new JSONObject()
+                .put("network", net)
+                .put("memory", mem)
+                .put("performance", perf)
+                .put("playback", pb);
     }
 }

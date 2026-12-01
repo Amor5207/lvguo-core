@@ -1723,7 +1723,7 @@ function SettingsPage(){
   const badge=(name,color)=>h('span',{class:'cell-icon',style:'background:'+color},icon(name));
   const group=(title,body)=>h('div',{class:'group'},title?h('div',{class:'group-title',text:title}):null,h('div',{class:'group-body'},body));
   const ICON={resume:['play','#34c759'],unfollow:['star','#ff2d55'],quality:['hd','#5856d6'],autoplay:['loop','#34c759'],speedlock:['lock','#007aff'],decoder:['pulse','#00c7be'],
-    dm_on:['bubble','#ff9500'],dm_speed:['speed','#ff9500'],dm_size:['doc','#ff9500'],dm_alpha:['sparkle','#ff9500'],theme:['sparkle','#5856d6'],rail_labels:['list','#8e8e93'],dark_window:['info','#1c1c1e'],
+    dm_on:['bubble','#ff9500'],dm_density:['list','#ff9500'],dm_speed:['speed','#ff9500'],dm_size:['doc','#ff9500'],dm_alpha:['sparkle','#ff9500'],theme:['sparkle','#5856d6'],rail_labels:['list','#8e8e93'],dark_window:['info','#1c1c1e'],
     account:['person','#007aff'],cache_video:['play','#8e8e93'],cache_image:['grid','#8e8e93'],cache_clear:['broom','#ff3b30'],version:['info','#636366'],github:['doc','#636366']};
   const TV_THEME=['跟随系统','浅色','深色','按时间段'],PHONE={system:0,light:1,dark:2},PHONE_KEY=['system','light','dark'];
   const el=h('section',{class:'page grouped'},navbar({title:'设置',left:[backBtn()]}),box);

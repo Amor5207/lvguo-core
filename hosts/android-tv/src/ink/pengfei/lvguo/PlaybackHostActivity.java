@@ -3072,6 +3072,36 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                     }
                 }
             }catch(Exception error){android.util.Log.w("Danmaku","native danmaku failed",error);}
+            if(found.size()<18){
+                try{
+                    org.json.JSONObject cm=ink.pengfei.lvguo.net.Browse.comments(sid,vid,0);
+                    org.json.JSONArray arr=cm!=null?cm.optJSONArray("comment"):null;
+                    if(arr!=null && arr.length()>0){
+                        java.util.Set<String> seen=new java.util.HashSet<>();
+                        for(Bullet b:found)seen.add(b.text.toLowerCase(Locale.US));
+                        int spanMs=Math.max(30000,Math.min(durSec>0?durSec*1000:120000,120000));
+                        List<Bullet> extra=new ArrayList<>();
+                        for(int n=0;n<arr.length();n++){
+                            org.json.JSONObject row=arr.optJSONObject(n);
+                            String text=ink.pengfei.lvguo.net.Browse.commentText(row).trim();
+                            if(text.length()<2 || text.length()>42)continue;
+                            if(!seen.add(text.toLowerCase(Locale.US)))continue;
+                            long likes=row!=null?Math.max(0L,row.optLong("digg_count",0L)):0L;
+                            extra.add(new Bullet(text,0,likes));
+                        }
+                        int totalExtra=extra.size();
+                        for(int n=0;n<totalExtra;n++){
+                            int off=Math.round((n+0.35f)*(spanMs/(float)Math.max(1,totalExtra)));
+                            Bullet e=extra.get(n);
+                            found.add(new Bullet(e.text,off,e.likes));
+                        }
+                        if(!found.isEmpty()){
+                            java.util.Collections.sort(found,(a,b)->Integer.compare(a.offsetMs,b.offsetMs));
+                            timed=true;
+                        }
+                    }
+                }catch(Exception error){android.util.Log.w("Danmaku","comment pad failed",error);}
+            }
             final boolean isTimed=timed;
             ui.post(()->{
                 if(destroyed || !vid.equals(bulletVid))return;
@@ -3124,6 +3154,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         boolean on=ink.pengfei.lvguo.ui.widget.DanmakuView.enabled();
         List<String> labels=new ArrayList<>(Arrays.asList(
                 "弹幕\t"+(on?"开启":"关闭"),
+                "弹幕密度\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.DENSITY_LABELS[ink.pengfei.lvguo.ui.widget.DanmakuView.densityIndex()],
                 "滚动速度\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.SPEED_LABELS[ink.pengfei.lvguo.ui.widget.DanmakuView.speedIndex()],
                 "文字大小\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.SIZE_LABELS[ink.pengfei.lvguo.ui.widget.DanmakuView.sizeIndex()],
                 "不透明度\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.ALPHAS[ink.pengfei.lvguo.ui.widget.DanmakuView.alphaIndex()]+"%"));
@@ -3132,10 +3163,11 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 prefs.edit().putBoolean("dm_on",k==0).apply();
                 if(k==0){bulletVid=null;if(episodes!=null)loadDanmaku(sequence,episodes.get(index));}
                 afterDanmakuChange(0);});
-            else if(n==1)options("滚动速度",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.SPEED_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.speedIndex(),k->{prefs.edit().putInt("dm_speed",k).apply();afterDanmakuChange(1);});
-            else if(n==2)options("文字大小",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.SIZE_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.sizeIndex(),k->{prefs.edit().putInt("dm_size",k).apply();afterDanmakuChange(2);});
+            else if(n==1)options("弹幕密度",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.DENSITY_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.densityIndex(),k->{prefs.edit().putInt("dm_density",k).apply();afterDanmakuChange(1);});
+            else if(n==2)options("滚动速度",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.SPEED_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.speedIndex(),k->{prefs.edit().putInt("dm_speed",k).apply();afterDanmakuChange(2);});
+            else if(n==3)options("文字大小",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.SIZE_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.sizeIndex(),k->{prefs.edit().putInt("dm_size",k).apply();afterDanmakuChange(3);});
             else{List<String> a=new ArrayList<>();for(int x:ink.pengfei.lvguo.ui.widget.DanmakuView.ALPHAS)a.add(x+"%");
-                options("不透明度",a,ink.pengfei.lvguo.ui.widget.DanmakuView.alphaIndex(),k->{prefs.edit().putInt("dm_alpha",k).apply();afterDanmakuChange(3);});}
+                options("不透明度",a,ink.pengfei.lvguo.ui.widget.DanmakuView.alphaIndex(),k->{prefs.edit().putInt("dm_alpha",k).apply();afterDanmakuChange(4);});}
         });
     }
     /** 手机上改了弹幕设置：立即作用到正在播放的画面（不重开菜单）。 */

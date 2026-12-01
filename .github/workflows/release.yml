@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: '可选：指定 Release Tag（客户端 v3.1.7 或 Core core-v1.1.6），留空仅生成 Actions 全量产物'
+        description: '可选：指定 Release Tag（客户端 v3.1.8 或 Core core-v1.1.6），留空仅生成 Actions 全量产物'
         required: false
         default: ''
 
@@ -46,9 +46,9 @@ jobs:
             EFFECTIVE_TAG="${{ inputs.release_tag }}"
           fi
 
-          VER="$(python3 -c 'import re,pathlib; m=re.search(r"version-name.*default=\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.1.7")')"
-          CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3017")')"
-          CORE_VER="$(python3 -c 'import re,pathlib; m=re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", pathlib.Path("core/Cargo.toml").read_text()); print(m.group(1) if m else "1.1.5")')"
+          VER="$(python3 -c 'import re,pathlib; m=re.search(r"version-name.*default=\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.1.8")')"
+          CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3018")')"
+          CORE_VER="$(python3 -c 'import re,pathlib; m=re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", pathlib.Path("core/Cargo.toml").read_text()); print(m.group(1) if m else "1.1.6")')"
 
           KIND="all"
           if [[ "${EFFECTIVE_TAG}" == core-v* ]]; then
@@ -117,8 +117,12 @@ jobs:
       - name: 安装交叉编译工具链
         if: matrix.apt != ''
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ${{ matrix.apt }}
+          for i in 1 2 3; do
+            sudo apt-get update -o Acquire::Retries=5 && \
+              sudo apt-get install -y --no-install-recommends -o Acquire::Retries=5 ${{ matrix.apt }} && break
+            echo "apt 第 $i 次失败，15 秒后重试"; sleep 15
+            if [ $i = 3 ]; then sudo apt-get install -y --fix-missing ${{ matrix.apt }}; fi
+          done
       - name: 编译核心库与 PC/Web 宿主
         env:
           KIND: ${{ needs.test.outputs.kind }}
@@ -138,6 +142,7 @@ jobs:
           KIND: ${{ needs.test.outputs.kind }}
           VER: ${{ needs.test.outputs.version }}
           CORE_VER: ${{ needs.test.outputs.core_version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p out/pc out/web out/core
           if [[ "$KIND" != "core" ]]; then
@@ -162,7 +167,7 @@ jobs:
 
           三、核心热更新说明
             自 3.0.0 起采用 Core（${CORE_VER}）与 UI 彻底解耦架构。后续仅通过设置内「Core 更新」单文件热替换即可升级协议与解密核心；
-            如本地安装有 mpv，可解锁独立硬解播放与 GPU 着色器增强。
+            支持在设置内调整 GPU 画质增强、帧率补帧与实时帧率显示。
           EOF
             tar -czf "out/pc/LvguoPC-${VER}-linux-${{ matrix.deb_arch }}.tar.gz" -C out/pc "LvguoPC-${VER}-linux-${{ matrix.deb_arch }}.deb" "使用说明.txt"
 
@@ -254,6 +259,7 @@ jobs:
           KIND: ${{ needs.test.outputs.kind }}
           VER: ${{ needs.test.outputs.version }}
           CORE_VER: ${{ needs.test.outputs.core_version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           New-Item -ItemType Directory -Force -Path out/pc-stage-64, out/pc-stage-32, out/pc-dist, out/web/x64, out/web/x86, out/core | Out-Null
           if ($env:KIND -ne 'core') {
@@ -281,7 +287,7 @@ jobs:
 
           二、功能提示
             - 自 3.0.0 起采用 Core（$env:CORE_VER）与 UI 彻底解耦架构，后续协议修复只需在「设置 -> Core 更新」单文件热替换。
-            - 若系统安装有 mpv，可在设置内切换外部播放器解锁独立硬解窗与着色器增强。
+            - 支持在设置内调整 GPU 画质增强、帧率补帧与实时帧率显示。
           "@ | Set-Content -Path "out/pc-dist/使用说明.txt" -Encoding UTF8
             Compress-Archive -Path "out/pc-dist/LvguoPC-Setup-$env:VER-win.exe", "out/pc-dist/使用说明.txt" -DestinationPath "out/pc-dist/LvguoPC-$env:VER-win.zip" -Force
 
@@ -370,6 +376,7 @@ jobs:
         env:
           KIND: ${{ needs.test.outputs.kind }}
           VER: ${{ needs.test.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p out/pc out/web/universal out/core
           if [[ "$KIND" != "core" ]]; then
@@ -538,6 +545,7 @@ jobs:
           KIND: ${{ needs.test.outputs.kind }}
           VER: ${{ needs.test.outputs.version }}
           CORE_VER: ${{ needs.test.outputs.core_version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           {
             if [[ "$KIND" == "core" ]]; then
@@ -609,11 +617,12 @@ jobs:
 
           ### 本次更新
 
-          - **Web / PC 弹幕**：恢复播放器弹幕自动拉取与开关同步；优化轨道调度以防止长短弹幕追尾重叠、限制同屏渲染上限并在关闭时清理在屏节点。
-          - **Web / PC 选集**：修复切换选集范围时点击穿透触发播放/暂停的问题；仅局部更新剧集列表，消除顶部剧集信息卡片闪动。
-          - **Web / PC 播放稳定性**：缩短缓冲等待恢复耗时，新增播放时间停滞与有声无画定帧自动唤醒和恢复检测。
-          - **Android TV 弹幕**：支持在滚动弹幕中渲染站内表情并缓存表情绘制状态；修复新增弹幕重置帧计时引起的卡顿，优化续播与快进时的弹幕时间对齐。
-          - **Core ${CORE_VER}**：静态表情资源启用不可变长缓存与 ETag / 304 协商，且不附带会话 Cookie；流媒体代理移除 30 秒总超时限制并支持断流自动续拉。
+          - **Web / PC 清晰度切换**：修复剧集已下载到本地、实际在线播放时清晰度菜单无法切换且没有任何提示的问题。菜单现在始终可以打开，逐档列出可用清晰度并标记当前档位，本地离线源单独一项，点击即可在本地与在线之间切换。
+          - **Web / PC 播放稳定性**：新增播放健康看门狗，每 2 秒采样播放进度与解码帧数，覆盖所有清晰度的卡顿检测与出帧后定帧恢复；1080p 持续掉帧时自动降到 720p 并提示，避免长时间停帧或黑屏。
+          - **Web / PC 选集与面板**：修复选集抽屉关闭按钮点击不生效、切换集数后列表滚动位置丢失的问题；修正下拉菜单的点击命中，画质增强面板重新排布，长 GPU 名称与多档选项不再挤压换行。
+          - **弹幕**：新增 少 / 正常 / 多 / 不限 四档密度设置，弹幕较少时补充评论内容；Android TV 端优化滚动弹幕选道、错位发车与冷却队列，减少拥挤重叠。
+          - **设备诊断**：设置页新增网络、内存与存储、性能与图形、播放四类诊断，数据来自新增的 \`GET /api/diagnostics\`，支持一键重新检测与复制报告。
+          - **Core \${CORE_VER}**：起播首帧前提前推送 \`head_bytes\` 与 \`moov\` 切片以降低首帧等待；静态资源启用不可变长缓存与 \`ETag\` / \`304\` 协商；\`/api/play\` 与 \`/media/:vid\` 支持在线切源旁路，并新增诊断接口。
 
           > 本次客户端包内嵌 Core ${CORE_VER}；已安装旧版的用户也可以在「设置 → 关于 → Core 更新」中单独热更新 Core。
 
@@ -677,9 +686,9 @@ jobs:
 
           ### 本次更新
 
-          - **首帧起播切片直推**：`MediaServer` 代理读取支持提前写入预缓冲的 `head_bytes` 与 `moov` 切片再续拉区间流，降低起播与拖拽首帧等待。
-          - **AI 与静态资源不可变缓存**：`/shared/ai/*` 与 `/shared/emoji/*` 统一启用内容指纹 `ETag`、`If-None-Match`（`304`）与 `Cache-Control: public, max-age=31536000, immutable`（不附带 `Set-Cookie`）。
-          - **在线清晰度旁路与设备诊断**：`GET /api/play` 与 `/media/:vid` 支持 `isLocal` 状态识别及 `online=1` 在线切源旁路；新增 `GET /api/diagnostics` 返回核心版本、进程内存（RSS / VmSize）、下载队列与可选网络探测信息。
+          - **首帧起播切片直推**：\`MediaServer\` 代理读取支持提前写入预缓冲的 \`head_bytes\` 与 \`moov\` 切片再续拉区间流，降低起播与拖拽首帧等待。
+          - **AI 与静态资源不可变缓存**：\`/shared/ai/*\` 与 \`/shared/emoji/*\` 统一启用内容指纹 \`ETag\`、\`If-None-Match\`（\`304\`）与 \`Cache-Control: public, max-age=31536000, immutable\`（不附带 \`Set-Cookie\`）。
+          - **在线清晰度旁路与设备诊断**：\`GET /api/play\` 与 \`/media/:vid\` 支持 \`isLocal\` 状态识别及 \`online=1\` 在线切源旁路；新增 \`GET /api/diagnostics\` 返回核心版本、进程内存（RSS / VmSize）、下载队列与可选网络探测信息。
 
           ### 附件
 

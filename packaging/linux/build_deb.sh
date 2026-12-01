@@ -5,7 +5,7 @@ set -euo pipefail
 ARCH="amd64"
 BIN_PATH=""
 CORE_PATH=""
-APP_VERSION="3.1.7"
+APP_VERSION="3.1.8"
 OUT_DIR=""
 
 while [[ $# -gt 0 ]]; do
@@ -69,7 +69,7 @@ Priority: optional
 Architecture: $ARCH
 Maintainer: Pengfei <support@pengfei.ink>
 Recommends: mpv, xdg-utils
-Description: 绿果PC 独立桌面客户端（基于单一动态库 lvguo-core，支持本地解析与单文件热更新）
+Description: 绿果PC 独立桌面客户端（基于单一动态库 lvguo-core，支持本地解析、mpv 硬件播放与单文件热更新）
 EOF
 
 OUT_DEB="$OUT_DIR/LvguoPC-$APP_VERSION-linux-$ARCH.deb"

@@ -188,6 +188,8 @@ public class SettingsPage extends Page {
         Section danmaku = new Section("danmaku", "弹幕", IconView.DANMAKU, null);
         danmaku.items.add(new Item("dm_on", "弹幕显示", () -> DanmakuView.enabled() ? "开启" : "关闭", row ->
                 choiceOnOff(row, "弹幕显示", null, DanmakuView.enabled(), on -> App.prefs().edit().putBoolean("dm_on", on).apply())));
+        danmaku.items.add(new Item("dm_density", "弹幕密度", () -> DanmakuView.DENSITY_LABELS[DanmakuView.densityIndex()], row ->
+                TvDialog.choose(host, "弹幕密度", null, DanmakuView.DENSITY_LABELS, DanmakuView.densityIndex(), row, i -> { App.prefs().edit().putInt("dm_density", i).apply(); refreshRows(); })));
         danmaku.items.add(new Item("dm_speed", "弹幕速度", () -> DanmakuView.SPEED_LABELS[DanmakuView.speedIndex()], row ->
                 TvDialog.choose(host, "弹幕速度", null, DanmakuView.SPEED_LABELS, DanmakuView.speedIndex(), row, i -> { App.prefs().edit().putInt("dm_speed", i).apply(); refreshRows(); })));
         danmaku.items.add(new Item("dm_size", "弹幕字号", () -> DanmakuView.SIZE_LABELS[DanmakuView.sizeIndex()], row ->
@@ -282,8 +284,66 @@ public class SettingsPage extends Page {
             ink.pengfei.lvguo.core.CoreUpdateManager.onItemClick(host);
             row.postDelayed(this::refreshRows, 1500);
         }));
+        about.items.add(new Item("diagnostics", "设备诊断", () -> "网络 / 内存 / 性能 / 播放", row -> showDiagnostics(row)));
         about.items.add(new Item("about", "关于软件", () -> version, row -> host.openList(new AboutPage())));
         sections.add(about);
+    }
+
+    private void showDiagnostics(View anchor) {
+        host.toast("正在采集设备诊断信息…");
+        App.io().execute(() -> {
+            try {
+                org.json.JSONObject diag = ink.pengfei.lvguo.media.PlaybackDiagnostics.fullDiagnostics(true);
+                org.json.JSONObject net = diag.optJSONObject("network");
+                org.json.JSONObject mem = diag.optJSONObject("memory");
+                org.json.JSONObject perf = diag.optJSONObject("performance");
+                org.json.JSONObject pb = diag.optJSONObject("playback");
+                org.json.JSONObject up = net != null ? net.optJSONObject("upstream") : null;
+                org.json.JSONObject upd = net != null ? net.optJSONObject("update") : null;
+
+                String netVal = (net != null ? net.optString("type", "未知") : "未知") + " · 上游 "
+                        + (up != null && up.optBoolean("ok") ? up.optLong("ms") + "ms" : "超时/失败")
+                        + " · 更新 " + (upd != null && upd.optBoolean("ok") ? upd.optLong("ms") + "ms" : "失败");
+                String memVal = mem != null
+                        ? ("系统可用 " + mem.optLong("sysAvailMb") + "/" + mem.optLong("sysTotalMb") + " MB · 堆 "
+                                + mem.optLong("heapUsedMb") + "/" + mem.optLong("heapMaxMb") + " MB · 磁盘剩 "
+                                + mem.optLong("diskAvailMb") + " MB")
+                        : "—";
+                String perfVal = perf != null
+                        ? (perf.optString("model") + " · Android " + perf.optString("android") + " · "
+                                + perf.optInt("cpuCores") + "核 · " + perf.optString("abi") + " · "
+                                + perf.optString("screen", "-") + "@" + perf.optDouble("refreshHz", 60.0) + "Hz")
+                        : "—";
+                org.json.JSONArray decs = pb != null ? pb.optJSONArray("hevcDecoders") : null;
+                int hevcCnt = decs != null ? decs.length() : 0;
+                org.json.JSONArray evs = pb != null ? pb.optJSONArray("events") : null;
+                String lastEv = "暂无播放事件";
+                if (evs != null && evs.length() > 0) {
+                    org.json.JSONObject last = evs.optJSONObject(evs.length() - 1);
+                    if (last != null) lastEv = last.optString("stage") + ": " + last.optString("detail");
+                }
+                final String finalLastEv = lastEv;
+                String pbVal = "HEVC硬解 " + hevcCnt + " 个 · 上限 " + (pb != null ? pb.optInt("maximumQuality") : 0)
+                        + "p · Core " + (pb != null ? pb.optString("coreVersion", "") : "");
+
+                host.runOnUiThread(() -> {
+                    ink.pengfei.lvguo.ui.widget.DetailPanel.Spec spec = new ink.pengfei.lvguo.ui.widget.DetailPanel.Spec()
+                            .icon(IconView.INFO)
+                            .title("设备与播放诊断")
+                            .subtitle("覆盖网络、内存、性能与硬件解码能力")
+                            .fact("网络连通", netVal)
+                            .fact("局域网遥控", net != null && !net.optString("localService").isEmpty() ? net.optString("localService") : "未启用/待连接")
+                            .fact("内存与存储", memVal)
+                            .fact("设备与性能", perfVal)
+                            .fact("解码能力", pbVal)
+                            .fact("最近播放事件", finalLastEv)
+                            .action("重新诊断", false, () -> showDiagnostics(anchor));
+                    ink.pengfei.lvguo.ui.widget.DetailPanel.show(host, spec, anchor);
+                });
+            } catch (Exception e) {
+                host.runOnUiThread(() -> host.toast("诊断失败: " + e.getMessage()));
+            }
+        });
     }
 
     // ------------------------------------------------------------ 观看时间 / 强制休息 / 遥控安全

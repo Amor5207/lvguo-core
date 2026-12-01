@@ -95,7 +95,7 @@ public final class LocalService extends Service {
                     json(socket,423,new JSONObject().put("error","休息时段内暂不可用").put("rest",true));return;}
             }
             final String renew=RemoteAuth.hasPassword()?RemoteAuth.renewCookie(cookie):null;   // 授权自动续期
-            if(Arrays.asList("/api/home","/api/browse","/api/category/options","/api/category/page","/api/search","/api/hot","/api/suggest","/api/detail","/api/seasons","/api/comments","/api/reservations","/api/play","/api/favorite").contains(path)){
+            if(Arrays.asList("/api/home","/api/browse","/api/category/options","/api/category/page","/api/search","/api/hot","/api/suggest","/api/detail","/api/seasons","/api/comments","/api/reservations","/api/play","/api/favorite","/api/diagnostics").contains(path)){
                 contentWorkers.execute(()->serveApi(client,path,query,method,payload,renew));
                 handedOff=true;
             }else{serveApi(client,path,query,method,payload,renew);handedOff=true;}
@@ -118,6 +118,7 @@ public final class LocalService extends Service {
             JSONObject result=new JSONObject();
             if("/api/status".equals(path))result=PlaybackControl.status().put("rest",ink.pengfei.lvguo.care.RestMode.isResting());
             else if("/api/playback/diagnostics".equals(path))result=ink.pengfei.lvguo.media.PlaybackDiagnostics.snapshot();
+            else if("/api/diagnostics".equals(path))result=ink.pengfei.lvguo.media.PlaybackDiagnostics.fullDiagnostics(!"0".equals(query.get("probe")));
             else if("/api/category/options".equals(path))result=Browse.categoryOptions(query.containsKey("type")?query.get("type"):"all");
             else if("/api/category/page".equals(path)){
                 String type=query.containsKey("type")?query.get("type"):"all",board=query.containsKey("board")?query.get("board"):Repo.BOARD_RECOMMEND;
