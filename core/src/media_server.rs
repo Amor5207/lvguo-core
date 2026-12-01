@@ -368,8 +368,9 @@ async fn stream_media_range<W: AsyncWrite + Unpin>(
     };
 
     let upstream_start = compute_upstream_start(&meta);
+    let has_mem_prefix = !is_head && upstream_start > start;
     let mut upstream_resp: Option<reqwest::Response> = None;
-    if !is_head && upstream_start <= end {
+    if !is_head && !has_mem_prefix && upstream_start <= end {
         match open_range_stream(&meta.urls, upstream_start, end, stream_http).await {
             Ok(resp) => {
                 upstream_resp = Some(resp);
@@ -435,6 +436,34 @@ async fn stream_media_range<W: AsyncWrite + Unpin>(
                     return Ok(());
                 }
                 cur = end + 1;
+            }
+        }
+    }
+    if has_mem_prefix {
+        let _ = writer.flush().await;
+    }
+
+    // 若刚刚先吐出了内存预解首片，此时再并发连接上游续拉后续字节，实现首帧零等待
+    if has_mem_prefix && cur <= end {
+        match open_range_stream(&meta.urls, cur, end, stream_http).await {
+            Ok(resp) => {
+                upstream_resp = Some(resp);
+            }
+            Err(_) => {
+                cache.lock().await.invalidate(&cache_key);
+                content.forget_play(vid);
+                if let Ok(fresh_meta) =
+                    get_or_resolve_meta(vid, quality, content, http, cache).await
+                {
+                    if fresh_meta.total_size == total {
+                        meta = fresh_meta;
+                        if let Ok(resp) =
+                            open_range_stream(&meta.urls, cur, end, stream_http).await
+                        {
+                            upstream_resp = Some(resp);
+                        }
+                    }
+                }
             }
         }
     }
