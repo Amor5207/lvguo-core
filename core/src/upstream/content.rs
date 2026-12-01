@@ -210,6 +210,13 @@ pub struct SearchResult {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SuggestResult {
+    pub items: Vec<String>,
+    pub series: Vec<Series>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Gear {
     pub definition: String,
     pub codec: String,
@@ -273,6 +280,7 @@ pub struct Content {
     selector: Mutex<Option<Value>>,
     playback_identity: tokio::sync::Mutex<Option<(MiniReelDevice, Instant)>>,
     last_route: Mutex<Option<(String, Instant)>>,
+    suggest_cache: Mutex<HashMap<String, (Instant, SuggestResult)>>,
 }
 
 impl Content {
@@ -286,6 +294,7 @@ impl Content {
             selector: Mutex::new(None),
             playback_identity: tokio::sync::Mutex::new(None),
             last_route: Mutex::new(None),
+            suggest_cache: Mutex::new(HashMap::new()),
         })
     }
 
@@ -1183,35 +1192,391 @@ impl Content {
         Ok(mark_current_season(out, series_id))
     }
 
-    pub async fn comments(&self, cookie: &str, id: &str, ep_vid: &str, offset: i32) -> Result<Value, String> {
-        let mut q = vec![
-            ("book_id".into(), id.into()),
-            ("group_id".into(), id.into()),
-        ];
-        let mut kind = "book";
-        if !ep_vid.is_empty() {
-            q.push(("item_id".into(), ep_vid.into()));
-            set_param(&mut q, "group_id", ep_vid);
-            kind = "item";
+    /// 评论区列表（评论形态 comment_type=4，与弹幕形态完全分开）。
+    pub async fn comments(
+        &self,
+        cookie: &str,
+        id: &str,
+        ep_vid: &str,
+        cursor: &str,
+    ) -> Result<Value, String> {
+        if !is_digits(id) {
+            return Err("剧集编号无效".into());
         }
-        q.push(("offset".into(), offset.to_string()));
-        q.push(("count".into(), "20".into()));
-        q.push(("sort".into(), "1".into()));
+        let group = if ep_vid.is_empty() || !is_digits(ep_vid) {
+            id.to_string()
+        } else {
+            ep_vid.to_string()
+        };
+        let path = format!("/novel/commentapi/comment/list/{group}/v1/");
+        let body = serde_json::json!({
+            "aid": 8662,
+            "business_param": { "book_id": id, "need_count": true, "req_type": 0 },
+            "group_id": group,
+            "cursor": cursor,
+        });
         let m = self
-            .call_dynamic_api(cookie, &format!("comments_{kind}"), &q, None)
+            .call_dynamic_api_ext(cookie, "comment_list", Some(&path), COMMENT_HEADERS, &[], Some(&body))
             .await?;
-        let d = &m["data"];
-        if jnum(&m["code"]) as i64 != 0 || !d.is_object() {
-            return Err("评论加载未完成".into());
+        let code = jnum(&m["code"]) as i64;
+        if code != 0 {
+            let msg = jstr(&m["message"]);
+            return Err(if msg.is_empty() {
+                format!("评论加载失败（code={code}）")
+            } else {
+                msg
+            });
         }
-        let items = extract_comment_rows(d);
+        let (items, next_cursor, has_more, total) = parse_comment_list(&m["data"]);
         Ok(serde_json::json!({
             "items": items,
-            "total": d["total"],
-            "comment_cnt": d["comment_cnt"],
-            "next_offset": d["next_offset"],
-            "has_more": d["has_more"],
+            "cursor": next_cursor,
+            "has_more": has_more,
+            "total": total,
         }))
+    }
+
+    /// 发一条评论（评论区形态：data_type=4 / commit_source=3 / offset=0）。
+    pub async fn comment_add(
+        &self,
+        cookie: &str,
+        series_id: &str,
+        ep_vid: &str,
+        text: &str,
+    ) -> Result<Value, String> {
+        self.comment_add_ext(cookie, series_id, ep_vid, text, &[], 0, None).await
+    }
+
+    /// 发表评论/回复，支持附图（本地图片或表情对象）与表情场景标记。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn comment_add_ext(
+        &self,
+        cookie: &str,
+        series_id: &str,
+        ep_vid: &str,
+        text: &str,
+        images: &[Value],
+        emoji_scene: i64,
+        reply_to: Option<&str>,
+    ) -> Result<Value, String> {
+        let series_id = series_id.trim();
+        let ep_vid = ep_vid.trim();
+        if !is_digits(series_id) || !is_digits(ep_vid) {
+            return Err("剧集或分集编号无效".into());
+        }
+        if cookie.trim().is_empty() {
+            return Err("请先登录红果账号后再发表评论".into());
+        }
+        let clean = clean_danmaku_text(text);
+        if clean.is_empty() && images.is_empty() {
+            return Err("评论内容不能为空".into());
+        }
+        if clean.chars().count() > 200 {
+            return Err("评论内容不能超过 200 字".into());
+        }
+        let mut body = serde_json::json!({
+            "aid": 8662,
+            "business_param": {
+                "book_id": series_id,
+                "has_aigc_content": false,
+                "ignore_urge_rule": false,
+                "log_extra": {},
+                "offset": 0,
+                "preset_text_id": "",
+                "shark_param": {
+                    "enter_from": "MainFragmentActivity",
+                    "page_list": "MainFragmentActivity",
+                    "previous_page": ""
+                },
+                "text_feature": {}
+            },
+            "commit_source": if reply_to.is_some() { 9 } else { 3 },
+            "data_type": 4,
+            "group_id": ep_vid,
+            "group_type": 30,
+            "text": clean
+        });
+        if !images.is_empty() {
+            body["image_data"] = Value::Array(images.to_vec());
+        }
+        if emoji_scene > 0 {
+            body["business_param"]["emoji_scene_type"] = serde_json::json!(emoji_scene);
+        }
+        let target = reply_to.map(|s| s.trim()).filter(|s| is_digits(s));
+        if let Some(cid) = target {
+            body["reply_to_comment_id"] = serde_json::json!(cid);
+        }
+        let endpoint = if target.is_some() { "comment_reply_add" } else { "comment_add" };
+        let m = self
+            .call_dynamic_api_ext(cookie, endpoint, None, COMMENT_HEADERS, &[], Some(&body))
+            .await?;
+        let code = jnum(&m["code"]) as i64;
+        if code == 103006 {
+            return Err("登录态已失效，请重新登录".into());
+        }
+        if code != 0 {
+            let msg = jstr(&m["message"]);
+            return Err(if msg.is_empty() {
+                format!("评论发送失败（code={code}）")
+            } else {
+                msg
+            });
+        }
+        let c = if m["data"]["comment_info"].is_object() {
+            &m["data"]["comment_info"]
+        } else if m["data"]["reply_info"].is_object() {
+            &m["data"]["reply_info"]
+        } else if m["data"]["reply"].is_object() {
+            &m["data"]["reply"]
+        } else {
+            &m["data"]
+        };
+        let mut out = render_comment(c, true);
+        if out["text"].as_str().unwrap_or("").is_empty() {
+            out["text"] = serde_json::json!(clean);
+        }
+        if out["created"].as_i64().unwrap_or(0) <= 0 {
+            let now_ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            out["created"] = serde_json::json!(now_ts);
+        }
+        Ok(out)
+    }
+
+    /// 回复某条评论（独立 reply/add 接口）。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn comment_reply_add(
+        &self,
+        cookie: &str,
+        series_id: &str,
+        ep_vid: &str,
+        target_comment: &str,
+        text: &str,
+        images: &[Value],
+        emoji_scene: i64,
+    ) -> Result<Value, String> {
+        self.comment_add_ext(cookie, series_id, ep_vid, text, images, emoji_scene, Some(target_comment))
+            .await
+    }
+
+    /// 代理评论/回复里的图片：这些签名图只认 App UA，浏览器直接加载会 403。
+    pub async fn fetch_image(&self, url: &str) -> Result<(String, Vec<u8>), String> {
+        let u = url.trim();
+        if !u.starts_with("https://") {
+            return Err("图片地址无效".into());
+        }
+        let host = url::Url::parse(u)
+            .ok()
+            .and_then(|x| x.host_str().map(|h| h.to_string()))
+            .unwrap_or_default();
+        let allowed = [
+            "fqnovelpic.com",
+            "byteimg.com",
+            "douyinpic.com",
+            "pstatp.com",
+            "snssdk.com",
+            "douyincdn.com",
+        ];
+        if !allowed.iter().any(|d| host == *d || host.ends_with(&format!(".{d}"))) {
+            return Err("图片域名不在允许范围".into());
+        }
+        let res = self
+            .http
+            .get(u)
+            .header("User-Agent", LEGACY_UA)
+            .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+            .send()
+            .await
+            .map_err(|e| format!("图片加载失败: {e}"))?;
+        if !res.status().is_success() {
+            return Err(format!("图片加载失败（HTTP {}）", res.status().as_u16()));
+        }
+        let ctype = res
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("image/jpeg")
+            .to_string();
+        let bytes = res.bytes().await.map_err(|e| format!("图片读取失败: {e}"))?;
+        if bytes.len() > 8 * 1024 * 1024 {
+            return Err("图片过大".into());
+        }
+        Ok((ctype, bytes.to_vec()))
+    }
+
+    /// 上传评论附图，返回可直接放进 image_data 的对象。
+    pub async fn upload_picture(
+        &self,
+        cookie: &str,
+        bytes: Vec<u8>,
+        filename: &str,
+        mime: &str,
+    ) -> Result<Value, String> {
+        if cookie.trim().is_empty() {
+            return Err("请先登录红果账号后再上传图片".into());
+        }
+        if bytes.is_empty() {
+            return Err("图片内容为空".into());
+        }
+        if bytes.len() > 8 * 1024 * 1024 {
+            return Err("图片不能超过 8MB".into());
+        }
+        let boundary = format!("----lvguo{:x}", now_ms());
+        let mut body = Vec::new();
+        let push = |body: &mut Vec<u8>, s: &str| body.extend_from_slice(s.as_bytes());
+        push(&mut body, &format!("--{boundary}\r\n"));
+        push(&mut body, &format!(
+            "Content-Disposition: form-data; name=\"picture\"; filename=\"{}\"\r\n",
+            filename.replace('"', "_")
+        ));
+        push(&mut body, &format!("Content-Type: {mime}\r\n"));
+        push(&mut body, "Content-Transfer-Encoding: binary\r\n\r\n");
+        body.extend_from_slice(&bytes);
+        push(&mut body, "\r\n");
+        push(&mut body, &format!("--{boundary}--\r\n"));
+
+        let url = format!("{APP_HOST}/reading/reader/upload/picture/?need_encrypt=0");
+        let res = self
+            .http
+            .post(&url)
+            .header("User-Agent", LEGACY_UA)
+            .header("Cookie", cookie)
+            .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| format!("图片上传失败: {e}"))?;
+        let text = res.text().await.map_err(|e| format!("图片上传响应异常: {e}"))?;
+        let m: Value = serde_json::from_str(&text).map_err(|_| "图片上传响应解析失败".to_string())?;
+        let code = jnum(&m["code"]) as i64;
+        if code != 0 {
+            let msg = jstr(&m["message"]);
+            return Err(if msg.is_empty() {
+                format!("图片上传失败（code={code}）")
+            } else {
+                msg
+            });
+        }
+        let url = jstr(&m["data"]);
+        if url.trim().is_empty() {
+            return Err("图片上传未返回地址".into());
+        }
+        Ok(serde_json::json!({
+            "web_uri": url,
+            "url": img_url(&url),
+            "width": 0,
+            "height": 0,
+            "format": "",
+            "image_type": 1
+        }))
+    }
+    /// 评论点赞 / 取消（comment_type=4、object_type=8）。
+    pub async fn comment_like(&self, cookie: &str, comment_id: &str, liked: bool) -> Result<Value, String> {
+        let comment_id = comment_id.trim();
+        if !is_digits(comment_id) {
+            return Err("评论编号无效".into());
+        }
+        if cookie.trim().is_empty() {
+            return Err("请先登录红果账号后再点赞评论".into());
+        }
+        let body = serde_json::json!({
+            "action_type": if liked { 8 } else { 9 },
+            "business_param": {
+                "shark_param": {
+                    "enter_from": "MainFragmentActivity",
+                    "page_list": "MainFragmentActivity",
+                    "previous_page": ""
+                }
+            },
+            "comment_type": 4,
+            "object_id": comment_id,
+            "object_type": 8
+        });
+        let m = self
+            .call_dynamic_api_ext(cookie, "comment_action", None, COMMENT_HEADERS, &[], Some(&body))
+            .await?;
+        check_comment_result(&m, if liked { "点赞" } else { "取消点赞" })?;
+        Ok(serde_json::json!({ "ok": true, "id": comment_id, "liked": liked }))
+    }
+
+
+    /// 某条评论下的回复列表（一级展开）。
+    pub async fn comment_replies(
+        &self,
+        cookie: &str,
+        series_id: &str,
+        vid: &str,
+        comment_id: &str,
+        cursor: &str,
+    ) -> Result<Value, String> {
+        let comment_id = comment_id.trim();
+        if !is_digits(comment_id) {
+            return Err("评论编号无效".into());
+        }
+        let group = if vid.is_empty() || !is_digits(vid) { series_id } else { vid };
+        let path = format!("/novel/commentapi/reply/list/{comment_id}/v1/");
+        let body = serde_json::json!({
+            "aid": 8662,
+            "business_param": { "book_id": series_id, "need_count": false },
+            "comment_id": comment_id,
+            "group_id": group,
+            "cursor": cursor,
+        });
+        let m = self
+            .call_dynamic_api_ext(cookie, "comment_reply_list", Some(&path), COMMENT_HEADERS, &[], Some(&body))
+            .await?;
+        let code = jnum(&m["code"]) as i64;
+        if code != 0 {
+            let msg = jstr(&m["message"]);
+            return Err(if msg.is_empty() {
+                format!("回复加载失败（code={code}）")
+            } else {
+                msg
+            });
+        }
+        let d = &m["data"];
+        let mut items = Vec::new();
+        for key in ["reply_list", "data_list", "reply"] {
+            if let Some(rows) = d[key].as_array() {
+                for row in rows {
+                    let item = render_reply(row);
+                    if !jstr(&item["id"]).is_empty() && !jstr(&item["text"]).is_empty() {
+                        items.push(item);
+                    }
+                }
+                break;
+            }
+        }
+        let info = &d["comment_list_info"];
+        let has_more = info["has_more"].as_bool().unwrap_or(false) || jnum(&info["has_more"]) > 0.0;
+        let next = jstr(&info["cursor"]);
+        Ok(serde_json::json!({
+            "items": items,
+            "cursor": next,
+            "has_more": has_more,
+        }))
+    }
+    /// 删除自己刚发的评论（service_id=4 为评论）。
+    pub async fn comment_del(&self, cookie: &str, comment_id: &str) -> Result<Value, String> {
+        let comment_id = comment_id.trim();
+        if !is_digits(comment_id) {
+            return Err("评论编号无效".into());
+        }
+        if cookie.trim().is_empty() {
+            return Err("请先登录红果账号".into());
+        }
+        let body = serde_json::json!({
+            "comment_id": comment_id,
+            "data_type": 9,
+            "service_id": 4
+        });
+        let m = self
+            .call_dynamic_api_ext(cookie, "comment_del", None, COMMENT_HEADERS, &[], Some(&body))
+            .await?;
+        check_comment_result(&m, "删除")?;
+        Ok(serde_json::json!({ "ok": true, "id": comment_id }))
     }
 
     /// 查询单页原生时间轴弹幕（按播放时间窗口分页）。
@@ -1571,32 +1936,107 @@ impl Content {
             return Err("请输入剧名，最多100字".into());
         }
         let page = page.max(1);
-        if page == 1 {
-            if let Ok(mut r) = self.app_search(acct, query).await {
-                if !r.items.is_empty() {
-                    if r.items.len() < 12 {
-                        if let Ok(wr) = self.web_search(query, 1).await {
-                            let mut seen: HashSet<String> =
-                                r.items.iter().map(|s| s.id.clone()).collect();
-                            for s in wr.items {
-                                if seen.insert(s.id.clone()) {
-                                    r.items.push(s);
-                                }
+        // 纯首字母 / 拼音片段（如 tqsy、bylxr）：App 主搜索会返回无关的「猜你喜欢」兜底剧，
+        // 必须优先走 Core 聚合的拼音联想直达剧集，精准返回匹配剧集后再兜底。
+        if page == 1 && is_pinyin_like(query) {
+            let mut sg = self.suggest_rich(acct, query).await;
+            if !sg.series.is_empty() {
+                self.enrich_and_filter_series(&acct.user.cookie_string(), &mut sg.series)
+                    .await;
+                if !sg.series.is_empty() {
+                    let total = sg.series.len() as i32;
+                    return Ok(SearchResult {
+                        items: sg.series,
+                        total,
+                        more: false,
+                        page: 1,
+                    });
+                }
+            }
+            // 若联想仅给出中文词而未带剧集卡片，则拿首条中文联想词去主搜索
+            if let Some(zh_kw) = sg.items.iter().find(|w| !is_pinyin_like(w)) {
+                if let Ok(mut r) = self.app_search(acct, zh_kw, 1).await {
+                    if !r.items.is_empty() {
+                        self.enrich_and_filter_series(&acct.user.cookie_string(), &mut r.items)
+                            .await;
+                        if !r.items.is_empty() {
+                            if !r.more {
+                                r.total = r.items.len() as i32;
                             }
-                            if wr.more {
-                                r.more = true;
-                            }
+                            return Ok(r);
                         }
                     }
+                }
+            }
+            // 纯首字母/拼音确实无匹配时直接返回空结果，绝不回落到上游「猜你喜欢」推荐流
+            return Ok(SearchResult {
+                items: Vec::new(),
+                total: 0,
+                more: false,
+                page: 1,
+            });
+        }
+        if let Ok(mut r) = self.app_search(acct, query, page).await {
+            if !r.items.is_empty() {
+                if page == 1 && r.items.len() < 12 {
+                    if let Ok(wr) = self.web_search(query, 1).await {
+                        let mut seen: HashSet<String> =
+                            r.items.iter().map(|s| s.id.clone()).collect();
+                        for s in wr.items {
+                            if seen.insert(s.id.clone()) {
+                                r.items.push(s);
+                            }
+                        }
+                        if wr.more {
+                            r.more = true;
+                        }
+                    }
+                }
+                if page == 1 {
+                    self.enrich_and_filter_series(&acct.user.cookie_string(), &mut r.items)
+                        .await;
+                    if !r.more {
+                        r.total = r.items.len() as i32;
+                    }
+                }
+                if !r.items.is_empty() {
                     return Ok(r);
                 }
             }
         }
-        self.web_search(query, page).await
+        match self.web_search(query, page).await {
+            Ok(mut wr) if !wr.items.is_empty() => {
+                if page == 1 {
+                    self.enrich_and_filter_series(&acct.user.cookie_string(), &mut wr.items)
+                        .await;
+                    if !wr.more {
+                        wr.total = wr.items.len() as i32;
+                    }
+                }
+                Ok(wr)
+            }
+            web_res => {
+                // 纯首字母 / 拼音片段直接回车搜索时，自动用联想直达剧集兜底
+                if page == 1 && is_pinyin_like(query) {
+                    let sg = self.suggest_rich(acct, query).await;
+                    if !sg.series.is_empty() {
+                        let total = sg.series.len() as i32;
+                        return Ok(SearchResult {
+                            items: sg.series,
+                            total,
+                            more: false,
+                            page: 1,
+                        });
+                    }
+                }
+                web_res
+            }
+        }
     }
 
-    async fn app_search(&self, acct: &Account, query: &str) -> Result<SearchResult, String> {
+    async fn app_search(&self, acct: &Account, query: &str, page: i32) -> Result<SearchResult, String> {
         let login = if acct.user.logged_in() { "1" } else { "0" };
+        let offset = (page.max(1) - 1) * 15;
         let q = vec![
             ("version_code".into(), "73532".into()),
             ("version_name".into(), "7.3.5.32".into()),
@@ -1606,7 +2046,7 @@ impl Content {
             ("query".into(), query.into()),
             ("count".into(), "0".into()),
             ("tab_type".into(), "11".into()),
-            ("offset".into(), "0".into()),
+            ("offset".into(), offset.to_string()),
             ("bookshelf_search_plan".into(), "4".into()),
             ("search_source".into(), "0".into()),
             ("use_correct".into(), "true".into()),
@@ -1630,11 +2070,21 @@ impl Content {
                         collect_app_cell(row, &mut items, &mut seen);
                     }
                 }
+                let mut total = jnum(&tab["expected_num"]) as i32;
+                let has_more_flag = tab["has_more"].as_bool().unwrap_or(false)
+                    || jnum(&tab["has_more"]) > 0.0;
+                let mut more = has_more_flag || (!items.is_empty() && total > offset + items.len() as i32);
+                // 上游无命中时会塞入「猜你喜欢」兜底剧；第 1 页若全部结果都与查询词无任何字面关联则清空
+                if page == 1 && !items.is_empty() && !matches_query_any(&items, query) {
+                    items.clear();
+                    total = 0;
+                    more = false;
+                }
                 return Ok(SearchResult {
                     items,
-                    total: jnum(&tab["expected_num"]) as i32,
-                    more: false,
-                    page: 1,
+                    total,
+                    more,
+                    page,
                 });
             }
         }
@@ -1690,12 +2140,153 @@ impl Content {
         })
     }
 
-    pub async fn suggest(&self, acct: &Account, query: &str) -> Vec<String> {
-        let query = query.trim();
-        let mut out = Vec::new();
-        if query.is_empty() || query.chars().count() > 50 {
-            return out;
+    /// 对缺少封面或集数为 0 的候选剧集做轻量并发详情探测：
+    /// - 详情可用：回填真实封面、集数、简介、播放量与首集 vid（并复用 detail 600s 缓存，后续点击秒开）
+    /// - 上游明确返回下架/服务异常/详情不可用：直接过滤掉，避免用户点进死链
+    async fn enrich_and_filter_series(&self, cookie: &str, items: &mut Vec<Series>) {
+        let targets: Vec<(usize, String)> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.cover.is_empty() || s.episodes <= 0)
+            .take(8)
+            .map(|(i, s)| (i, s.id.clone()))
+            .collect();
+        if targets.is_empty() {
+            return;
         }
+        let futs = targets.iter().map(|(idx, sid)| {
+            let idx = *idx;
+            let sid = sid.clone();
+            async move {
+                let res = tokio::time::timeout(
+                    Duration::from_millis(1500),
+                    self.detail(cookie, &sid),
+                )
+                .await;
+                (idx, res)
+            }
+        });
+        let results = futures_util::future::join_all(futs).await;
+        let mut drop_idx: HashSet<usize> = HashSet::new();
+        for (idx, res) in results {
+            match res {
+                Ok(Ok(d)) => {
+                    if let Some(s) = items.get_mut(idx) {
+                        if s.cover.is_empty() && !d.cover.is_empty() {
+                            s.cover = d.cover;
+                        }
+                        let ep_cnt = d.count.max(d.episodes.len() as i32);
+                        if s.episodes <= 0 && ep_cnt > 0 {
+                            s.episodes = ep_cnt;
+                        }
+                        if s.intro.is_empty() && !d.intro.is_empty() {
+                            s.intro = d.intro;
+                        }
+                        if s.plays <= 0 && d.plays > 0 {
+                            s.plays = d.plays;
+                        }
+                        if s.first_vid.is_empty() {
+                            if let Some(first) = d.episodes.first() {
+                                s.first_vid = first.vid.clone();
+                            }
+                        }
+                    }
+                }
+                Ok(Err(msg)) if is_unavailable_detail_err(&msg) => {
+                    drop_idx.insert(idx);
+                }
+                _ => {}
+            }
+        }
+        if !drop_idx.is_empty() {
+            let mut i = 0usize;
+            items.retain(|_| {
+                let keep = !drop_idx.contains(&i);
+                i += 1;
+                keep
+            });
+        }
+    }
+
+    pub async fn suggest(&self, acct: &Account, query: &str) -> Vec<String> {
+        self.suggest_rich(acct, query).await.items
+    }
+
+    /// 搜索联想：仅走稳定的 App 签名联想接口，解析关键词与直达剧集卡片并带 120s 内存缓存。
+    pub async fn suggest_rich(&self, acct: &Account, query: &str) -> SuggestResult {
+        let query = normalize_suggest_query(query);
+        if query.is_empty() || query.chars().count() > 50 {
+            return SuggestResult::default();
+        }
+        let cache_key = query.to_lowercase();
+        {
+            let mut g = self.suggest_cache.lock().unwrap();
+            if let Some((at, hit)) = g.get(&cache_key) {
+                if at.elapsed() <= Duration::from_secs(120) {
+                    return hit.clone();
+                }
+            }
+            if g.len() > 64 {
+                g.retain(|_, (at, _)| at.elapsed() <= Duration::from_secs(120));
+            }
+        }
+
+        let mut words = Vec::new();
+        let mut seen_w = HashSet::new();
+        let mut series = Vec::new();
+        let mut seen_s = HashSet::new();
+
+        // 仅走原生 App 签名联想（移除不稳定的网页联想），保证低延迟与高可靠性
+        let app_res = self.app_suggest(acct, &query).await;
+        for s in app_res.series {
+            if seen_s.insert(s.id.clone()) && series.len() < 12 {
+                series.push(s);
+            }
+        }
+        for w in app_res.items {
+            if seen_w.insert(w.clone()) && words.len() < 10 {
+                words.push(w);
+            }
+        }
+
+        // 利用内存中的 detail 缓存做 0 耗时封面/集数回填，并剔除既无封面又无集数的无效直达条目
+        for s in &mut series {
+            if s.cover.is_empty() || s.episodes <= 0 {
+                if let Some(CacheVal::Detail(d)) = self.get_cached(&format!("detail:{}", s.id)) {
+                    if s.cover.is_empty() && !d.cover.is_empty() {
+                        s.cover = d.cover;
+                    }
+                    let ep_cnt = d.count.max(d.episodes.len() as i32);
+                    if s.episodes <= 0 && ep_cnt > 0 {
+                        s.episodes = ep_cnt;
+                    }
+                }
+            }
+        }
+        series.retain(|s| !s.cover.is_empty() || s.episodes > 0);
+
+        let result = SuggestResult {
+            items: words,
+            series,
+        };
+        if !result.items.is_empty() || !result.series.is_empty() {
+            let mut g = self.suggest_cache.lock().unwrap();
+            if g.len() >= 64 {
+                if let Some(oldest_k) = g
+                    .iter()
+                    .min_by_key(|(_, (at, _))| *at)
+                    .map(|(k, _)| k.clone())
+                {
+                    g.remove(&oldest_k);
+                }
+            }
+            g.insert(cache_key, (Instant::now(), result.clone()));
+        }
+        result
+    }
+
+    async fn app_suggest(&self, acct: &Account, query: &str) -> SuggestResult {
+        let mut out = SuggestResult::default();
         let login = if acct.user.logged_in() { "1" } else { "0" };
         let q = vec![
             ("version_code".into(), "72232".into()),
@@ -1720,18 +2311,53 @@ impl Content {
         if jnum(&m["code"]) as i64 != 0 {
             return out;
         }
-        let mut seen = HashSet::new();
+        let mut seen_w = HashSet::new();
+        let mut seen_s = HashSet::new();
         if let Some(arr) = m["data"]["query_result_v2"].as_array() {
             for r in arr {
-                if jnum(&r["show_type"]) as i32 == 2 {
-                    continue;
+                let show_type = jnum(&r["show_type"]) as i32;
+                let name = first_val_str(&[&r["name"], &r["book_name"], &r["title"]])
+                    .trim()
+                    .to_string();
+                let sid = first_val_str(&[
+                    &r["series_id"],
+                    &r["book_id"],
+                    &r["video_data"]["series_id"],
+                    &r["book_info"]["book_id"],
+                ]);
+                if is_digits(&sid) && !name.is_empty() && seen_s.insert(sid.clone()) {
+                    let cover = img_url(&first_val_str(&[
+                        &r["thumb_url"],
+                        &r["cover"],
+                        &r["series_cover"],
+                        &r["cover_url"],
+                        &r["video_data"]["series_cover"],
+                        &r["video_data"]["cover"],
+                        &r["book_info"]["thumb_url"],
+                        &r["book_info"]["cover"],
+                    ]));
+                    let episodes = (jnum(&r["episode_count"]) as i32)
+                        .max(jnum(&r["serial_count"]) as i32)
+                        .max(jnum(&r["video_data"]["episode_cnt"]) as i32);
+                    let category = first_val_str(&[
+                        &r["category"],
+                        &r["tag"],
+                        &r["video_data"]["category"],
+                    ]);
+                    out.series.push(Series {
+                        id: sid,
+                        title: name.clone(),
+                        cover,
+                        intro: String::new(),
+                        category,
+                        episodes,
+                        plays: 0,
+                        first_vid: String::new(),
+                        rank: 0,
+                    });
                 }
-                let n = jstr(&r["name"]).trim().to_string();
-                if !n.is_empty() && seen.insert(n.clone()) {
-                    out.push(n);
-                    if out.len() >= 10 {
-                        break;
-                    }
+                if show_type != 2 && !name.is_empty() && seen_w.insert(name.clone()) && out.items.len() < 10 {
+                    out.items.push(name);
                 }
             }
         }
@@ -2752,40 +3378,6 @@ fn comment_text(v: &Value) -> String {
     }
 }
 
-fn extract_comment_rows(d: &Value) -> Vec<Value> {
-    let mut rows = Vec::new();
-    for k in ["comment", "comments", "comment_list", "list", "data"] {
-        if let Some(a) = d[k].as_array() {
-            rows = a.clone();
-            break;
-        }
-    }
-    let mut out = Vec::new();
-    for r in rows {
-        let row = if r["comment"].is_object() { &r["comment"] } else { &r };
-        let mut text = String::new();
-        for k in ["text", "content", "comment_text", "comment_content"] {
-            let t = comment_text(&row[k]).trim().to_string();
-            if !t.is_empty() {
-                text = t;
-                break;
-            }
-        }
-        if text.is_empty() {
-            continue;
-        }
-        let user = &row["user_info"];
-        out.push(serde_json::json!({
-            "id": jstr(&row["comment_id"]),
-            "text": text,
-            "user": jstr(&user["user_name"]),
-            "avatar": img_url(&jstr(&user["user_avatar"])),
-            "score": jstr(&row["score"]),
-            "likes": row["digg_count"].as_i64().unwrap_or(0),
-        }));
-    }
-    out
-}
 
 #[allow(dead_code)]
 fn _unused_content_keep() {
@@ -2804,6 +3396,221 @@ const DANMAKU_HEADERS: &[(&str, &str)] = &[
     ("Server-Channel", "1000"),
     ("Sdk-Version", "2"),
 ];
+
+const COMMENT_HEADERS: &[(&str, &str)] = &[
+    ("Comment-Source", "4"),
+    ("Server-Channel", "18"),
+    ("Sdk-Version", "2"),
+];
+
+fn check_comment_result(m: &Value, action: &str) -> Result<(), String> {
+    let code = jnum(&m["code"]) as i64;
+    if code == 103006 {
+        return Err("登录态已失效，请重新登录".into());
+    }
+    if code != 0 {
+        let msg = jstr(&m["message"]);
+        return Err(if msg.is_empty() {
+            format!("评论{action}失败（code={code}）")
+        } else {
+            msg
+        });
+    }
+    let base = jnum(&m["BaseResp"]["StatusCode"]) as i64;
+    if base != 0 {
+        return Err(format!("评论{action}未成功（status={base}）"));
+    }
+    Ok(())
+}
+
+fn comment_avatar(base: &Value) -> String {
+    for k in ["expand_user_avatar", "user_avatar", "avatar"] {
+        let v = &base[k];
+        if v.is_string() {
+            let s = img_url(&jstr(v));
+            if !s.is_empty() {
+                return s;
+            }
+        }
+        if let Some(list) = v["url_list"].as_array() {
+            for u in list {
+                let s = img_url(&jstr(u));
+                if !s.is_empty() {
+                    return s;
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+
+fn collect_images(c: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    let sources = [
+        &c["common"]["content"]["image_data_list"]["image_data"],
+        &c["image_data"],
+        &c["image_list"],
+        &c["common"]["content"]["image_list"],
+    ];
+    for src in sources {
+        if let Some(arr) = src.as_array() {
+            for it in arr {
+                // 优先用 web_url/web_uri 的 jpeg/webp 变体；expand_web_url 常是 HEIC，
+                // 浏览器无法解码。
+                let mut url = first_val_str(&[
+                    &it["web_url"],
+                    &it["web_uri"],
+                    &it["dynamic_url"],
+                    &it["expand_web_url"],
+                    &it["url"],
+                ]);
+                if url.trim().is_empty() {
+                    continue;
+                }
+                if url.to_ascii_lowercase().contains(".heic") {
+                    let alt = first_val_str(&[&it["web_uri"], &it["web_url"], &it["dynamic_url"]]);
+                    if !alt.to_ascii_lowercase().contains(".heic") {
+                        url = alt;
+                    }
+                    if url.to_ascii_lowercase().contains(".heic") {
+                        continue;
+                    }
+                }
+                let mut thumb = first_val_str(&[&it["web_url"], &it["web_uri"], &it["dynamic_url"]]);
+                if thumb.is_empty() { thumb = url.clone(); }
+                out.push(serde_json::json!({
+                    "url": img_url(&url),
+                    "thumb": img_url(&thumb),
+                    "width": (jnum(&it["width"]) as i64).max(0),
+                    "height": (jnum(&it["height"]) as i64).max(0),
+                    "id": jstr(&it["id"]),
+                    "imageType": (jnum(&it["image_type"]) as i64).max(0),
+                }));
+            }
+        }
+    }
+    out
+}
+fn normalize_suggest_query(raw: &str) -> String {
+    raw.replace('·', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_unavailable_detail_err(msg: &str) -> bool {
+    let m = msg.trim();
+    ["服务异常", "详情不可用", "详情节点为空", "剧集编号无效", "下架", "不存在", "已删除", "未找到"]
+        .iter()
+        .any(|k| m.contains(k))
+}
+
+fn is_pinyin_like(q: &str) -> bool {
+    let mut has_ascii_alpha = false;
+    for ch in q.chars() {
+        if ch.is_ascii_alphabetic() {
+            has_ascii_alpha = true;
+        } else if ch.is_ascii_digit() || ch == ' ' || ch == '·' || ch == '\'' {
+            continue;
+        } else {
+            return false;
+        }
+    }
+    has_ascii_alpha
+}
+
+fn matches_query_any(items: &[Series], query: &str) -> bool {
+    let key: String = query
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '·')
+        .flat_map(|c| c.to_lowercase())
+        .collect();
+    if key.is_empty() {
+        return true;
+    }
+    let chars: Vec<char> = key.chars().collect();
+    items.iter().any(|s| {
+        let hay = format!("{} {} {}", s.title, s.intro, s.category)
+            .replace(' ', "")
+            .to_lowercase();
+        if hay.contains(&key) {
+            return true;
+        }
+        // 长查询词允许任意 2 字片段命中（兼容剧名简称/带标点/带空格）
+        if chars.len() >= 2 {
+            for w in chars.windows(2) {
+                let seg: String = w.iter().collect();
+                if hay.contains(&seg) {
+                    return true;
+                }
+            }
+        }
+        false
+    })
+}
+
+fn render_comment(c: &Value, force_mine: bool) -> Value {
+    let common = &c["common"];
+    let base = &common["user_info"]["base_info"];
+    let text = comment_text(&common["content"]).trim().to_string();
+
+    serde_json::json!({
+        "id": first_val_str(&[&c["comment_id"], &c["reply_id"], &c["id"]]),
+        "text": text,
+        "user": first_val_str(&[&base["user_name"], &common["user_info"]["user_name"]]),
+        "avatar": comment_avatar(base),
+        "likes": (jnum(&c["stat"]["digg_count"]) as i64).max(0),
+        "liked": c["user_action"]["user_digg"].as_bool().unwrap_or(false)
+            || jnum(&c["user_action"]["user_digg"]) > 0.0,
+        "created": (jnum(&common["create_timestamp"]) as i64).max(0),
+        "isMine": force_mine,
+        "images": collect_images(c),
+        "replyCount": (jnum(&c["stat"]["reply_count"]) as i64).max(0)
+            .max((jnum(&common["reply_count"]) as i64).max(0)),
+        "serviceId": first_val_str(&[&common["service_id"], &c["service_id"]])
+    })
+}
+
+
+fn render_reply(row: &Value) -> Value {
+    let c = if row["reply"].is_object() { &row["reply"] } else { row };
+    let common = if c["common"].is_object() { &c["common"] } else { &c["Common"] };
+    let base = &common["user_info"]["base_info"];
+    serde_json::json!({
+        "id": first_val_str(&[&c["reply_id"], &c["comment_id"]]),
+        "text": comment_text(&common["content"]).trim().to_string(),
+        "user": first_val_str(&[&base["user_name"], &common["user_info"]["user_name"]]),
+        "avatar": comment_avatar(base),
+        "likes": (jnum(&c["stat"]["digg_count"]) as i64).max(0),
+        "liked": c["user_action"]["user_digg"].as_bool().unwrap_or(false),
+        "created": (jnum(&common["create_timestamp"]) as i64).max(0),
+        "images": collect_images(c),
+        "isMine": first_val_str(&[&common["user_tag"], &common["user_info"]["user_tag"]]).contains('我')
+    })
+}
+
+fn parse_comment_list(d: &Value) -> (Vec<Value>, String, bool, i64) {
+    let mut items = Vec::new();
+    if let Some(rows) = d["data_list"].as_array() {
+        for row in rows {
+            let c = &row["comment"];
+            if !c.is_object() {
+                continue;
+            }
+            let item = render_comment(c, false);
+            if jstr(&item["id"]).is_empty() || jstr(&item["text"]).is_empty() {
+                continue;
+            }
+            items.push(item);
+        }
+    }
+    let info = &d["common_list_info"];
+    let cursor = jstr(&info["cursor"]);
+    let has_more = info["has_more"].as_bool().unwrap_or(false) || jnum(&info["has_more"]) > 0.0;
+    let total = (jnum(&info["total"]) as i64).max(0);
+    (items, cursor, has_more, total)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct DanmakuCursor {

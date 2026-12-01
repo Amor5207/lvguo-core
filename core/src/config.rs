@@ -278,6 +278,150 @@ pub fn default_api_configs() -> HashMap<String, ApiEndpointConfig> {
         },
     );
 
+    // ---------------- 评论区（与弹幕分开的独立形态） ----------------
+    m.insert(
+        "comment_list".into(),
+        ApiEndpointConfig {
+            method: "POST".into(),
+            host: primary.clone(),
+            backup_host: backup.clone(),
+            path: "/novel/commentapi/comment/list/{group}/v1/".into(),
+            sign: "v5".into(),
+            query: HashMap::new(),
+            body: Some(serde_json::json!({
+                "aid": 8662,
+                "comment_source": 4,
+                "comment_type": 4,
+                "compliance_status": 0,
+                "group_type": 30,
+                "server_channel": 18,
+                "count": 20,
+                "cursor": "",
+                "sort": 1
+            })),
+        },
+    );
+
+    m.insert(
+        "comment_add".into(),
+        ApiEndpointConfig {
+            method: "POST".into(),
+            host: primary.clone(),
+            backup_host: backup.clone(),
+            path: "/novel/commentapi/comment/add/v1/".into(),
+            sign: "v5".into(),
+            query: HashMap::new(),
+            body: Some(serde_json::json!({
+                "aid": 8662,
+                "commit_source": 3,
+                "data_type": 4,
+                "group_type": 30,
+                "rich_text": [],
+                "image_data": []
+            })),
+        },
+    );
+
+    m.insert(
+        "comment_action".into(),
+        ApiEndpointConfig {
+            method: "POST".into(),
+            host: primary.clone(),
+            backup_host: backup.clone(),
+            path: "/novel/commentapi/comment/do_action/v1/".into(),
+            sign: "v5".into(),
+            query: HashMap::new(),
+            body: Some(serde_json::json!({
+                "action_type": 8,
+                "comment_type": 4,
+                "object_type": 8,
+                "business_param": {}
+            })),
+        },
+    );
+
+    m.insert(
+        "comment_del".into(),
+        ApiEndpointConfig {
+            method: "POST".into(),
+            host: primary.clone(),
+            backup_host: backup.clone(),
+            path: "/novel/commentapi/comment/del/v1/".into(),
+            sign: "v5".into(),
+            query: HashMap::new(),
+            body: Some(serde_json::json!({
+                "data_type": 9,
+                "service_id": 4
+            })),
+        },
+    );
+
+    m.insert(
+        "comment_reply_add".into(),
+        ApiEndpointConfig {
+            method: "POST".into(),
+            host: primary.clone(),
+            backup_host: backup.clone(),
+            path: "/novel/commentapi/reply/add/v1/".into(),
+            sign: "v5".into(),
+            query: HashMap::new(),
+            body: Some(serde_json::json!({
+                "aid": 8662,
+                "commit_source": 9,
+                "data_type": 4,
+                "group_type": 30,
+                "rich_text": [],
+                "image_data": []
+            })),
+        },
+    );
+
+    m.insert(
+        "search_tab".into(),
+        ApiEndpointConfig {
+            method: "GET".into(),
+            host: primary.clone(),
+            backup_host: backup.clone(),
+            path: "/reading/bookapi/search/tab/v1/".into(),
+            sign: "v5".into(),
+            query: HashMap::new(),
+            body: None,
+        },
+    );
+
+    m.insert(
+        "search_suggest".into(),
+        ApiEndpointConfig {
+            method: "GET".into(),
+            host: primary.clone(),
+            backup_host: backup.clone(),
+            path: "/reading/bookapi/search/suggest/v1/".into(),
+            sign: "v5".into(),
+            query: HashMap::new(),
+            body: None,
+        },
+    );
+
+    m.insert(
+        "comment_reply_list".into(),
+        ApiEndpointConfig {
+            method: "POST".into(),
+            host: primary.clone(),
+            backup_host: backup.clone(),
+            path: "/novel/commentapi/reply/list/{comment}/v1/".into(),
+            sign: "v5".into(),
+            query: HashMap::new(),
+            body: Some(serde_json::json!({
+                "aid": 8662,
+                "comment_source": 504,
+                "comment_type": 4,
+                "group_type": 30,
+                "count": 10,
+                "cursor": ""
+            })),
+        },
+    );
+
     m
 }
 

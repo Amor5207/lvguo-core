@@ -110,41 +110,89 @@ public final class ImageLoader {
         list.add(new java.lang.ref.WeakReference<>(view));
         WAITERS.put(k, list);
 
-        final File f=diskFile(url);
-        PREVIEWS.execute(()->{
-            Bitmap preview=null;
-            try{
-                if(f.exists()&&f.length()>0)preview=decode(f,48);
-                else{
-                    String low=ImageUrls.preview(url);
-                    if(low!=null){File lowFile=diskFile(low);preview=lowFile.exists()?decode(lowFile,48):download(low,48);}
-                }
-            }catch(Throwable ignored){}
-            if(preview!=null)publish(list,url,preview,1);
-        });
-        IMAGES.execute(() -> {
-            boolean wanted=false;
-            synchronized(list){for(java.lang.ref.WeakReference<ImageView> ref:list){ImageView target=ref.get();if(target!=null && url.equals(target.getTag(ink.pengfei.lvguo.R.id.img_tag)) && target.isShown()){wanted=true;break;}}}
-            if(!wanted){WAITERS.remove(k,list);return;}
-            Bitmap bmp = null;
+        final File f = diskFile(url);
+        PREVIEWS.execute(() -> {
+            Bitmap preview = null;
             try {
-                if (f.exists() && f.length() > 0) bmp = decode(f, reqW);
-                if (bmp == null) {
-                    bmp = download(url, reqW);
-                    // download() 保存原始图片，避免缩略图破坏后续大尺寸封面的清晰度。
+                if (f.exists() && f.length() > 0) preview = decode(f, 48);
+                else {
+                    String low = ImageUrls.preview(url);
+                    if (low != null) {
+                        File lowFile = diskFile(low);
+                        preview = lowFile.exists() ? decode(lowFile, 48) : download(low, 48);
+                    }
                 }
-            } catch (Throwable ignored) {
-            }
-            java.util.List<java.lang.ref.WeakReference<ImageView>> ws;
-            synchronized(ImageLoader.class){ws=WAITERS.remove(k);}
-            if (bmp == null) return;
-            MEM.put(k, bmp);
-            if(ws!=null)publish(ws,url,bmp,2);
+            } catch (Throwable ignored) {}
+            if (preview != null) publish(list, url, preview, 1);
         });
+        IMAGES.execute(() -> fetchAndPublish(url, k, reqW, f, list, 0));
     }
 
-    private static void publish(java.util.List<java.lang.ref.WeakReference<ImageView>> views,String url,Bitmap bitmap,int stage){
-        MAIN.post(()->{synchronized(views){for(java.lang.ref.WeakReference<ImageView> ref:views){ImageView target=ref.get();if(target==null||!target.isShown()||!url.equals(target.getTag(ink.pengfei.lvguo.R.id.img_tag)))continue;Object current=target.getTag(ink.pengfei.lvguo.R.id.img_quality_stage);int shown=current instanceof Integer?(Integer)current:0;if(stage>shown){target.setImageBitmap(bitmap);target.setTag(ink.pengfei.lvguo.R.id.img_quality_stage,stage);}}}});
+    /**
+     * 统一在 ImageLoader.class 锁内校验等待队列与摘除 WAITERS，避免新绑定卡片尚未完成首帧布局
+     * （isShown() 暂为 false）时高清任务提前丢弃，导致卡片永久停在 48px 模糊预览图。
+     */
+    private static void fetchAndPublish(final String url, final String k, final int reqW, final File f,
+                                        final java.util.List<java.lang.ref.WeakReference<ImageView>> list,
+                                        final int attempt) {
+        boolean anyBound = false;
+        boolean anyShown = false;
+        synchronized (ImageLoader.class) {
+            if (WAITERS.get(k) != list) return;
+            synchronized (list) {
+                for (java.lang.ref.WeakReference<ImageView> ref : list) {
+                    ImageView target = ref.get();
+                    if (target != null && url.equals(target.getTag(ink.pengfei.lvguo.R.id.img_tag))) {
+                        anyBound = true;
+                        if (target.isShown()) { anyShown = true; break; }
+                    }
+                }
+            }
+            if (!anyBound) {
+                WAITERS.remove(k, list);
+                return;
+            }
+            if (!anyShown && attempt < 3) {
+                MAIN.postDelayed(() -> IMAGES.execute(() -> fetchAndPublish(url, k, reqW, f, list, attempt + 1)), 150);
+                return;
+            }
+        }
+        Bitmap bmp = null;
+        try {
+            if (f.exists() && f.length() > 0) bmp = decode(f, reqW);
+            if (bmp == null) {
+                bmp = download(url, reqW);
+                // 高清图偶发网络抖动时自动重试一次，避免停留在 48px 模糊预览图
+                if (bmp == null) {
+                    try { Thread.sleep(280); } catch (InterruptedException ignored) {}
+                    bmp = download(url, reqW);
+                }
+            }
+        } catch (Throwable ignored) {}
+        java.util.List<java.lang.ref.WeakReference<ImageView>> ws;
+        synchronized (ImageLoader.class) { ws = WAITERS.remove(k); }
+        if (bmp == null) return;
+        MEM.put(k, bmp);
+        if (ws != null) publish(ws, url, bmp, 2);
+    }
+
+    private static void publish(java.util.List<java.lang.ref.WeakReference<ImageView>> views, String url, Bitmap bitmap, int stage) {
+        MAIN.post(() -> {
+            synchronized (views) {
+                for (java.lang.ref.WeakReference<ImageView> ref : views) {
+                    ImageView target = ref.get();
+                    if (target == null || !url.equals(target.getTag(ink.pengfei.lvguo.R.id.img_tag))) continue;
+                    // 仅对低清预览要求 isShown()；高清图(stage>=2)只要仍绑定该 URL 就直接覆盖，避免切页/滚动瞬间丢帧卡模糊
+                    if (stage < 2 && !target.isShown()) continue;
+                    Object current = target.getTag(ink.pengfei.lvguo.R.id.img_quality_stage);
+                    int shown = current instanceof Integer ? (Integer) current : 0;
+                    if (stage > shown) {
+                        target.setImageBitmap(bitmap);
+                        target.setTag(ink.pengfei.lvguo.R.id.img_quality_stage, stage);
+                    }
+                }
+            }
+        });
     }
 
     private static Bitmap decode(File f, int reqW) {

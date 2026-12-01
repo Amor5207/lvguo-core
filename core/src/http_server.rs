@@ -225,6 +225,11 @@ async fn serve_conn(mut stream: TcpStream, core: Arc<AppCore>) -> Result<(), Str
         return Ok(());
     }
 
+    if req.path == "/img" {
+        handle_image(&mut stream, &req, &core).await;
+        return Ok(());
+    }
+
     // 媒体流通道优先：支持本地磁盘分块 Range 直出，零整片内存拷贝
     if req.path.starts_with("/media/") {
         handle_media(&mut stream, &req, &core).await;
@@ -463,8 +468,64 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
                 .dispatch_session(
                     sid,
                     "comments",
-                    json!({ "id": qstr("id"), "vid": vid, "offset": qint("offset") }),
+                    json!({ "id": qstr("id"), "vid": vid, "cursor": qstr("cursor") }),
                 )
+                .await
+                .map_err(map_err)?;
+            Ok((200, raw))
+        }
+        ("POST", "/api/comments/send") => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+            let raw = core
+                .dispatch_session(sid, "comments.send", body)
+                .await
+                .map_err(map_err)?;
+            Ok((200, raw))
+        }
+        ("POST", "/api/comments/reply") => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+            let raw = core
+                .dispatch_session(sid, "comments.reply", body)
+                .await
+                .map_err(map_err)?;
+            Ok((200, raw))
+        }
+        ("POST", "/api/comments/upload") => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+            let raw = core
+                .dispatch_session(sid, "comments.upload", body)
+                .await
+                .map_err(map_err)?;
+            Ok((200, raw))
+        }
+        ("GET", "/api/comments/replies") => {
+            let raw = core
+                .dispatch_session(
+                    sid,
+                    "comments.replies",
+                    json!({
+                        "seriesId": qstr("seriesId"),
+                        "vid": qstr("vid"),
+                        "commentId": qstr("commentId"),
+                        "cursor": qstr("cursor")
+                    }),
+                )
+                .await
+                .map_err(map_err)?;
+            Ok((200, raw))
+        }
+        ("POST", "/api/comments/like") => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+            let raw = core
+                .dispatch_session(sid, "comments.like", body)
+                .await
+                .map_err(map_err)?;
+            Ok((200, raw))
+        }
+        ("POST", "/api/comments/delete") => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+            let raw = core
+                .dispatch_session(sid, "comments.delete", body)
                 .await
                 .map_err(map_err)?;
             Ok((200, raw))
@@ -721,6 +782,12 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
                 .await
                 .map_err(map_err)?,
         )),
+        ("POST", "/api/app/update/download") => Ok((
+            200,
+            core.dispatch_session(sid, "app.update.download", body_json(req))
+                .await
+                .map_err(map_err)?,
+        )),
         ("POST", "/api/native/play") => {
             let res = core.invoke_native_play(body_json(req)).map_err(map_err)?;
             Ok((200, res))
@@ -737,6 +804,27 @@ fn map_err(msg: String) -> (u16, String) {
         (400, msg)
     } else {
         (502, msg)
+    }
+}
+
+async fn handle_image(stream: &mut TcpStream, req: &HttpRequest, core: &Arc<AppCore>) {
+    if req.method != "GET" && req.method != "HEAD" {
+        write_json(stream, 405, &json!({ "error": "Method Not Allowed" }), "").await;
+        return;
+    }
+    let (q, _) = parse_query_map(&req.query);
+    let url = q.get("u").cloned().unwrap_or_default();
+    if url.is_empty() {
+        write_json(stream, 400, &json!({ "error": "缺少图片地址" }), "").await;
+        return;
+    }
+    match core.fetch_image(&url).await {
+        Ok((ctype, bytes)) => {
+            write_bytes(stream, 200, &ctype, &bytes, req.method == "HEAD", "").await;
+        }
+        Err(e) => {
+            write_json(stream, 404, &json!({ "error": e }), "").await;
+        }
     }
 }
 

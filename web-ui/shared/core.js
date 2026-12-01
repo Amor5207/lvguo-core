@@ -47,7 +47,7 @@
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
   // ------------------------------------------------------------ 宿主能力与接口
-  var baseMatch = location.pathname.match(/^\/pc(?=\/|$)/);
+  var baseMatch = location.pathname.match(/^\/(pc|preview)(?=\/|$)/);
   var BASE_PREFIX = baseMatch ? ('/' + baseMatch[1]) : '';
   LV.basePath = BASE_PREFIX;
   LV.apiUrl = function (p) {
@@ -164,7 +164,7 @@
   /** 封面 CDN 支持按宽度缩放：列表用小图，大图场景再放大 */
   LV.sized = (u, w) => (u && u.indexOf('~tplv-noop.jpeg') > 0 ? u.replace('~tplv-noop.jpeg', '~tplv-shrink:' + w + ':0.jpeg') : u);
   /** 图片占位：进入视口前不发请求；先取 32px 缩略图模糊垫底，再淡入清晰图。eager=true 立即加载 */
-  LV.img = (u, alt, w, eager) => u ? '<span class="im" role="img" aria-label="' + LV.esc(alt || '') + '" data-s="' + LV.esc(LV.sized(u, w || 420)) + '" data-q="' + (u.indexOf('~tplv-noop.jpeg') > 0 ? LV.esc(LV.sized(u, 32)) : '') + '"' + (eager ? ' data-e="1"' : '') + '></span>' : '';
+  LV.img = (u, alt, w, eager) => u ? '<span class="im" role="img" aria-label="' + LV.esc(alt || '') + '" data-s="' + LV.esc(LV.sized(u, w || 420)) + '" data-q="' + (u.indexOf('~tplv-noop.jpeg') > 0 ? LV.esc(LV.sized(u, 32)) : '') + '"' + (eager ? ' data-e="1"' : '') + '></span>' : '<span class="im fail" data-d="1" role="img" aria-label="' + LV.esc(alt || '暂无封面') + '"></span>';
   var lzIO = 'IntersectionObserver' in window ? new IntersectionObserver((es) => {
     es.forEach((e) => {
       if (!e.isIntersecting) return;
@@ -176,13 +176,45 @@
   }, { rootMargin: '700px 200px' }) : null;
   function lzLoad(el) {
     if (el.dataset.d) return; el.dataset.d = '1';
-    var q = el.dataset.q, s = el.dataset.s, lq;
-    if (q) { lq = document.createElement('i'); lq.className = 'lq'; lq.style.backgroundImage = 'url("' + q + '")'; el.appendChild(lq); var t = new Image(); t.onload = () => lq.classList.add('on'); t.src = q; }
-    var img = new Image(); img.alt = ''; img.decoding = 'async'; img.referrerPolicy = 'no-referrer';
-    if (el.dataset.e) img.fetchPriority = 'high';
-    img.onload = () => { el.appendChild(img); requestAnimationFrame(() => { img.classList.add('on'); setTimeout(() => lq && lq.remove(), 700); }); };
-    img.onerror = () => { el.classList.add('fail'); if (lq) lq.remove(); };
-    img.src = s;
+    var q = el.dataset.q, s = el.dataset.s, lq = null, lqImg = null, done = false, attempt = 0, stallT = 0;
+    var orig = s && /~tplv-shrink:\d+:0\.jpeg/.test(s) ? s.replace(/~tplv-shrink:\d+:0\.jpeg/, '~tplv-noop.jpeg') : '';
+    if (q) {
+      lq = document.createElement('i'); lq.className = 'lq'; lq.style.backgroundImage = 'url("' + q + '")';
+      el.appendChild(lq);
+      lqImg = new Image(); lqImg.referrerPolicy = 'no-referrer';
+      lqImg.onload = () => { if (!done && lq && lq.isConnected) lq.classList.add('on'); };
+      lqImg.src = q;
+    }
+    function loadHi(src) {
+      clearTimeout(stallT);
+      var img = new Image(); img.alt = ''; img.decoding = 'async'; img.referrerPolicy = 'no-referrer';
+      if (el.dataset.e) img.fetchPriority = 'high';
+      function finish() {
+        if (done) return;
+        done = true; clearTimeout(stallT);
+        if (lqImg) lqImg.onload = null;
+        el.appendChild(img);
+        requestAnimationFrame(() => { img.classList.add('on'); setTimeout(() => lq && lq.remove(), 500); });
+      }
+      function retryOrFail() {
+        if (done) return;
+        clearTimeout(stallT);
+        attempt++;
+        if (attempt === 1 && orig && orig !== src) { setTimeout(() => !done && loadHi(orig), 260); return; }
+        if (attempt <= 2) { setTimeout(() => !done && loadHi(orig || src), 600); return; }
+        done = true;
+        if (lqImg) lqImg.onload = null;
+        el.classList.add('fail');
+        if (lq) lq.remove();
+      }
+      img.onload = finish;
+      img.onerror = retryOrFail;
+      // 防止高清图连接挂起导致永久停留在 32px 模糊缩略图
+      stallT = setTimeout(() => { if (!done && !img.complete) retryOrFail(); }, 10000);
+      img.src = src;
+      if (img.complete && img.naturalWidth > 0) finish();
+    }
+    loadHi(s);
   }
   function lzScan(root) {
     if (!root.querySelectorAll) return;
@@ -236,6 +268,8 @@
 
   // ------------------------------------------------------------ 评论/弹幕表情：[笑哭] → 表情图（与 TV 端同一套资源）
   var EMOJI = {"微笑": 1, "偷笑": 2, "笑": 3, "什么": 4, "害羞": 5, "爱慕": 6, "飞吻": 7, "奸笑": 8, "尬笑": 9, "思考": 10, "撇嘴": 11, "做鬼脸": 12, "酷": 13, "翻白眼": 14, "惊呆": 15, "震惊": 16, "送心": 17, "委屈": 18, "快哭了": 19, "笑哭": 20, "哭": 21, "大笑": 22, "舔屏": 23, "怒": 24, "捂脸": 25, "吐": 26, "恐惧": 27, "抓狂": 28, "敬礼": 29, "石化": 30, "OK": 31, "赞": 32, "爱心": 33, "伤心": 34, "KISS": 35, "懂了": 36, "探究": 37, "重拳出击": 38, "吃瓜": 39, "盯": 40, "你细品": 41, "赶稿中": 42, "注意": 43, "饱了": 44, "码住": 45, "学会了": 46, "顶帖": 47, "求爆更": 48, "求关注": 49, "爽": 50, "鼓掌": 51, "没看够": 52, "送花": 53};
+  LV.emojiNames = Object.keys(EMOJI);
+  LV.emojiSrc = function (name) { var n = EMOJI[name]; return n ? LV.apiUrl('/shared/emoji/e' + n + '.webp') : ''; };
   LV.emojiHTML = function (text) {
     return LV.esc(text || '').replace(/\[([^\[\]\r\n]{1,8})\]/g, function (all, name) {
       var n = EMOJI[name]; return n ? '<img class="emo" src="' + LV.apiUrl('/shared/emoji/e' + n + '.webp') + '" alt="[' + name + ']" draggable="false">' : all;

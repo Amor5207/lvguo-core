@@ -368,6 +368,36 @@ enum PcEvent {
     OpenPlayer { url: String },
     ClosePlayer,
     WindowAction { is_player: bool, action: String },
+    InstallUpdate { path: String },
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn launch_installer(installer_path: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let path_str = installer_path.to_string_lossy().to_string();
+        let lower = path_str.to_ascii_lowercase();
+        if lower.ends_with(".msi") {
+            let _ = std::process::Command::new("msiexec")
+                .args(["/i", &path_str])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+        } else {
+            // 使用 cmd /C start 通过 ShellExecute 启动安装程序，自动触发所需的 UAC 提权弹窗并脱离当前进程
+            let _ = std::process::Command::new("cmd")
+                .args(["/C", "start", "", &path_str])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg(installer_path)
+            .spawn();
+    }
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -382,6 +412,7 @@ fn run_native_window(
     use tao::window::{Fullscreen, WindowBuilder};
     use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
+    let data_dir = data_dir.to_path_buf();
     let event_loop = EventLoopBuilder::<PcEvent>::with_user_event().build();
     let open_proxy = event_loop.create_proxy();
     let ipc_proxy = event_loop.create_proxy();
@@ -425,6 +456,13 @@ fn run_native_window(
                             let _ = ipc_proxy.send_event(PcEvent::WindowAction {
                                 is_player: false,
                                 action: act.to_string(),
+                            });
+                        }
+                    }
+                    Some("installUpdate") => {
+                        if let Some(p) = v["path"].as_str() {
+                            let _ = ipc_proxy.send_event(PcEvent::InstallUpdate {
+                                path: p.to_string(),
                             });
                         }
                     }
@@ -501,6 +539,24 @@ fn run_native_window(
             }
             Event::UserEvent(PcEvent::ClosePlayer) => {
                 player_slot = None;
+            }
+            Event::UserEvent(PcEvent::InstallUpdate { path }) => {
+                let updates_dir = data_dir.join("updates");
+                let target = PathBuf::from(&path);
+                let allowed = updates_dir
+                    .canonicalize()
+                    .ok()
+                    .and_then(|base| target.canonicalize().ok().map(|p| (base, p)))
+                    .map(|(base, p)| p.starts_with(&base) && p.is_file())
+                    .unwrap_or(false);
+                if allowed {
+                    // 先释放播放窗口、外部播放器与 Core 动态库句柄，避免安装程序覆盖文件时被占用
+                    player_slot = None;
+                    cleanup_native_players();
+                    drop(core_slot.take());
+                    launch_installer(&target);
+                    *control_flow = ControlFlow::Exit;
+                }
             }
             Event::UserEvent(PcEvent::WindowAction { is_player, action }) => {
                 if action == "close" {

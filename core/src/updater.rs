@@ -646,6 +646,118 @@ impl CoreUpdater {
             asset_size: v["assetSize"].as_u64().unwrap_or(0),
         })
     }
+
+    /// 下载新版 PC 客户端安装程序到 `<data_dir>/updates/<fileName>`，供宿主关闭自身后直接拉起安装。
+    pub async fn download_app_installer(
+        &self,
+        url: &str,
+        asset_name: &str,
+    ) -> Result<serde_json::Value, String> {
+        let url = url.trim();
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return Err("无效的安装包下载地址".into());
+        }
+        let raw_name = if !asset_name.trim().is_empty() {
+            asset_name.trim().to_string()
+        } else {
+            reqwest::Url::parse(url)
+                .ok()
+                .and_then(|u| u.path_segments().and_then(|mut s| s.next_back()).map(|s| s.to_string()))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    if cfg!(target_os = "windows") {
+                        "lvguo-pc-setup.exe".into()
+                    } else if cfg!(target_os = "macos") {
+                        "lvguo-pc.dmg".into()
+                    } else {
+                        "lvguo-pc-update".into()
+                    }
+                })
+        };
+        let safe_name: String = raw_name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let safe_name = safe_name.trim_start_matches('.').to_string();
+        if safe_name.is_empty() {
+            return Err("安装包文件名无效".into());
+        }
+
+        let updates_dir = self.data_dir.join("updates");
+        std::fs::create_dir_all(&updates_dir)
+            .map_err(|e| format!("创建更新目录失败: {e}"))?;
+        let final_path = updates_dir.join(&safe_name);
+        let part_path = updates_dir.join(format!("{safe_name}.part"));
+
+        let mut resp = self
+            .http
+            .get(url)
+            .timeout(Duration::from_secs(300))
+            .send()
+            .await
+            .map_err(|e| format!("下载安装包失败: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("下载安装包失败（HTTP {}）", resp.status().as_u16()));
+        }
+        let mut file = std::fs::File::create(&part_path)
+            .map_err(|e| format!("创建临时安装包失败: {e}"))?;
+        let mut total: u64 = 0;
+        use std::io::Write;
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("读取安装包数据失败: {e}"))?
+        {
+            file.write_all(&chunk)
+                .map_err(|e| format!("写入安装包失败: {e}"))?;
+            total += chunk.len() as u64;
+            if total > 512 * 1024 * 1024 {
+                drop(file);
+                let _ = std::fs::remove_file(&part_path);
+                return Err("安装包体积超出限制".into());
+            }
+        }
+        file.flush().map_err(|e| format!("保存安装包失败: {e}"))?;
+        drop(file);
+        if total < 1024 {
+            let _ = std::fs::remove_file(&part_path);
+            return Err("下载的安装包文件不完整".into());
+        }
+        if final_path.exists() {
+            let _ = std::fs::remove_file(&final_path);
+        }
+        std::fs::rename(&part_path, &final_path)
+            .map_err(|e| format!("保存安装包失败: {e}"))?;
+
+        #[cfg(unix)]
+        {
+            let lower = safe_name.to_ascii_lowercase();
+            if lower.ends_with(".appimage") || lower.ends_with(".sh") || lower.ends_with(".run") {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(meta) = std::fs::metadata(&final_path) {
+                    let mut perm = meta.permissions();
+                    perm.set_mode(0o755);
+                    let _ = std::fs::set_permissions(&final_path, perm);
+                }
+            }
+        }
+
+        let canonical = final_path
+            .canonicalize()
+            .unwrap_or_else(|_| final_path.clone());
+        Ok(serde_json::json!({
+            "ok": true,
+            "path": canonical.to_string_lossy().to_string(),
+            "fileName": safe_name,
+            "size": total,
+        }))
+    }
 }
 
 fn valid_update_url(raw: &str) -> bool {

@@ -59,6 +59,8 @@ pub struct AppCore {
     last_heartbeat_at: Mutex<i64>,
     /// 本会话发送的弹幕 ID 集合（用于在查询列表时准确标记 isMine）。
     my_danmaku_ids: Mutex<HashMap<String, HashSet<String>>>,
+    /// 本会话发表的评论 ID 集合（服务端列表不返回「我」标记时用于展示删除入口）。
+    my_comment_ids: Mutex<HashMap<String, HashSet<String>>>,
 }
 
 static CORE: OnceCell<Mutex<Option<Arc<AppCore>>>> = OnceCell::new();
@@ -238,6 +240,7 @@ pub fn init_core(cfg: CoreInitConfig) -> Result<Arc<AppCore>, String> {
         phone_sessions: tokio::sync::Mutex::new(HashMap::new()),
         last_heartbeat_at: Mutex::new(0),
         my_danmaku_ids: Mutex::new(HashMap::new()),
+        my_comment_ids: Mutex::new(HashMap::new()),
     });
 
     // 提前预热设备身份、推荐首页；已登录用户顺便对齐脏进度，消除首屏冷启动卡顿
@@ -465,7 +468,13 @@ impl AppCore {
             "suggest" => self.act_suggest(acct, &params).await,
             "detail" => self.act_detail(acct, &params).await,
             "seasons" => self.act_seasons(acct, &params).await,
-            "comments" => self.act_comments(acct, &params).await,
+            "comments" => self.act_comments(sid, acct, &params).await,
+            "comments.send" => self.act_comment_send(sid, acct, &params).await,
+            "comments.like" => self.act_comment_like(acct, &params).await,
+            "comments.delete" => self.act_comment_delete(acct, &params).await,
+            "comments.reply" => self.act_comment_reply(sid, acct, &params).await,
+            "comments.upload" => self.act_comment_upload(acct, &params).await,
+            "comments.replies" => self.act_comment_replies(sid, acct, &params).await,
             "danmaku" | "danmaku.list" => self.act_danmaku(sid, acct, &params).await,
             "danmaku.send" => self.act_danmaku_send(sid, acct, &params).await,
             "danmaku.like" => self.act_danmaku_like(acct, &params).await,
@@ -526,6 +535,11 @@ impl AppCore {
                 };
                 let res = self.updater.check_app_update(ver, url).await?;
                 Ok(serde_json::to_value(res).unwrap())
+            }
+            "app.update.download" => {
+                let url = pstr(&params, "url");
+                let asset_name = pstr(&params, "assetName");
+                self.updater.download_app_installer(&url, &asset_name).await
             }
 
             _ => Err(format!("未知指令: {action}")),
@@ -802,8 +816,8 @@ impl AppCore {
 
     async fn act_suggest(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
         let q = pstr(params, "q");
-        let items = self.content.suggest(acct, &q).await;
-        Ok(json!({ "items": items }))
+        let res = self.content.suggest_rich(acct, &q).await;
+        Ok(json!({ "items": res.items, "series": res.series }))
     }
 
     async fn act_detail(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
@@ -869,11 +883,181 @@ impl AppCore {
         Ok(json!({ "items": list }))
     }
 
-    async fn act_comments(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+    async fn act_comments(&self, sid: &str, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
         let id = pstr(params, "id");
         let vid = pstr(params, "vid");
-        let offset = params["offset"].as_i64().unwrap_or(0) as i32;
-        self.content.comments(&cookie_of(&acct.user), &id, &vid, offset).await
+        let cursor = pstr(params, "cursor");
+        let mut res = self
+            .content
+            .comments(&cookie_of(&acct.user), &id, &vid, &cursor)
+            .await?;
+        let mine = self
+            .my_comment_ids
+            .lock()
+            .unwrap()
+            .get(sid)
+            .cloned()
+            .unwrap_or_default();
+        if !mine.is_empty() {
+            if let Some(items) = res["items"].as_array_mut() {
+                for item in items.iter_mut() {
+                    if mine.contains(item["id"].as_str().unwrap_or("")) {
+                        item["isMine"] = Value::Bool(true);
+                    }
+                }
+            }
+        }
+        Ok(res)
+    }
+
+    async fn act_comment_send(&self, sid: &str, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let images: Vec<Value> = params["images"].as_array().cloned().unwrap_or_default();
+        let emoji_scene = params["emojiScene"].as_i64().unwrap_or(0);
+        let res = self
+            .content
+            .comment_add_ext(
+                &cookie_of(&acct.user),
+                &pstr(params, "id"),
+                &pstr(params, "vid"),
+                &pstr(params, "text"),
+                &images,
+                emoji_scene,
+                None,
+            )
+            .await?;
+        let id = res["id"].as_str().unwrap_or("").to_string();
+        if !id.is_empty() {
+            self.my_comment_ids
+                .lock()
+                .unwrap()
+                .entry(sid.to_string())
+                .or_default()
+                .insert(id);
+        }
+        Ok(res)
+    }
+
+    async fn act_comment_reply(&self, sid: &str, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let images: Vec<Value> = params["images"].as_array().cloned().unwrap_or_default();
+        let emoji_scene = params["emojiScene"].as_i64().unwrap_or(0);
+        let target = {
+            let c = pstr(params, "commentId");
+            if c.is_empty() { pstr(params, "id") } else { c }
+        };
+        let mut res = self.content
+            .comment_reply_add(
+                &cookie_of(&acct.user),
+                &pstr(params, "seriesId"),
+                &pstr(params, "vid"),
+                &target,
+                &pstr(params, "text"),
+                &images,
+                emoji_scene,
+            )
+            .await?;
+        if res["user"].as_str().unwrap_or("").is_empty() || res["avatar"].as_str().unwrap_or("").is_empty() {
+            if let Ok(prof) = acct.profile().await {
+                if res["user"].as_str().unwrap_or("").is_empty() && !prof.name.is_empty() {
+                    res["user"] = serde_json::json!(prof.name);
+                }
+                if res["avatar"].as_str().unwrap_or("").is_empty() && !prof.avatar.is_empty() {
+                    res["avatar"] = serde_json::json!(prof.avatar);
+                }
+            }
+        }
+        let id = res["id"].as_str().unwrap_or("").to_string();
+        if !id.is_empty() {
+            self.my_comment_ids
+                .lock()
+                .unwrap()
+                .entry(sid.to_string())
+                .or_default()
+                .insert(id);
+        }
+        Ok(res)
+    }
+
+    async fn act_comment_upload(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let data = pstr(params, "data");
+        if data.is_empty() {
+            return Err("图片内容为空".into());
+        }
+        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data.as_bytes())
+            .map_err(|_| "图片编码无效".to_string())?;
+        let name = {
+            let n = pstr(params, "name");
+            if n.is_empty() { "comment.jpg".to_string() } else { n }
+        };
+        let mime = {
+            let m = pstr(params, "mime");
+            if m.is_empty() { "image/jpeg".to_string() } else { m }
+        };
+        self.content
+            .upload_picture(&cookie_of(&acct.user), bytes, &name, &mime)
+            .await
+    }
+
+    async fn act_comment_like(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let comment_id = {
+            let c = pstr(params, "commentId");
+            if c.is_empty() { pstr(params, "id") } else { c }
+        };
+        let liked = params["liked"].as_bool().unwrap_or(true);
+        self.content
+            .comment_like(&cookie_of(&acct.user), &comment_id, liked)
+            .await
+    }
+
+    async fn act_comment_replies(&self, sid: &str, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let comment_id = {
+            let c = pstr(params, "commentId");
+            if c.is_empty() { pstr(params, "id") } else { c }
+        };
+        let mut res = self.content
+            .comment_replies(
+                &cookie_of(&acct.user),
+                &pstr(params, "seriesId"),
+                &pstr(params, "vid"),
+                &comment_id,
+                &pstr(params, "cursor"),
+            )
+            .await?;
+        let mine: std::collections::HashSet<String> = self
+            .my_comment_ids
+            .lock()
+            .unwrap()
+            .get(sid)
+            .cloned()
+            .unwrap_or_default();
+        if !mine.is_empty() {
+            if let Some(items) = res["items"].as_array_mut() {
+                for item in items.iter_mut() {
+                    if let Some(id) = item["id"].as_str() {
+                        if mine.contains(id) {
+                            item["isMine"] = serde_json::json!(true);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(res)
+    }
+
+    async fn act_comment_delete(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let comment_id = {
+            let c = pstr(params, "commentId");
+            if c.is_empty() { pstr(params, "id") } else { c }
+        };
+        let res = self
+            .content
+            .comment_del(&cookie_of(&acct.user), &comment_id)
+            .await?;
+        self.my_comment_ids
+            .lock()
+            .unwrap()
+            .values_mut()
+            .for_each(|set| { set.remove(&comment_id); });
+        Ok(res)
     }
 
     async fn act_danmaku(
@@ -971,6 +1155,10 @@ impl AppCore {
         self.content
             .danmaku_like(&cookie_of(&acct.user), &comment_id, liked)
             .await
+    }
+
+    pub async fn fetch_image(&self, url: &str) -> Result<(String, Vec<u8>), String> {
+        self.content.fetch_image(url).await
     }
 
     async fn act_play(&self, params: &Value) -> Result<Value, String> {

@@ -5,6 +5,7 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -104,9 +105,11 @@ public class SearchPage extends Page {
         mag.setColor(Ui.TEXT_3);
         box.addView(mag);
         mInput = new EditText(ctx);
+        mInput.setId(View.generateViewId());
         mInput.setFocusable(true);
         mInput.setFocusableInTouchMode(true);
-        mInput.setShowSoftInputOnFocus(true);
+        // 遥控器方向键经过输入框时不自动弹出输入法锁死焦点，仅在明确按 OK/点击时再唤起软键盘
+        mInput.setShowSoftInputOnFocus(false);
         mInput.setSingleLine(true);
         mInput.setTextSize(17);
         mInput.setTextColor(Ui.TEXT);
@@ -125,6 +128,7 @@ public class SearchPage extends Page {
         box.addView(mInput, inLp);
         // 搜索键与输入框融为一体：静止是淡色胶囊，聚焦才实心高亮（不再用整块亮绿）
         TextView go = Ui.text(ctx, "搜索", 15, Ui.TEXT, false);
+        go.setId(View.generateViewId());
         go.setGravity(Gravity.CENTER);
         go.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 8), Ui.dp(ctx, 20), Ui.dp(ctx, 8));
         go.setFocusable(true);
@@ -137,6 +141,7 @@ public class SearchPage extends Page {
         searchRow.setGravity(Gravity.CENTER_VERTICAL);
         searchRow.addView(box, Ui.lp(0, -2, 1f));
         TextView phone = Ui.action(ctx, "用手机输入", IconView.PHONE, false);
+        phone.setId(View.generateViewId());
         phone.setOnClickListener(v -> ink.pengfei.lvguo.remote.Pairing.showSearch(host));
         LinearLayout.LayoutParams phLp = Ui.lp(-2, Ui.dp(ctx, 50)); phLp.leftMargin = Ui.dp(ctx, 14);
         searchRow.addView(phone, phLp);
@@ -144,11 +149,56 @@ public class SearchPage extends Page {
         boxLp.topMargin = Ui.dp(ctx, 18);
         col.addView(searchRow, boxLp);
 
+        // 显式水平焦点连线，确保遥控器左右键可随时离开输入框
+        mInput.setNextFocusRightId(go.getId());
+        go.setNextFocusLeftId(mInput.getId());
+        go.setNextFocusRightId(phone.getId());
+        phone.setNextFocusLeftId(go.getId());
 
         mInput.setOnFocusChangeListener((v, has) -> {
             Ui.focus(v);
             box.setBackground(Ui.roundStroke(ctx, has ? Ui.SURFACE_2 : Ui.SURFACE, 14,
                     has ? Ui.FOCUS_RING : Ui.SEPARATOR, has ? 2.5f : 1f));
+            if (!has) {
+                imeRequest++;
+                hideIme();
+            }
+        });
+        // 显式处理遥控器方向键：光标在首/尾按左右键、或任意时候按下键，立即收起键盘并把焦点移出输入框
+        mInput.setOnKeyListener((v, keyCode, event) -> {
+            if (event == null || event.getAction() != KeyEvent.ACTION_DOWN) return false;
+            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                imeRequest++;
+                hideIme();
+                return moveFocusBelowInput();
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                int len = mInput.getText() == null ? 0 : mInput.getText().length();
+                int selEnd = mInput.getSelectionEnd();
+                if (len == 0 || selEnd < 0 || selEnd >= len) {
+                    imeRequest++;
+                    hideIme();
+                    go.requestFocus();
+                    return true;
+                }
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                int selStart = mInput.getSelectionStart();
+                if (selStart <= 0) {
+                    imeRequest++;
+                    hideIme();
+                    View left = mInput.focusSearch(View.FOCUS_LEFT);
+                    if (left != null && left != mInput) {
+                        left.requestFocus();
+                        return true;
+                    }
+                }
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
+                focusSearchInput();
+                return true;
+            }
+            return false;
         });
         box.setOnClickListener(v -> focusSearchInput());
         mInput.setOnClickListener(v -> focusSearchInput());
@@ -270,9 +320,39 @@ public class SearchPage extends Page {
     }
 
     /** Wait for the cached tab/window to become the active IME target before asking for the keyboard. */
+    private void hideIme() {
+        if (mInput == null) return;
+        android.view.inputmethod.InputMethodManager im = (android.view.inputmethod.InputMethodManager)
+                ctx.getSystemService(android.content.Context.INPUT_METHOD_SERVICE);
+        if (im != null) im.hideSoftInputFromWindow(mInput.getWindowToken(), 0);
+    }
+
+    /** 按下方向键离开输入框时，按当前可见区域优先将焦点移到联想列表 / 搜索历史 / 热搜 / 搜索结果。 */
+    private boolean moveFocusBelowInput() {
+        if (mSuggest != null && mSuggest.getVisibility() == View.VISIBLE && mSuggest.getChildCount() > 0) {
+            return mSuggest.getChildAt(0).requestFocus();
+        }
+        if (mHistoryRow != null && mHistoryRow.getVisibility() == View.VISIBLE && mHistoryRow.getChildCount() > 0) {
+            View row = mHistoryRow.getChildAt(0);
+            if (row instanceof ViewGroup && ((ViewGroup) row).getChildCount() > 0) {
+                return ((ViewGroup) row).getChildAt(0).requestFocus();
+            }
+        }
+        if (mResultBox != null && mResultBox.getVisibility() == View.VISIBLE && mGrid != null) {
+            if (mGrid.requestFocus()) return true;
+        }
+        if (mHotGrid != null && mHotGrid.getVisibility() == View.VISIBLE) {
+            if (mHotGrid.requestFocus()) return true;
+        }
+        if (mHotHost != null && mHotHost.getVisibility() == View.VISIBLE) {
+            if (mHotHost.requestFocus()) return true;
+        }
+        View down = mInput != null ? mInput.focusSearch(View.FOCUS_DOWN) : null;
+        return down != null && down != mInput && down.requestFocus();
+    }
+
     private void showSearchImeWhenReady(int request,int attempt) {
-        if(mInput==null || request!=imeRequest || !mInput.isShown())return;
-        if(!mInput.hasFocus())mInput.requestFocus();
+        if(mInput==null || request!=imeRequest || !mInput.isShown() || !mInput.hasFocus())return;
         if(!mInput.isAttachedToWindow() || !mInput.hasWindowFocus()) {
             if(attempt<12)mInput.postDelayed(()->showSearchImeWhenReady(request,attempt+1),50);
             return;
@@ -335,34 +415,79 @@ public class SearchPage extends Page {
         mHistoryRow.setVisibility(show ? View.VISIBLE : View.GONE);
     }
 
-    /** 输入停顿 250ms 后取联想：先列匹配的历史，再列官方联想词。 */
+    /** 输入停顿 160ms 后取联想：支持中文与首字母/拼音，优先展示直达剧集，再列匹配历史与官方联想词。 */
     private void scheduleSuggest(String q) {
         pendingSuggest = q;
         mSuggest.removeCallbacks(suggestTask);
         if (q.isEmpty() || q.equals(mQuery)) { showSuggest(null, q); return; }
-        mSuggest.postDelayed(suggestTask, 250);
+        mSuggest.postDelayed(suggestTask, 160);
     }
     private void runSuggest() {
         final String q = pendingSuggest; final int seq = ++suggestSeq;
         App.io().execute(() -> {
-            List<String> words = new ArrayList<>();
-            try { words = ink.pengfei.lvguo.net.OnlineSearch.suggest(q); } catch (Exception ignored) { }
-            final List<String> got = words;
+            OnlineSearch.SuggestResult res = new OnlineSearch.SuggestResult();
+            try { res = OnlineSearch.suggestRich(q); } catch (Exception ignored) { }
+            final OnlineSearch.SuggestResult got = res;
             host.runOnUiThread(() -> { if (seq == suggestSeq && q.equals(pendingSuggest)) showSuggest(got, q); });
         });
     }
-    private void showSuggest(List<String> words, String q) {
+    private void showSuggest(OnlineSearch.SuggestResult res, String q) {
         mSuggest.removeAllViews();
-        if (words == null || q.isEmpty()) {
+        if (res == null || q.isEmpty()) {
+            if (mInput != null) mInput.setNextFocusDownId(View.NO_ID);
             mSuggest.setVisibility(View.GONE);
             if (mResultBox.getVisibility() != View.VISIBLE) { setHotVisible(true); }
             renderHistory();
             return;
         }
+        List<Series> directSeries = new ArrayList<>();
+        for (Series s : res.series) {
+            if (s != null && s.seriesId != null && !s.seriesId.isEmpty() && directSeries.size() < 4) {
+                directSeries.add(s);
+            }
+        }
         List<String[]> rows = new ArrayList<>();
-        for (String h : history()) if (h.contains(q) && !h.equals(q) && rows.size() < 3) rows.add(new String[]{h, "1"});
-        for (String w : words) { boolean dup = false; for (String[] r : rows) if (r[0].equals(w)) dup = true; if (!dup && rows.size() < 8) rows.add(new String[]{w, "0"}); }
-        if (rows.isEmpty()) { showSuggest(null, ""); return; }
+        for (String h : history()) if (h.contains(q) && !h.equals(q) && rows.size() < 2) rows.add(new String[]{h, "1"});
+        for (String w : res.words) {
+            boolean dup = false;
+            for (String[] r : rows) if (r[0].equals(w)) dup = true;
+            if (!dup && rows.size() < 6) rows.add(new String[]{w, "0"});
+        }
+        if (directSeries.isEmpty() && rows.isEmpty()) { showSuggest(null, ""); return; }
+        // 1. 直达剧集行（点按直接进入详情页，支持首字母/拼音联想直达）
+        for (final Series s : directSeries) {
+            LinearLayout line = Ui.row(ctx);
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            line.setFocusable(true);
+            Ui.padding(line, 16, 0, 16, 0);
+            IconView ic = new IconView(ctx, IconView.PLAY, 18);
+            line.addView(ic, Ui.lp(Ui.dp(ctx, 18), Ui.dp(ctx, 18)));
+            final String title = s.title == null ? "" : s.title;
+            android.text.SpannableString sp = new android.text.SpannableString(title);
+            int at = title.toLowerCase().indexOf(q.toLowerCase());
+            if (at >= 0) sp.setSpan(new android.text.style.ForegroundColorSpan(Ui.ACCENT_TEXT), at, at + q.length(), 0);
+            TextView t = Ui.text(ctx, "", 16, Ui.TEXT, true);
+            t.setText(sp); t.setSingleLine(true); t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams tl = Ui.lp(0, -2, 1); tl.leftMargin = Ui.dp(ctx, 14);
+            line.addView(t, tl);
+            String badgeTxt = s.episodeCount > 0 ? ("全" + s.episodeCount + "集 · 直达") : "待上线 · 直达";
+            TextView badge = Ui.text(ctx, badgeTxt, 13, Ui.ACCENT_TEXT, false);
+            LinearLayout.LayoutParams bl = Ui.lp(-2, -2); bl.leftMargin = Ui.dp(ctx, 12);
+            line.addView(badge, bl);
+            line.setOnFocusChangeListener((v, f) -> {
+                line.setBackground(f ? Ui.round(ctx, Ui.FOCUS_FILL, 12) : null);
+                t.setTextColor(f ? Ui.ON_FOCUS : Ui.TEXT);
+                ic.setColor(f ? Ui.ON_FOCUS : Ui.ACCENT_TEXT);
+                badge.setTextColor(f ? Ui.ON_FOCUS : Ui.ACCENT_TEXT);
+                if (f && at >= 0) t.setText(title);
+                else if (!f) t.setText(sp);
+            });
+            ic.setColor(Ui.ACCENT_TEXT);
+            line.setOnClickListener(v -> { remember(title); host.openDetail(s); });
+            LinearLayout.LayoutParams ll = Ui.lp(-1, Ui.dp(ctx, 50)); ll.bottomMargin = Ui.dp(ctx, 2);
+            mSuggest.addView(line, ll);
+        }
+        // 2. 关键词联想行
         for (final String[] r : rows) {
             LinearLayout line = Ui.row(ctx);
             line.setGravity(Gravity.CENTER_VERTICAL);
@@ -388,6 +513,22 @@ public class SearchPage extends Page {
             line.setOnClickListener(v -> { mInput.setText(r[0]); doSearch(r[0]); });
             LinearLayout.LayoutParams ll = Ui.lp(-1, Ui.dp(ctx, 48)); ll.bottomMargin = Ui.dp(ctx, 2);
             mSuggest.addView(line, ll);
+        }
+        // 显式串联联想行的上下焦点：首行按「上」回输入框，行间按上下键顺滑切换，右键不乱跳
+        int count = mSuggest.getChildCount();
+        View prev = null;
+        for (int i = 0; i < count; i++) {
+            View child = mSuggest.getChildAt(i);
+            if (child.getId() == View.NO_ID) child.setId(View.generateViewId());
+            child.setNextFocusRightId(child.getId());
+            if (i == 0) {
+                child.setNextFocusUpId(mInput.getId());
+                mInput.setNextFocusDownId(child.getId());
+            } else if (prev != null) {
+                prev.setNextFocusDownId(child.getId());
+                child.setNextFocusUpId(prev.getId());
+            }
+            prev = child;
         }
         mSuggest.setVisibility(View.VISIBLE);
         mHistoryHead.setVisibility(View.GONE); mHistoryRow.setVisibility(View.GONE);

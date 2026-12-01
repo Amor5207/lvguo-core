@@ -7,7 +7,7 @@
   var recentPlayback = new Map(), historyRequest = 0, historyLoaded = false;
   var TTL = 90 * 1000, BOARDS = null;
   var memo = {}, pendingRestore = 0, navFresh = false, curRoute = '', hasHero = false;
-  var BASE = (/^\/pc(?=\/|$)/.exec(location.pathname) || [''])[0];
+  var BASE = (/^\/(?:pc|preview)(?=\/|$)/.exec(location.pathname) || [''])[0];
 
   // ------------------------------------------------------------ 小工具
   function remember(list) { (list || []).forEach(function (s) { var id = s.id || s.seriesId; if (id) cache[id] = Object.assign(cache[id] || {}, s); }); }
@@ -71,10 +71,10 @@
 
   // ------------------------------------------------------------ 组件
   function card(s, o) {
-    o = o || {}; var id = s.id || s.seriesId, eps = s.episodes || s.episodeCount;
-    return '<button class="card' + (o.i != null ? ' rise' : '') + '"' + (o.i != null ? ' style="--i:' + Math.min(o.i, 17) + '"' : '') + ' data-id="' + id + '"><div class="poster">' + LV.img(s.cover, s.title, o.w || 360) +
+    o = o || {}; var id = s.id || s.seriesId, eps = s.episodes || s.episodeCount, isOff = !!(s.unavailable || offIds[id]);
+    return '<button class="card' + (o.i != null ? ' rise' : '') + (isOff ? ' off' : '') + '"' + (o.i != null ? ' style="--i:' + Math.min(o.i, 17) + '"' : '') + (isOff ? ' data-off="' + id + '" aria-disabled="true"' : ' data-id="' + id + '"') + '><div class="poster">' + LV.img(s.cover, s.title, o.w || 360) +
       (o.rank ? '<span class="rk' + (o.rank <= 3 ? ' top' : '') + '">' + o.rank + '</span>' : '') +
-      (eps && !o.nobadge ? '<span class="badge">' + eps + '集</span>' : '') + (o.x ? '<span class="x" data-x="' + o.x + '" title="移除">' + ic('close') + '</span>' : '') + '</div>' +
+      (isOff ? '<span class="badge off">已下架</span>' : (eps && !o.nobadge ? '<span class="badge">' + eps + '集</span>' : '')) + (o.x ? '<span class="x" data-x="' + o.x + '" title="移除">' + ic('close') + '</span>' : '') + '</div>' +
       '<div class="t">' + (o.th || esc(s.title)) + '</div>' + (o.sub ? '<div class="s">' + esc(o.sub) + '</div>' : '') + '</button>';
   }
   function cardSk(n) { return Array.from({ length: n }, function () { return '<div class="card sk"><div class="poster skel"></div><div class="t skel"></div></div>'; }).join(''); }
@@ -270,11 +270,11 @@
 
   // ------------------------------------------------------------ 路由（HTML5 History）
   var hops = 0;
-  function stripBase(p) { return p.replace(/^\/pc(?=\/|$)/, '') || '/'; }
+  function stripBase(p) { return p.replace(/^\/(?:pc|preview)(?=\/|$)/, '') || '/'; }
   function currentURL() { return stripBase(location.pathname) + location.search; }
   function fullPath(url) { return BASE ? BASE + (url === '/' ? '' : url) : url; }
   function isAppPath(p) {
-    return /^\/(?:pc(?:\/|$))?(?:$|home$|feed$|rank$|category$|mine(?:\/(?:history|fav|reserve))?$|detail\/\d+$|play$|downloads$|settings$|search$)/.test(p);
+    return /^\/(?:(?:pc|preview)(?:\/|$))?(?:$|home$|feed$|rank$|category$|mine(?:\/(?:history|fav|reserve))?$|detail\/\d+$|play$|downloads$|settings$|search$)/.test(p);
   }
   function isStandalonePlay() { return stripBase(location.pathname) === '/play'; }
   function isHomePath() { return /^\/(?:home)?$/.test(stripBase(location.pathname)); }
@@ -386,18 +386,42 @@
     var pl = e.target.closest('[data-play]'); if (pl) { e.stopPropagation(); return playSeries(pl.dataset.play); }
     var inf = e.target.closest('[data-info]'); if (inf) return openDetail(inf.dataset.info);
     var cw = e.target.closest('[data-cw]'); if (cw) return playSeries(cw.dataset.cw);
+    var off = e.target.closest('[data-off]'); if (off) { LV.toast('该剧已下架，暂无法查看详情'); return; }
     var sn = e.target.closest('[data-soon]'); if (sn) return soonPopup(sn.dataset.soon);
     var el = e.target.closest('[data-id]'); if (el) openDetail(el.dataset.id, el);
   });
-  // 悬停预取详情与播放源：点开时数据已在缓存里
+  function isUnavailableErr(msg) {
+    return /服务异常|详情不可用|详情节点为空|剧集编号无效|下架|不存在|已删除/.test(String(msg || ''));
+  }
+  var offIds = {};
+  function markCardOff(id) {
+    if (!id) return;
+    offIds[id] = 1;
+    $$('.card[data-id="' + id + '"]').forEach(function (el) {
+      el.removeAttribute('data-id');
+      el.setAttribute('data-off', id);
+      el.setAttribute('aria-disabled', 'true');
+      el.classList.add('off');
+      var poster = $('.poster', el);
+      if (poster && !$('.badge.off', poster)) {
+        var oldB = $('.badge', poster);
+        if (oldB) oldB.remove();
+        poster.insertAdjacentHTML('beforeend', '<span class="badge off">已下架</span>');
+      }
+    });
+  }
+  // 悬停预取详情与播放源：点开时数据已在缓存里；若上游已下架则即时标记并禁止点进
   var warmT = 0;
   view.addEventListener('pointerover', function (e) {
     var c = e.target.closest('[data-id],[data-cw],[data-play]'); if (!c || c.contains(e.relatedTarget)) return;
     clearTimeout(warmT); var id = c.dataset.id || c.dataset.cw || c.dataset.play, isDirect = !!(c.dataset.cw || c.dataset.play);
+    if (offIds[id]) { markCardOff(id); return; }
     warmT = setTimeout(function () {
       if (PL || OPENING) return;
       var p = progressOf(id), lite = (isDirect && (historyLoaded || p)) ? '1' : undefined;
-      api('/api/detail', { query: { id: id, lite: lite }, ttl: TTL }).catch(function () {});
+      api('/api/detail', { query: { id: id, lite: lite }, ttl: TTL }).catch(function (er) {
+        if (er && isUnavailableErr(er.message)) markCardOff(id);
+      });
       var vid = (p && p.vid) || (cache[id] && cache[id].firstVid) || '';
       if (vid) playInfo(vid, LV.get('quality')).catch(function () {});
     }, 120);
@@ -961,12 +985,65 @@
     syncTopSearch(q0 || '');
     var root = mount('<div class="spage">' +
       '<div class="sp-head"><h1>搜索</h1>' +
-      '<form id="sp-form" class="sp-box" autocomplete="off">' + ic('search') +
+      '<div class="sp-box-wrap"><form id="sp-form" class="sp-box" autocomplete="off">' + ic('search') +
       '<input id="sp-input" type="search" placeholder="输入剧名、演员或关键词..." spellcheck="false" value="' + esc(q0 || '') + '">' +
       '<button id="sp-clear" class="sp-clr" type="button"' + (q0 ? '' : ' hidden') + ' aria-label="清除">' + ic('close') + '</button>' +
-      '<button class="btn primary sp-go" type="submit">搜索</button></form></div>' +
+      '<button class="btn primary sp-go" type="submit">搜索</button></form><div id="sp-suggest" class="top-suggest" hidden></div></div></div>' +
       '<div id="sp-body"></div></div>');
-    var form = $('#sp-form', root), inp = $('#sp-input', root), clr = $('#sp-clear', root), body = $('#sp-body', root);
+    var form = $('#sp-form', root), inp = $('#sp-input', root), clr = $('#sp-clear', root), body = $('#sp-body', root), spSug = $('#sp-suggest', root);
+    var spSugTok = 0;
+    function hideSpSug() { spSugTok++; if (spSug) { spSug.hidden = true; spSug.innerHTML = ''; } }
+    function renderSpSug(q, sList, kws, loadingMore) {
+      if (!spSug) return;
+      sList = (sList || []).slice(0, 4);
+      kws = (kws || []).slice(0, 8);
+      if (!sList.length && !kws.length && !loadingMore) {
+        kws = [q];
+      }
+      var sHtml = sList.length
+        ? '<div class="ts-hd">直达剧集</div><div class="ts-series-list">' + sList.map(function (s) {
+            var sub = [s.episodes ? '全 ' + s.episodes + ' 集' : '待上线', s.category || ''].filter(Boolean).join(' · ');
+            return '<button type="button" class="ts-series" data-sid="' + esc(s.id) + '" data-stitle="' + esc(s.title) + '" data-seps="' + (+s.episodes || 0) + '">' +
+              '<span class="ts-cov">' + (s.cover ? LV.img(s.cover, s.title, 120) : ic('film')) + '</span>' +
+              '<span class="ts-smeta"><span class="ts-stitle">' + hl(s.title, q) + '</span>' +
+              (sub ? '<span class="ts-ssub">' + esc(sub) + '</span>' : '') + '</span>' +
+              '<span class="ts-go">' + (s.episodes ? '直达' : '预约') + '</span></button>';
+          }).join('') + '</div>'
+        : '';
+      var rowsHtml = (loadingMore && !kws.length)
+        ? '<button type="button" class="ts-item" data-sq="' + esc(q) + '">' + ic('search') + '<span class="ts-txt">' + esc(q) + '</span><span class="ts-tag">搜索</span></button>'
+        : kws.map(function (kw) {
+            var isSelf = kw === q && !sList.length && kws.length === 1;
+            return '<button type="button" class="ts-item" data-sq="' + esc(kw) + '">' + ic('search') + '<span class="ts-txt">' + hl(kw, q) + '</span>' + (isSelf ? '<span class="ts-tag">搜索</span>' : '') + '</button>';
+          }).join('');
+      var skHtml = loadingMore
+        ? [64, 48, 72, 54].map(function (w) { return '<div class="ts-sk"><i class="skel"></i><span class="skel" style="max-width:' + w + '%"></span></div>'; }).join('')
+        : '';
+      spSug.innerHTML = sHtml + ((rowsHtml || skHtml) ? ('<div class="ts-hd">搜索建议</div>' + rowsHtml + skHtml) : '');
+      spSug.hidden = false;
+    }
+    var fetchSpSug = LV.debounce(function () {
+      var q = inp.value.trim();
+      if (!q || q === lastQ || document.activeElement !== inp) { hideSpSug(); return; }
+      var myTok = ++spSugTok;
+      api('/api/suggest', { query: { q: q }, ttl: 120000 }).then(function (r) {
+        if (!root.isConnected || myTok !== spSugTok || inp.value.trim() !== q || q === lastQ || document.activeElement !== inp) return;
+        var sList = (r && Array.isArray(r.series)) ? r.series.filter(function (s) { return s && s.id && s.title; }).slice(0, 4) : [];
+        if (sList.length) remember(sList);
+        var kws = ((r && r.items) || []).map(function (w) { return String(w || '').trim(); }).filter(Boolean).slice(0, 8);
+        renderSpSug(q, sList, kws, false);
+      }).catch(function () {
+        if (root.isConnected && myTok === spSugTok && inp.value.trim() === q && q !== lastQ && document.activeElement === inp) {
+          renderSpSug(q, [], [q], false);
+        }
+      });
+    }, 80);
+    function triggerSpSug() {
+      var q = inp.value.trim();
+      if (!q || q === lastQ || document.activeElement !== inp) { hideSpSug(); return; }
+      renderSpSug(q, [], [], true);
+      fetchSpSug();
+    }
     var tok = 0, page = 1, lastQ = null, seen = {}, totalShown = 0, inf = null;
     setTimeout(function () { if (root.isConnected && !q0) inp.focus(); }, 30);
 
@@ -1026,6 +1103,7 @@
     }
 
     function run(q, commit) {
+      hideSpSug();
       q = (q || '').trim();
       clr.hidden = !q;
       syncTopSearch(q);
@@ -1056,13 +1134,34 @@
     searchLiveRun = run;
     cleanups.push(function () { stopInf(); if (searchLiveRun === run) searchLiveRun = null; syncTopSearch(''); });
 
-    inp.addEventListener('input', function () {
+    inp.addEventListener('input', function (e) {
       var v = inp.value.trim();
       clr.hidden = !v;
-      if (!v && lastQ) run('', false);
+      if (!v) { hideSpSug(); if (lastQ) run('', false); return; }
+      if (!e.isComposing) triggerSpSug();
     });
-    form.addEventListener('submit', function (e) { e.preventDefault(); run(inp.value, true); });
-    clr.onclick = function () { inp.value = ''; run('', false); inp.focus(); };
+    inp.addEventListener('compositionend', function () { triggerSpSug(); });
+    inp.addEventListener('focus', function () { var v = inp.value.trim(); if (v && v !== lastQ) triggerSpSug(); });
+    inp.addEventListener('click', function () { var v = inp.value.trim(); if (v && v !== lastQ && spSug && spSug.hidden) triggerSpSug(); });
+    inp.addEventListener('keydown', function (e) { if (e.key === 'Escape') hideSpSug(); });
+    inp.addEventListener('blur', function () { hideSpSug(); });
+    if (spSug) {
+      spSug.addEventListener('pointerdown', function (e) { e.preventDefault(); });
+      spSug.addEventListener('click', function (e) {
+        var sb = e.target.closest('[data-sid]');
+        if (sb) {
+          var sid = sb.dataset.sid, stitle = sb.dataset.stitle || '', seps = +(sb.dataset.seps || 0);
+          if (stitle) saveRecent(stitle);
+          hideSpSug();
+          if (seps > 0) openDetail(sid); else soonPopup(sid, { title: stitle });
+          return;
+        }
+        var qb = e.target.closest('[data-sq]');
+        if (qb) { inp.value = qb.dataset.sq; hideSpSug(); run(qb.dataset.sq, true); }
+      });
+    }
+    form.addEventListener('submit', function (e) { e.preventDefault(); hideSpSug(); inp.blur(); run(inp.value, true); });
+    clr.onclick = function () { inp.value = ''; hideSpSug(); run('', false); inp.focus(); };
     root.addEventListener('click', function (e) {
       // 只把热搜词 / 最近搜索按钮当作关键词；封面占位图 span.im 也带 data-q（32px 缩略图），不能误触发搜索
       var qbtn = e.target.closest('.hot-kw[data-q], .chip[data-q]'), cl = e.target.closest('[data-clear]'), rs = e.target.closest('[data-reset]'), cid = e.target.closest('[data-id]');
@@ -1077,21 +1176,32 @@
     var tf = $('#topSearchForm'), ti = $('#topSearchInput'), tc = $('#topSearchClear'), td = $('#topSuggest');
     if (!tf || !ti || !td) return;
     var reqTok = 0, activeIdx = -1;
-    function hideSuggest() { td.hidden = true; td.innerHTML = ''; activeIdx = -1; }
+    function hideSuggest() { reqTok++; td.hidden = true; td.innerHTML = ''; activeIdx = -1; }
     closeTopSuggest = hideSuggest;
-    function renderSuggest(q, items, loadingMore) {
-      if (!items.length && !loadingMore) { hideSuggest(); return; }
+    function renderSuggest(q, items, loadingMore, seriesList) {
+      var sList = (seriesList || []).slice(0, 4);
+      if (!items.length && !sList.length && !loadingMore) { hideSuggest(); return; }
       activeIdx = -1;
+      var seriesHtml = sList.length
+        ? '<div class="ts-hd">直达剧集</div><div class="ts-series-list">' + sList.map(function (s) {
+            var sub = [s.episodes ? '全 ' + s.episodes + ' 集' : '待上线', s.category || ''].filter(Boolean).join(' · ');
+            return '<button type="button" class="ts-series ts-nav" data-sid="' + esc(s.id) + '" data-stitle="' + esc(s.title) + '" data-seps="' + (+s.episodes || 0) + '">' +
+              '<span class="ts-cov">' + (s.cover ? LV.img(s.cover, s.title, 120) : ic('film')) + '</span>' +
+              '<span class="ts-smeta"><span class="ts-stitle">' + (q ? hl(s.title, q) : esc(s.title)) + '</span>' +
+              (sub ? '<span class="ts-ssub">' + esc(sub) + '</span>' : '') + '</span>' +
+              '<span class="ts-go">' + (s.episodes ? '直达' : '预约') + '</span></button>';
+          }).join('') + '</div>'
+        : '';
       var hd = q ? '搜索建议' : (recent.length ? '最近 / 热门搜索' : '大家都在搜');
       var rowsHtml = items.map(function (it) {
-        return '<button type="button" class="ts-item" data-sq="' + esc(it.kw) + '">' + ic(it.isRecent ? 'clock' : 'search') +
+        return '<button type="button" class="ts-item ts-nav" data-sq="' + esc(it.kw) + '">' + ic(it.isRecent ? 'clock' : 'search') +
           '<span class="ts-txt">' + (q ? hl(it.kw, q) : esc(it.kw)) + '</span>' +
           (it.tag ? '<span class="ts-tag">' + esc(it.tag) + '</span>' : '') + '</button>';
       }).join('');
       var skHtml = loadingMore ? [62, 48, 70, 54].map(function (w) {
         return '<div class="ts-sk"><i class="skel"></i><span class="skel" style="max-width:' + w + '%"></span></div>';
       }).join('') : '';
-      td.innerHTML = '<div class="ts-hd">' + hd + '</div>' + rowsHtml + skHtml;
+      td.innerHTML = seriesHtml + ((rowsHtml || skHtml) ? ('<div class="ts-hd">' + hd + '</div>' + rowsHtml + skHtml) : '');
       td.hidden = false;
     }
     function fetchTopSuggest() {
@@ -1115,35 +1225,21 @@
         }
         return;
       }
-      var lower = q.toLowerCase(), localSeen = Object.create(null), localMatches = [];
-      recent.forEach(function (kw) {
-        if (localMatches.length < 3 && kw.toLowerCase().indexOf(lower) >= 0 && !localSeen[kw]) {
-          localSeen[kw] = 1; localMatches.push({ kw: kw, isRecent: true, tag: '历史' });
-        }
-      });
-      ((HOT_KW && HOT_KW.length) ? HOT_KW : localSeedKeywords()).forEach(function (kw) {
-        if (localMatches.length < 6 && kw.toLowerCase().indexOf(lower) >= 0 && !localSeen[kw]) {
-          localSeen[kw] = 1; localMatches.push({ kw: kw, isRecent: false, tag: '热门' });
-        }
-      });
-      if (localMatches.length) {
-        renderSuggest(q, localMatches, false);
-      } else {
-        renderSuggest(q, [{ kw: q, isRecent: false, tag: '直达搜索' }], true);
-      }
+      renderSuggest(q, [{ kw: q, isRecent: false, tag: '搜索' }], true);
       api('/api/suggest', { query: { q: q }, ttl: 120000 }).then(function (r) {
-        if (myTok !== reqTok || ti.value.trim() !== q) return;
-        var seen = Object.create(null), list = localMatches.slice();
-        list.forEach(function (x) { seen[x.kw] = 1; });
-        (r.items || []).forEach(function (kw) {
+        if (myTok !== reqTok || ti.value.trim() !== q || document.activeElement !== ti) return;
+        var seriesList = (r && Array.isArray(r.series)) ? r.series.filter(function (s) { return s && s.id && s.title; }) : [];
+        if (seriesList.length) remember(seriesList);
+        var seen = Object.create(null), list = [];
+        ((r && r.items) || []).forEach(function (kw) {
           kw = String(kw || '').trim();
-          if (kw && !seen[kw] && list.length < 10) { seen[kw] = 1; list.push({ kw: kw, isRecent: false, tag: '' }); }
+          if (kw && !seen[kw] && list.length < 8) { seen[kw] = 1; list.push({ kw: kw, isRecent: false, tag: '' }); }
         });
-        if (!list.length) list.push({ kw: q, isRecent: false, tag: '搜索' });
-        renderSuggest(q, list, false);
+        if (!list.length && !seriesList.length) list.push({ kw: q, isRecent: false, tag: '搜索' });
+        renderSuggest(q, list, false, seriesList);
       }).catch(function () {
-        if (myTok !== reqTok || ti.value.trim() !== q) return;
-        if (!localMatches.length) renderSuggest(q, [{ kw: q, isRecent: false, tag: '搜索' }], false);
+        if (myTok !== reqTok || ti.value.trim() !== q || document.activeElement !== ti) return;
+        renderSuggest(q, [{ kw: q, isRecent: false, tag: '搜索' }], false);
       });
     }
     var liveSuggest = LV.debounce(fetchTopSuggest, 60);
@@ -1156,20 +1252,36 @@
     ti.addEventListener('compositionend', function () { liveSuggest(); });
     ti.addEventListener('keydown', function (e) {
       if (td.hidden) return;
-      var items = $$('.ts-item', td);
+      var items = $$('.ts-nav', td);
       if (!items.length) return;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
         activeIdx = e.key === 'ArrowDown' ? (activeIdx + 1) % items.length : (activeIdx <= 0 ? items.length - 1 : activeIdx - 1);
         items.forEach(function (el, idx) { el.classList.toggle('on', idx === activeIdx); });
-        ti.value = items[activeIdx].dataset.sq || ti.value;
+        var cur = items[activeIdx];
+        ti.value = cur.dataset.sq || cur.dataset.stitle || ti.value;
         if (tc) tc.hidden = !ti.value.trim();
+      } else if (e.key === 'Enter' && activeIdx >= 0 && items[activeIdx] && items[activeIdx].dataset.sid) {
+        e.preventDefault();
+        var sbtn = items[activeIdx];
+        var sid = sbtn.dataset.sid, stitle = sbtn.dataset.stitle || '', seps = +(sbtn.dataset.seps || 0);
+        if (stitle) saveRecent(stitle);
+        hideSuggest();
+        if (seps > 0) openDetail(sid); else soonPopup(sid, { title: stitle });
       } else if (e.key === 'Escape') {
         hideSuggest();
       }
     });
     td.addEventListener('pointerdown', function (e) { e.preventDefault(); });
     td.addEventListener('click', function (e) {
+      var sb = e.target.closest('[data-sid]');
+      if (sb) {
+        var sid = sb.dataset.sid, stitle = sb.dataset.stitle || '', seps = +(sb.dataset.seps || 0);
+        if (stitle) saveRecent(stitle);
+        hideSuggest();
+        if (seps > 0) openDetail(sid); else soonPopup(sid, { title: stitle });
+        return;
+      }
       var b = e.target.closest('[data-sq]');
       if (!b) return;
       var q = b.dataset.sq;
@@ -1208,7 +1320,20 @@
       '<section class="dhead"><div class="dposter poster">' + (s.cover ? LV.img(s.cover, s.title, 600, true) : '') + '</div>' +
       '<div class="dinfo">' + (s.title ? '<h1>' + esc(s.title) + '</h1>' : '<div class="skel" style="width:60%;height:44px"></div>') + '<div class="skel t" style="width:40%;margin-top:22px"></div><div class="skel t" style="width:92%;margin-top:22px"></div><div class="skel t" style="width:86%;margin-top:12px"></div><div class="skel t s" style="margin-top:12px"></div><div class="skel" style="width:190px;height:48px;border-radius:12px;margin-top:30px"></div></div></section>' +
       '<section class="dsec"><div class="sh2"><h2>选集</h2></div><div class="epg">' + epSk(30) + '</div></section></div>');
-    var r; try { r = await api('/api/detail', { query: { id: id }, ttl: TTL }); } catch (e) { $('.dsec', root).outerHTML = failed(e.message); return; }
+    var r; try { r = await api('/api/detail', { query: { id: id }, ttl: TTL }); } catch (e) {
+      var unavail = isUnavailableErr(e && e.message);
+      if (unavail) offIds[id] = 1;
+      if (!$('.dposter .im', root)) $('.dposter', root).innerHTML = LV.img('', s.title || '暂无封面', 600, true);
+      var di0 = $('.dinfo', root);
+      if (di0) {
+        di0.innerHTML = '<h1>' + esc(s.title || '剧集暂不可用') + '</h1>' +
+          '<div class="dsoon"><span class="tag">' + (unavail ? '已下架' : '加载失败') + '</span><span>' + esc(unavail ? '该剧已下架或暂不可播放' : (e && e.message || '请稍后重试')) + '</span></div>';
+      }
+      $('.dsec', root).outerHTML = unavail
+        ? empty('film', '该剧已下架或暂不可用', '上游已移除该剧集，无法查看详情或播放', '<button class="btn primary" data-back>' + ic('back') + '返回上一页</button>')
+        : failed(e && e.message);
+      return;
+    }
     if (stripBase(location.pathname) !== '/detail/' + id) return;
     var d = r.detail, prog = latestProgress(id, r.progress), fav = !!r.favorite, cur = prog ? prog.episodeIndex : -1, n = d.episodes.length;
     d.favorite = fav;
@@ -1856,9 +1981,13 @@
       var appHtml = '';
       if (appUpdate && appUpdate.hasUpdate) {
         var dlUrl = appUpdate.downloadUrl || appUpdate.releaseUrl || '';
+        var canDirectInstall = !!(LV.caps.desktop && appUpdate.downloadUrl);
         appHtml = row('软件更新', '发现新版本 ' + esc(appUpdate.latestVersion),
           '<div class="upd-acts"><button class="btn sm ghost" data-appcheck>重新检查</button>' +
-          (dlUrl ? '<a class="btn sm ghost" href="' + esc(dlUrl) + '" target="_blank" rel="noopener">下载</a>' : '') + '</div>');
+          (canDirectInstall
+            ? '<button class="btn sm primary" data-appinstall>下载并安装</button>' +
+              '<a class="btn sm ghost" href="' + esc(dlUrl) + '" target="_blank" rel="noopener">手动下载</a>'
+            : (dlUrl ? '<a class="btn sm primary" href="' + esc(dlUrl) + '" target="_blank" rel="noopener">下载</a>' : '')) + '</div>');
       } else {
         var appSub = !appUpdate ? '当前 ' + esc(appVer || '—')
           : (appUpdate.disabled ? '已关闭自动更新' : '当前 ' + esc(appUpdate.currentVersion || appVer || '—'));
@@ -1926,7 +2055,7 @@
     if (LV.caps.download) api('/api/download/settings').then(function (s) { dlSettings = s; redraw('dl'); }).catch(function () {});
     root.addEventListener('click', function (e) {
       var flt = e.target.closest('[data-sflt]');
-      var s = e.target.closest('[data-sw]'), pk = e.target.closest('.seg button'), cm = e.target.closest('[data-coremode]'), co = e.target.closest('[data-core]'), ac = e.target.closest('[data-appcheck]');
+      var s = e.target.closest('[data-sw]'), pk = e.target.closest('.seg button'), cm = e.target.closest('[data-coremode]'), co = e.target.closest('[data-core]'), ac = e.target.closest('[data-appcheck]'), ai = e.target.closest('[data-appinstall]');
       if (flt) {
         activeFlt = flt.dataset.sflt;
         $$('.set-pill', root).forEach(function (b) { b.classList.toggle('on', b.dataset.sflt === activeFlt); });
@@ -1941,6 +2070,35 @@
           appUpdate = r; redraw('core');
           LV.toast(r.disabled ? '当前已关闭自动更新' : (r.hasUpdate ? '发现新版客户端 ' + r.latestVersion : '当前客户端已是最新版本'));
         }).catch(function (er) { LV.toast(er.message); }).then(function () { ac.disabled = false; });
+      }
+      else if (ai) {
+        if (!appUpdate || !appUpdate.downloadUrl) return;
+        ai.disabled = true;
+        var origLabel = ai.textContent;
+        ai.textContent = '正在下载…';
+        LV.toast('正在下载新版安装程序，请稍候…');
+        api('/api/app/update/download', { body: { url: appUpdate.downloadUrl, assetName: appUpdate.assetName || '' } }).then(function (res) {
+          if (!res || !res.path) throw new Error('安装包下载失败');
+          ai.textContent = '立即安装';
+          ai.disabled = false;
+          var name = res.fileName || appUpdate.assetName || '新版安装程序';
+          if (hasNativeIpc()) {
+            confirmBox('安装新版客户端', '安装包（' + name + '）已下载完成。点击「立即安装」将自动关闭当前应用并启动安装程序。', '立即安装').then(function (ok) {
+              if (!ok) return;
+              try {
+                window.ipc.postMessage(JSON.stringify({ type: 'installUpdate', path: res.path }));
+              } catch (err) {
+                LV.toast('启动安装程序失败，请手动运行：' + res.path);
+              }
+            });
+          } else {
+            LV.toast('安装包已下载至：' + res.path);
+          }
+        }).catch(function (er) {
+          ai.disabled = false;
+          ai.textContent = origLabel;
+          LV.toast((er && er.message) || '下载安装程序失败');
+        });
       }
       else if (cm) {
         var nextMode = cm.dataset.coremode;
@@ -2209,7 +2367,8 @@
     api('/api/detail', { query: { id: id, lite: '1' }, ttl: TTL }).then(function (r) {
       if (PL) return;
       if (!r || !r.detail || !r.detail.episodes || !r.detail.episodes.length) {
-        playFail('暂无可播放剧集');
+        playFail('该剧暂未上线');
+        soonPopup(id, r && r.detail ? { title: r.detail.title, cover: r.detail.cover, intro: r.detail.intro } : null);
         return;
       }
       var idx;
@@ -2255,9 +2414,9 @@
     if (PL) return; closeMenu();
     var el = $('#player'); el.hidden = false; el.className = feed ? 'feed' : '';
     var TOUCH = matchMedia('(hover: none)').matches, dockOn = false;
-    var standaloneTitlebar = isStandalonePlay() && LV.caps.customTitlebar;
+    var standaloneTitlebar = !!LV.caps.customTitlebar && !feed;
     el.innerHTML = '<div class="amb"><i style="background-image:url(\'' + esc(LV.sized(d.cover, 200)) + '\')"></i><b></b></div>' +
-      '<div class="stage">' + (feed ? '<div class="fd-cover"></div>' : '') + '</div><div class="dml"></div><div class="flash"></div><div class="pload"><i></i><span>正在加载</span></div><div class="ab-pill" hidden></div>' +
+      '<div class="stage">' + (feed ? '<div class="fd-cover"></div>' : '') + '</div><div class="dml"></div><div class="flash"></div><div class="pload"><i></i><span>正在加载</span></div><div class="ab-pill" hidden></div><div class="epload" hidden><div class="epl-bg"></div><div class="epl-body"><small>正在加载</small><b class="epl-ep"></b><span class="epl-title"></span><i class="epl-spin"></i></div></div>' +
       (standaloneTitlebar ? '<div class="win-ctrls win-ctrls-player"><button class="win-btn" type="button" data-win="minimize" title="最小化" aria-label="最小化"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button><button class="win-btn" type="button" data-win="maximize" title="最大化 / 还原" aria-label="最大化"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg></button><button class="win-btn win-close" type="button" data-win="close" title="关闭" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>' : '') +
       '<div class="ui"><div class="shade t"></div><div class="shade b"></div>' +
       '<div class="ptop">' + ((standaloneTitlebar || feed) ? '' : '<button class="cbtn" data-a="close" title="返回 (Esc)" aria-label="返回">' + ic('back') + '</button>') + '<div class="title"><b class="tt"></b><small class="ee"></small></div>' +
@@ -2266,16 +2425,17 @@
       '<div class="mid"><button class="big" data-a="toggle" title="播放 (空格)" aria-label="播放">' + ic('play', 'play') + '</button></div>' +
       '<div class="pbot">' + (feed ? '<div class="fd-info"><h2></h2><div class="fd-sub"></div><p class="fd-desc"></p></div>' : '') +
       '<div class="prog"><div class="r2"><div class="buf"></div><div class="fill"></div><div class="knob"></div></div><div class="tip">0:00</div></div>' +
-      '<div class="ctrl"><button class="cbtn plain pp" data-a="toggle" title="播放 / 暂停 (空格)" aria-label="播放 / 暂停">' + ic('pause') + '</button><button class="cbtn plain" data-a="prev" title="上一集 (P)" aria-label="上一集">' + ic('prev') + '</button><button class="cbtn plain" data-a="next" title="下一集 (N)" aria-label="下一集">' + ic('next') + '</button><span class="time">0:00 / 0:00</span><form class="dm-send" autocomplete="off"><span class="dm-compose-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="4"/><path d="M8 21l3-4M8 9h8M8 12h5"/></svg></span><input class="dm-inp" type="text" maxlength="100" placeholder="发一条弹幕…" aria-label="发送弹幕"><button class="dm-sub" type="submit">发送</button></form><span class="sp"></span>' +
+      '<div class="ctrl"><button class="cbtn plain pp" data-a="toggle" title="播放 / 暂停 (空格)" aria-label="播放 / 暂停">' + ic('pause') + '</button><button class="cbtn plain" data-a="prev" title="上一集 (P)" aria-label="上一集">' + ic('prev') + '</button><button class="cbtn plain" data-a="next" title="下一集 (N)" aria-label="下一集">' + ic('next') + '</button><span class="time">0:00 / 0:00</span><form class="dm-send" autocomplete="off"><button type="button" class="dm-emoji-btn" title="表情" aria-label="表情">' + ic('emoji') + '</button><div class="inpwrap"><div class="dm-inp richinp is-empty" contenteditable="true" role="textbox" spellcheck="false" data-ph="发一条弹幕…" aria-label="发送弹幕"></div></div><button class="dm-sub" type="submit">发送</button><div class="dm-emoji-pop" hidden><div class="emoji-head"><b>表情</b><button type="button" class="emoji-close" data-dm-emoji-close title="关闭" aria-label="关闭">' + ic('close') + '</button></div><div class="emoji-grid"></div></div></form><span class="sp"></span>' +
       '<button class="cbtn plain" data-a="fav" title="收藏" aria-label="收藏">' + ic('heart') + '</button>' +
       (LV.caps.download ? '<button class="cbtn plain" data-a="dl" title="下载剧集" aria-label="下载剧集">' + ic('download') + '</button>' : '') +
       '<button class="cbtn plain" data-a="dm" title="弹幕开关 (D)" aria-label="弹幕开关">' + ic('danmaku') + '</button><button class="cbtn plain" data-a="dmset" title="弹幕设置" aria-label="弹幕设置">' + ic('sliders') + '</button><button class="cbtn plain" data-a="vol" title="音量 (M 静音)" aria-label="音量">' + ic('volume') + '</button>' +
       '<button class="cbtn plain" data-a="rate" title="倍速 (1x)" aria-label="倍速">' + ic('speed') + '</button><button class="cbtn plain" data-a="quality" title="清晰度" aria-label="清晰度">' + ic('hd') + '</button>' +
       (LV.caps.desktop && LV.caps.gpuShaders && LV.supportsGpuEnhancement() ? '<button class="cbtn plain" data-a="gpufx" title="画质增强" aria-label="画质增强">' + ic('enhance') + '</button>' : '') +
       '<button class="cbtn plain" data-a="tools" title="播放工具" aria-label="播放工具">' + ic('tools') + '</button>' +
-      '<button class="cbtn plain" data-a="dock" title="选集与评论 (T)" aria-label="选集与评论">' + ic('list') + '</button><button class="cbtn plain" data-a="full" title="全屏 (F)" aria-label="全屏">' + ic('full') + '</button></div></div></div>' +
+      '<button class="cbtn plain" data-a="cm" title="评论" aria-label="评论">' + ic('message') + '</button><button class="cbtn plain" data-a="dock" title="选集 (T)" aria-label="选集">' + ic('list') + '</button><button class="cbtn plain" data-a="full" title="全屏 (F)" aria-label="全屏">' + ic('full') + '</button></div></div></div>' +
       (feed ? '<div class="fd-bar"><i></i></div>' : '') +
-      '<div class="dock-backdrop"><aside class="dock" role="dialog" aria-modal="true" aria-label="选集与评论"><div class="dh"><div class="dseg"><i></i><button class="dtab on" data-dt="eps">选集</button><button class="dtab" data-dt="cm">评论</button></div><button class="cbtn plain" data-a="dock" title="关闭 (Esc)" aria-label="关闭">' + ic('close') + '</button></div><div class="db"></div></aside></div>';
+      '<div class="dock-backdrop"><aside class="dock" role="dialog" aria-modal="true" aria-label="选集与评论"><div class="dh"><b class="dtitle">选集</b><button class="cbtn plain" data-a="dock" title="关闭 (Esc)" aria-label="关闭">' + ic('close') + '</button></div><div class="db"></div></aside></div>' +
+            '<div class="cm-backdrop"><aside class="cmp" role="dialog" aria-modal="true" aria-label="评论"><div class="dh"><b class="dtitle">评论</b><span class="cm-total"></span><button class="cbtn plain" data-a="cm" title="关闭" aria-label="关闭">' + ic('close') + '</button></div><div class="cmb"></div><div class="cm-replyto" hidden><span></span><button type="button" data-cm-cancelreply title="取消回复" aria-label="取消回复">' + ic('close') + '</button></div><div class="cm-attach" hidden></div><div class="cm-emoji" hidden><div class="emoji-head"><b>表情</b><button type="button" class="emoji-close" data-cm-emoji-close title="关闭" aria-label="关闭">' + ic('close') + '</button></div><div class="emoji-grid"></div></div><form class="cm-form" autocomplete="off"><button type="button" class="cm-tool" data-cm-emoji title="表情" aria-label="表情">' + ic('emoji') + '</button><button type="button" class="cm-tool" data-cm-img title="图片" aria-label="图片">' + ic('image') + '</button><div class="inpwrap"><div class="cm-inp richinp is-empty" contenteditable="true" role="textbox" spellcheck="false" data-ph="写评论…" aria-label="写评论"></div></div><button class="cm-sub" type="submit">发送</button></form><input type="file" class="cm-file" accept="image/*" hidden><div class="cm-viewer" hidden><button type="button" class="cm-viewer-close" data-cm-viewer-close title="关闭预览" aria-label="关闭预览">' + ic('close') + '</button><img alt=""></div></aside></div>';
     el.classList.toggle('dock-on', dockOn);
     var stage = $('.stage', el), v = null, db = $('.db', el);
     var dm = new LV.Danmaku($('.dml', el), {
@@ -2284,7 +2444,7 @@
     });
     var gpuFx = (LV.caps.desktop && LV.caps.gpuShaders && LV.supportsGpuEnhancement() && LV.GpuVideoFX) ? new LV.GpuVideoFX(stage) : null;
     var fdCover = $('.fd-cover', stage), fdBar = $('.fd-bar i', el);
-    var S = { d: d, i: Math.max(0, Math.min(index, d.episodes.length - 1)), gears: [], quality: LV.get('quality'), activeQuality: LV.get('quality'), def: '', start: posMs / 1000, idle: 0, token: 0, tab: 'eps', cmN: 30, pre: null, browseDetail: d, browseSeasonID: d.id, seasonDetails: {}, seasonRequest: 0, browseLoading: false, recovery: { attempts: 0, timer: null, stable: null, stall: null },
+    var S = { d: d, i: Math.max(0, Math.min(index, d.episodes.length - 1)), gears: [], quality: LV.get('quality'), activeQuality: LV.get('quality'), def: '', start: posMs / 1000, idle: 0, token: 0, tab: 'eps', cmN: 30, cmCursor: '', cmItems: [], cmHasMore: false, cmLoading: false, cmTotal: 0, cmOpen: false, cmReplies: {}, pre: null, browseDetail: d, browseSeasonID: d.id, seasonDetails: {}, seasonRequest: 0, browseLoading: false, recovery: { attempts: 0, timer: null, stable: null, stall: null },
       feed: feed || null, feedIdx: feed ? feed.index : 0, feedWarms: Object.create(null), feedNavToken: 0, fav: !!d.favorite, slideTimer: null,
       outroSkipped: false, srcAr: null,
       feedHistoryEligible: !feed || index >= 1 || !!progressOf(d.id) };
@@ -2305,8 +2465,8 @@
       if (!dmForm || !dmInp || !dmSub) return;
       var logged = !!LV.loggedIn;
       dmForm.classList.toggle('guest', !logged);
-      dmInp.readOnly = !logged;
-      dmInp.placeholder = logged ? '发一条弹幕…' : '登录后发弹幕';
+      dmInp.contentEditable = logged ? 'true' : 'false';
+      dmInp.dataset.ph = logged ? '发一条弹幕…' : '登录后发弹幕';
       dmSub.disabled = false;
     }
     syncDmSendUI();
@@ -2319,12 +2479,12 @@
         ev.stopPropagation();
         if (!LV.loggedIn) { ev.preventDefault(); showLogin(function () { syncDmSendUI(); }); }
       });
-      dmInp.addEventListener('keydown', function (ev) { ev.stopPropagation(); });
+      dmInp.addEventListener('keydown', function (ev) { ev.stopPropagation(); if (richHandleDeleteKey(dmInp, ev)) return; if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); dmForm.requestSubmit(); } }); dmInp.addEventListener('input', function () { richEmpty(dmInp); });
       dmForm.addEventListener('submit', async function (ev) {
         ev.preventDefault();
         ev.stopPropagation();
         if (!LV.loggedIn) { showLogin(function () { syncDmSendUI(); }); return; }
-        var text = (dmInp.value || '').trim();
+        var text = richText(dmInp).trim();
         if (!text) return;
         var ep = S.d && S.d.episodes && S.d.episodes[S.i];
         if (!ep || !ep.vid) return;
@@ -2332,7 +2492,9 @@
         try {
           var offsetMs = Math.max(0, Math.round((v && Number.isFinite(v.currentTime) ? v.currentTime : 0) * 1000));
           var res = await api('/api/danmaku/send', { body: { id: S.d.id, vid: ep.vid, text: text, offsetMs: offsetMs } });
-          dmInp.value = '';
+          richClear(dmInp);
+          if (dmEmojiPop) dmEmojiPop.hidden = true;
+          if (dmEmojiBtn) dmEmojiBtn.classList.remove('on');
           LV.toast('已发送');
           if (res && res.item) dm.push(res.item);
           else dm.push({ text: text, offsetMs: offsetMs, isMine: true });
@@ -2341,6 +2503,456 @@
         } finally {
           syncDmSendUI();
         }
+      });
+    }
+
+    // ------------------------------------------------------------ 评论（独立面板，与弹幕/选集分开）
+    var cmBackdrop = $('.cm-backdrop', el), cmPanel = $('.cmp', el), cmBody = $('.cmb', el), cmForm = $('.cm-form', el), cmInp = $('.cm-inp', el), cmSub = $('.cm-sub', el);
+    function cmCountLabel() { var t = $('.cm-total', el); if (t) t.textContent = S.cmTotal > 0 ? ('共 ' + S.cmTotal + ' 条') : ''; }
+
+    var cmReplyBar = $('.cm-replyto', el), cmAttach = $('.cm-attach', el), cmEmojiBox = $('.cm-emoji', el), cmFile = $('.cm-file', el), cmViewer = $('.cm-viewer', el);
+    S.cmImages = []; S.cmReplyTo = null;
+    function imgProxy(u) { return u ? LV.apiUrl('/img?u=' + encodeURIComponent(u)) : ''; }
+    function richText(el) {
+      if (!el) return '';
+      var out = '';
+      el.childNodes.forEach(function (n) {
+        if (n.nodeType === 3) out += n.textContent;
+        else if (n.nodeName === 'IMG') out += '[' + (n.dataset.name || (n.alt || '').replace(/^\[|\]$/g, '')) + ']';
+        else if (n.nodeName === 'BR') out += '\n';
+        else out += richText(n);
+      });
+      return out;
+    }
+    function richEmpty(el) {
+      if (!el) return;
+      var empty = !richText(el).trim() && !el.querySelector('img');
+      if (empty && el.innerHTML) el.innerHTML = '';
+      el.classList.toggle('is-empty', empty);
+    }
+    function richClear(el) { if (!el) return; el.innerHTML = ''; el.classList.add('is-empty'); }
+    function richInsertNode(el, node) {
+      if (!el) return;
+      el.focus();
+      var sel = window.getSelection();
+      var range = null;
+      if (sel && sel.rangeCount && el.contains(sel.anchorNode)) range = sel.getRangeAt(0);
+      if (!range) { el.appendChild(node); }
+      else { range.deleteContents(); range.insertNode(node); range.setStartAfter(node); range.collapse(true); sel.removeAllRanges(); sel.addRange(range); }
+      richEmpty(el);
+    }
+    function richInsertEmoji(el, name) {
+      var img = document.createElement('img');
+      img.className = 'emo';
+      img.dataset.name = name;
+      img.alt = '[' + name + ']';
+      img.src = LV.emojiSrc(name);
+      img.draggable = false;
+      richInsertNode(el, img);
+    }
+    function richHandleDeleteKey(el, ev) {
+      if (ev.key !== 'Backspace' && ev.key !== 'Delete') return false;
+      var sel = window.getSelection();
+      if (!sel || !sel.rangeCount || !sel.isCollapsed) return false;
+      var range = sel.getRangeAt(0);
+      if (!el.contains(range.startContainer)) return false;
+      var node = range.startContainer, off = range.startOffset, target = null;
+      if (ev.key === 'Backspace') {
+        if (node.nodeType === 3) {
+          if (off === 0) {
+            var p = node.previousSibling;
+            while (p && p.nodeType === 3 && !p.textContent) p = p.previousSibling;
+            if (p && p.nodeName === 'IMG') target = p;
+          }
+        } else if (node.nodeType === 1 && off > 0) {
+          var prev = node.childNodes[off - 1];
+          if (prev && prev.nodeName === 'IMG') target = prev;
+        }
+      } else {
+        if (node.nodeType === 3) {
+          if (off === node.textContent.length) {
+            var n = node.nextSibling;
+            while (n && n.nodeType === 3 && !n.textContent) n = n.nextSibling;
+            if (n && n.nodeName === 'IMG') target = n;
+          }
+        } else if (node.nodeType === 1 && off < node.childNodes.length) {
+          var next = node.childNodes[off];
+          if (next && next.nodeName === 'IMG') target = next;
+        }
+      }
+      if (!target) return false;
+      ev.preventDefault();
+      var parent = target.parentNode;
+      var idx = Array.prototype.indexOf.call(parent.childNodes, target);
+      parent.removeChild(target);
+      var nr = document.createRange();
+      nr.setStart(parent, Math.min(idx, parent.childNodes.length));
+      nr.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nr);
+      richEmpty(el);
+      return true;
+    }
+    function richInsertText(el, text) {
+      richInsertNode(el, document.createTextNode(text));
+    }
+    function cmTime(ts) {
+      if (!ts) return '';
+      var t = ts > 1e12 ? ts : ts * 1000, d = Date.now() - t;
+      if (d < 60000) return '刚刚';
+      if (d < 3600000) return Math.floor(d / 60000) + '分钟前';
+      if (d < 86400000) return Math.floor(d / 3600000) + '小时前';
+      var dt = new Date(t); return (dt.getMonth() + 1) + '-' + dt.getDate();
+    }
+    function cmImgs(imgs) {
+      if (!imgs || !imgs.length) return '';
+      return '<div class="cmimgs">' + imgs.map(function (m) {
+        return '<button type="button" class="cmimg" data-cmview="' + esc(m.url) + '"><img src="' + esc(imgProxy(m.thumb || m.url)) + '" alt="" loading="lazy"></button>';
+      }).join('') + '</div>';
+    }
+    function cmName(user, id) {
+      return '<span class="cmname" data-cmatuser="' + esc(user || '') + '" data-cmuid="' + esc(id || '') + '">' + esc(user || '匿名用户') + '</span>';
+    }
+    function renderAttach() {
+      if (!cmAttach) return;
+      cmAttach.hidden = !S.cmImages.length;
+      cmAttach.innerHTML = S.cmImages.map(function (m, i) {
+        return '<span class="cmat"><img src="' + esc(imgProxy(m.url)) + '" alt=""><button type="button" data-cm-removeimg="' + i + '" title="移除" aria-label="移除">' + ic('close') + '</button></span>';
+      }).join('');
+    }
+    function setReplyTarget(id, user) {
+      S.cmReplyTo = id ? { id: id, user: user || '' } : null;
+      if (cmReplyBar) {
+        cmReplyBar.hidden = !S.cmReplyTo;
+        var span = cmReplyBar.querySelector('span');
+        if (span) span.textContent = S.cmReplyTo ? ('回复 @' + (S.cmReplyTo.user || '该评论')) : '';
+      }
+      if (cmInp) {
+        cmInp.dataset.ph = S.cmReplyTo ? ('回复 @' + (S.cmReplyTo.user || '该评论') + '…') : '写评论…';
+        if (S.cmReplyTo) cmInp.focus();
+      }
+    }
+    function buildEmojiPanel() {
+      if (!cmEmojiBox || cmEmojiBox.dataset.ready) return;
+      var names = LV.emojiNames || [];
+      var grid = cmEmojiBox.querySelector('.emoji-grid'); grid.innerHTML = names.map(function (n) {
+        return '<button type="button" class="cme" data-cme="' + esc(n) + '" title="[' + esc(n) + ']"><img src="' + LV.emojiSrc(n) + '" alt=""></button>';
+      }).join('');
+      cmEmojiBox.dataset.ready = '1';
+    }
+    function drawReplies(id) {
+      var box = document.querySelector('#player .cmreps[data-reps="' + id + '"]'); if (!box) return;
+      var st = S.cmReplies[id]; if (!st) return;
+      if (!st.open) { box.innerHTML = ''; box.hidden = true; return; }
+      box.hidden = false;
+      if (st.loading && !st.items.length) { box.innerHTML = '<div class="cmrp-empty">正在加载回复…</div>'; return; }
+      if (!st.items.length) { box.innerHTML = '<div class="cmrp-empty">暂无回复</div>'; return; }
+      box.innerHTML = st.items.map(function (r) {
+        return '<div class="cmrp" data-rid="' + esc(r.id) + '">' +
+          '<div class="cmrp-a">' + (r.avatar ? LV.img(r.avatar, '', 48) : esc((r.user || '用')[0])) + '</div>' +
+          '<div class="cmrp-b"><div class="cmrp-u">' + cmName(r.user, id) + (cmTime(r.created) ? '<span class="cm-time">' + cmTime(r.created) + '</span>' : '') + '</div>' +
+          '<div class="cmrp-x">' + LV.emojiHTML(r.text || '') + '</div>' + cmImgs(r.images) +
+          '<div class="cmrp-ops"><button type="button" class="cmlike' + (r.liked ? ' on' : '') + '" data-cmrl="' + esc(r.id) + '">' + ic(r.liked ? 'heartfill' : 'heart') + '<span>' + (r.likes || 0) + '</span></button>' +
+          '<button type="button" class="cmreply" data-cmrrep="' + esc(r.id) + '" data-cmuser="' + esc(r.user || '') + '" data-cmpid="' + esc(id) + '">回复</button>' +
+          (r.isMine ? '<button type="button" class="cmdel" data-cmrd="' + esc(r.id) + '">删除</button>' : '') + '</div></div></div>';
+      }).join('') + (st.hasMore ? '<button type="button" class="cmreply" data-cmrmore="' + esc(id) + '">展开更多</button>' : '');
+    }
+    function loadReplies(id, more) {
+      var ep = S.d && S.d.episodes && S.d.episodes[S.i]; if (!ep || !ep.vid) return;
+      var st = S.cmReplies[id];
+      if (!more && st && (st.loading || st.items.length)) { st.open = !st.open; drawComments(); return; }
+      if (!st) st = S.cmReplies[id] = { items: [], loading: false, open: true, cursor: '', hasMore: false };
+      if (!more) st.open = true;
+      st.loading = true; drawComments();
+      var url = '/api/comments/replies?seriesId=' + encodeURIComponent(S.d.id) + '&vid=' + encodeURIComponent(ep.vid) + '&commentId=' + encodeURIComponent(id) + (more && st.cursor ? '&cursor=' + encodeURIComponent(st.cursor) : '');
+      api(url).then(function (res) {
+        if (PL !== S) return;
+        st.loading = false;
+        var items = (res && res.items) || [];
+        if (more) { var seen = new Set(st.items.map(function (x) { return x.id; })); items.forEach(function (x) { if (x && x.id && !seen.has(x.id)) { seen.add(x.id); st.items.push(x); } }); }
+        else st.items = items;
+        st.cursor = (res && res.cursor) || '';
+        st.hasMore = !!(res && res.has_more) && !!st.cursor;
+        drawComments();
+      }).catch(function (er) {
+        if (PL !== S) return;
+        st.loading = false; drawComments();
+        LV.toast((er && er.message) || '回复加载失败');
+      });
+    }
+    function drawComments() {
+      if (!cmBody) return;
+      var list = S.cmItems || [];
+      if (S.cmLoading && !list.length) { cmBody.innerHTML = '<div class="cmempty">正在加载评论…</div>'; return; }
+      if (!list.length) { cmBody.innerHTML = '<div class="cmempty">还没有评论，来抢沙发</div>'; cmCountLabel(); return; }
+      cmBody.innerHTML = '<div class="cms">' + list.map(function (c) {
+        var st = S.cmReplies[c.id];
+        return '<div class="cm" data-cmid="' + esc(c.id) + '"><div class="ca">' + (c.avatar ? LV.img(c.avatar, '', 80) : esc((c.user || '用')[0])) + '</div>' +
+          '<div class="cb"><div class="cn">' + cmName(c.user, c.id) + (cmTime(c.created) ? '<span class="cm-time">' + cmTime(c.created) + '</span>' : '') + '</div>' +
+          '<div class="cx">' + LV.emojiHTML(c.text || '') + '</div>' + cmImgs(c.images) +
+          '<div class="cmops"><button type="button" class="cmlike' + (c.liked ? ' on' : '') + '" data-cmlike="' + esc(c.id) + '">' + ic(c.liked ? 'heartfill' : 'heart') + '<span>' + (c.likes || 0) + '</span></button>' +
+          '<button type="button" class="cmreply" data-cmrep="' + esc(c.id) + '" data-cmuser="' + esc(c.user || '') + '">回复</button>' +
+          ((c.replyCount > 0 || (st && st.items.length)) ? '<button type="button" class="cmreply" data-cmreply="' + esc(c.id) + '">' + (st && st.open ? '收起回复' : ('展开 ' + (c.replyCount || (st && st.items.length) || '') + ' 条回复')) + '</button>' : '') +
+          (c.isMine ? '<button type="button" class="cmdel" data-cmdel="' + esc(c.id) + '">删除</button>' : '') + '</div>' +
+          '<div class="cmreps" data-reps="' + esc(c.id) + '"' + (st && st.open ? '' : ' hidden') + '></div></div></div>';
+      }).join('') + '</div>';
+      Object.keys(S.cmReplies || {}).forEach(function (k) { var st = S.cmReplies[k]; if (st && st.open) drawReplies(k); });
+      cmCountLabel();
+    }
+    function loadComments(reset) {
+      if (!S.d || S.cmLoading) return;
+      var ep = S.d.episodes && S.d.episodes[S.i]; if (!ep || !ep.vid) return;
+      if (reset) { S.cmCursor = ''; S.cmItems = []; S.cmHasMore = false; S.cmTotal = 0; S.cmReplies = {}; }
+      S.cmLoading = true; drawComments();
+      var url = '/api/comments?id=' + encodeURIComponent(S.d.id) + '&vid=' + encodeURIComponent(ep.vid) + (S.cmCursor ? '&cursor=' + encodeURIComponent(S.cmCursor) : '');
+      api(url).then(function (res) {
+        if (PL !== S) return;
+        S.cmLoading = false;
+        var items = (res && res.items) || [];
+        var seen = new Set(S.cmItems.map(function (x) { return x.id; }));
+        items.forEach(function (x) { if (x && x.id && !seen.has(x.id)) { seen.add(x.id); S.cmItems.push(x); } });
+        if (res && typeof res.total === 'number' && res.total > 0) S.cmTotal = res.total;
+        S.cmCursor = (res && res.cursor) || '';
+        S.cmHasMore = !!(res && res.has_more) && !!S.cmCursor;
+        drawComments();
+        if (S.cmHasMore && cmBody && cmBody.scrollHeight <= cmBody.clientHeight + 40) setTimeout(maybeLoadMore, 30);
+      }).catch(function (er) {
+        if (PL !== S) return;
+        S.cmLoading = false;
+        if (cmBody) cmBody.innerHTML = '<div class="cmempty">' + esc((er && er.message) || '评论加载失败') + '</div>';
+      });
+    }
+    var epLoad = $('.epload', el);
+    function showEpLoading(ep) {
+      if (!epLoad || !ep) return;
+      var epl = epLoad.querySelector('.epl-ep'), t = epLoad.querySelector('.epl-title'), bg = epLoad.querySelector('.epl-bg');
+      if (epl) epl.textContent = '第 ' + (ep.index || (S.i + 1)) + ' 集';
+      if (t) t.textContent = S.d.title || '';
+      if (bg) bg.style.backgroundImage = cssUrl(LV.sized(ep.cover || S.d.cover, 720));
+      var oldLoad = $('.pload', el); if (oldLoad) oldLoad.style.display = 'none';
+      epLoad.hidden = false;
+    }
+    function hideEpLoading() {
+      if (epLoad) epLoad.hidden = true;
+      var oldLoad = $('.pload', el); if (oldLoad) oldLoad.style.display = '';
+    }
+    function maybeLoadMore() {
+      if (!cmBody || S.cmLoading || !S.cmHasMore) return;
+      if (cmBody.scrollTop + cmBody.clientHeight >= cmBody.scrollHeight - 160) loadComments(false);
+    }
+    if (cmBody) cmBody.addEventListener('scroll', maybeLoadMore, { passive: true });
+    function syncDrawerBtns() {
+      var cb = $('[data-a=cm]', el), dbBtn = $('[data-a=dock]', el);
+      if (cb) cb.classList.toggle('on', el.classList.contains('cm-on'));
+      if (dbBtn) dbBtn.classList.toggle('on', el.classList.contains('dock-on'));
+    }
+    function syncCmEmojiBtn() {
+      var eb = $('[data-cm-emoji]', el);
+      if (eb) eb.classList.toggle('on', !!(cmEmojiBox && !cmEmojiBox.hidden));
+    }
+    function openComments() {
+      if (el.classList.contains('dock-on')) { el.classList.remove('dock-on'); syncDrawerBtns(); }
+      if (dmEmojiPop) { dmEmojiPop.hidden = true; if (dmEmojiBtn) dmEmojiBtn.classList.remove('on'); }
+      el.classList.add('cm-on'); S.cmOpen = true;
+      syncDrawerBtns();
+      if (!S.cmItems.length) loadComments(true); else drawComments();
+    }
+    function closeComments() {
+      el.classList.remove('cm-on'); S.cmOpen = false;
+      if (cmEmojiBox) cmEmojiBox.hidden = true;
+      if (cmViewer) cmViewer.hidden = true;
+      syncCmEmojiBtn();
+      setReplyTarget(null);
+      syncDrawerBtns();
+    }
+    if (cmForm) {
+      if (cmInp) { cmInp.addEventListener('keydown', function (ev) { ev.stopPropagation(); if (richHandleDeleteKey(cmInp, ev)) return; if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); cmForm.requestSubmit(); } }); cmInp.addEventListener('input', function () { richEmpty(cmInp); }); }
+      cmForm.addEventListener('submit', async function (ev) {
+        ev.preventDefault(); ev.stopPropagation();
+        if (!LV.loggedIn) { showLogin(function () {}); return; }
+        var text = richText(cmInp).trim(); if (!text && !S.cmImages.length) return;
+        var ep = S.d && S.d.episodes && S.d.episodes[S.i]; if (!ep || !ep.vid) return;
+        cmSub.disabled = true;
+        var payload = { id: S.d.id, vid: ep.vid, text: text, images: S.cmImages, emojiScene: 0 };
+        var reply = S.cmReplyTo;
+        if (reply) { payload.seriesId = S.d.id; payload.commentId = reply.id; }
+        try {
+          var res = await api(reply ? '/api/comments/reply' : '/api/comments/send', { body: payload });
+          var newId = (res && (res.id || res.reply_id || res.comment_id)) || ('local_' + Date.now());
+          var myName = (me && me.profile && me.profile.name) || (me && me.user && (me.user.name || me.user.nickname)) || '我';
+          var myAvatar = (me && me.profile && me.profile.avatar) || (me && me.user && me.user.avatar) || '';
+          var newItem = Object.assign({
+            id: newId,
+            text: text,
+            user: myName,
+            avatar: myAvatar,
+            created: Math.floor(Date.now() / 1000),
+            likes: 0,
+            liked: false,
+            replyCount: 0,
+            isMine: true,
+            images: S.cmImages.slice()
+          }, res || {});
+          newItem.id = newId;
+          if (!newItem.user || !String(newItem.user).trim()) newItem.user = myName;
+          if (!newItem.avatar) newItem.avatar = myAvatar;
+          if (!newItem.text) newItem.text = text;
+          if (!newItem.created) newItem.created = Math.floor(Date.now() / 1000);
+          newItem.isMine = true;
+          if (reply) {
+            var st = S.cmReplies[reply.id] || (S.cmReplies[reply.id] = { items: [], loading: false, open: true, cursor: '', hasMore: false });
+            if (!st.items.some(function (x) { return x && x.id === newItem.id; })) st.items.push(newItem);
+            st.open = true;
+            S.cmItems.forEach(function (x) { if (x && x.id === reply.id) x.replyCount = Math.max((x.replyCount || 0) + 1, st.items.length); });
+          } else {
+            S.cmItems.unshift(newItem); S.cmTotal += 1;
+          }
+          richClear(cmInp); S.cmImages = []; renderAttach(); setReplyTarget(null);
+          if (cmEmojiBox) { cmEmojiBox.hidden = true; syncCmEmojiBtn(); }
+          drawComments();
+          if (reply) {
+            var addedEl = cmBody && cmBody.querySelector('.cmrp[data-rid="' + newItem.id + '"]');
+            if (addedEl && addedEl.scrollIntoView) addedEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          } else if (cmBody) {
+            cmBody.scrollTop = 0;
+          }
+          LV.toast(reply ? '回复已发送' : '评论已发送');
+        } catch (er) { LV.toast((er && er.message) || '发送失败'); }
+        finally { cmSub.disabled = false; }
+      });
+    }
+    if (cmFile) cmFile.addEventListener('change', function () {
+      var f = cmFile.files && cmFile.files[0]; if (!f) return;
+      if (f.size > 8 * 1024 * 1024) { LV.toast('图片不能超过 8MB'); cmFile.value = ''; return; }
+      var reader = new FileReader();
+      reader.onload = function () {
+        var dataUrl = String(reader.result || '');
+        var b64 = dataUrl.split(',')[1] || '';
+        api('/api/comments/upload', { body: { name: f.name || 'comment.jpg', mime: f.type || 'image/jpeg', data: b64 } }).then(function (up) {
+          if (!up || !up.url) { LV.toast('图片上传失败'); return; }
+          S.cmImages.push({ web_uri: up.web_uri || up.url, url: up.url, width: up.width || 0, height: up.height || 0, format: '', image_type: 1 });
+          renderAttach();
+        }, function (er) { LV.toast((er && er.message) || '图片上传失败'); });
+      };
+      reader.readAsDataURL(f);
+      cmFile.value = '';
+    });
+    if (cmBackdrop) cmBackdrop.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      if (ev.target === cmBackdrop) { closeComments(); return; }
+      var closer = ev.target.closest('.cmp .dh [data-a="cm"]');
+      if (closer) { closeComments(); return; }
+      var cancel = ev.target.closest('[data-cm-cancelreply]');
+      if (cancel) { setReplyTarget(null); return; }
+      var emoClose = ev.target.closest('[data-cm-emoji-close]');
+      if (emoClose) { if (cmEmojiBox) cmEmojiBox.hidden = true; syncCmEmojiBtn(); return; }
+      var emoBtn = ev.target.closest('[data-cm-emoji]');
+      if (emoBtn) { buildEmojiPanel(); if (cmEmojiBox) cmEmojiBox.hidden = !cmEmojiBox.hidden; syncCmEmojiBtn(); return; }
+      var imgBtn = ev.target.closest('[data-cm-img]');
+      if (imgBtn) { if (!LV.loggedIn) { showLogin(function () {}); return; } if (cmFile) cmFile.click(); return; }
+      var emo = ev.target.closest('[data-cme]');
+      if (emo) { richInsertEmoji(cmInp, emo.dataset.cme); return; }
+      var rmImg = ev.target.closest('[data-cm-removeimg]');
+      if (rmImg) { S.cmImages.splice(+rmImg.getAttribute('data-cm-removeimg'), 1); renderAttach(); return; }
+      var view = ev.target.closest('[data-cmview]');
+      if (view) { if (cmViewer) { cmViewer.hidden = false; cmViewer.querySelector('img').src = imgProxy(view.dataset.cmview); } return; }
+      if (ev.target === cmViewer || ev.target.closest('[data-cm-viewer-close]')) { if (cmViewer) cmViewer.hidden = true; return; }
+      var atUser = ev.target.closest('[data-cmatuser]');
+      if (atUser) { setReplyTarget(atUser.dataset.cmuid || '', atUser.dataset.cmatuser || ''); return; }
+      var repBtn = ev.target.closest('[data-cmrep]');
+      if (repBtn) { setReplyTarget(repBtn.dataset.cmrep, repBtn.dataset.cmuser || ''); return; }
+      var rrep = ev.target.closest('[data-cmrrep]');
+      if (rrep) { setReplyTarget(rrep.dataset.cmpid || '', rrep.dataset.cmuser || ''); return; }
+      var more = ev.target.closest('[data-cmmore]');
+      if (more) { loadComments(false); return; }
+      var rep = ev.target.closest('[data-cmreply]');
+      if (rep) { loadReplies(rep.dataset.cmreply); return; }
+      var rmore = ev.target.closest('[data-cmrmore]');
+      if (rmore) { loadReplies(rmore.dataset.cmrmore, true); return; }
+      var like = ev.target.closest('[data-cmlike]');
+      if (like) {
+        if (!LV.loggedIn) { showLogin(function () {}); return; }
+        var id = like.dataset.cmlike, cur = null;
+        S.cmItems.forEach(function (x) { if (x.id === id) cur = x; });
+        if (!cur) return;
+        var want = !cur.liked; cur.liked = want; cur.likes = Math.max(0, (cur.likes || 0) + (want ? 1 : -1)); drawComments();
+        api('/api/comments/like', { body: { commentId: id, liked: want } }).catch(function (er) {
+          cur.liked = !want; cur.likes = Math.max(0, (cur.likes || 0) + (want ? -1 : 1)); drawComments();
+          LV.toast((er && er.message) || '操作失败');
+        });
+        return;
+      }
+      var del = ev.target.closest('[data-cmdel]');
+      if (del) {
+        var did = del.dataset.cmdel;
+        confirmBox('删除评论', '删除后不可恢复，确定删除这条评论吗？', '删除', true).then(function (ok) {
+          if (!ok) return;
+          api('/api/comments/delete', { body: { commentId: did } }).then(function () {
+            S.cmItems = S.cmItems.filter(function (x) { return x.id !== did; });
+            S.cmTotal = Math.max(0, S.cmTotal - 1); drawComments(); LV.toast('已删除');
+          }, function (er) { LV.toast((er && er.message) || '删除失败'); });
+        });
+        return;
+      }
+      var rl = ev.target.closest('[data-cmrl]');
+      if (rl) {
+        if (!LV.loggedIn) { showLogin(function () {}); return; }
+        var host = rl.closest('.cm[data-cmid]'); var cid = host ? host.dataset.cmid : '';
+        var st = S.cmReplies[cid]; if (!st) return;
+        var rid = rl.dataset.cmrl, rr = null;
+        st.items.forEach(function (x) { if (x.id === rid) rr = x; });
+        if (!rr) return;
+        var rwant = !rr.liked; rr.liked = rwant; rr.likes = Math.max(0, (rr.likes || 0) + (rwant ? 1 : -1)); drawReplies(cid);
+        api('/api/comments/like', { body: { commentId: rid, liked: rwant } }).catch(function (er) {
+          rr.liked = !rwant; rr.likes = Math.max(0, (rr.likes || 0) + (rwant ? -1 : 1)); drawReplies(cid);
+          LV.toast((er && er.message) || '操作失败');
+        });
+        return;
+      }
+      var rd = ev.target.closest('[data-cmrd]');
+      if (rd) {
+        var host2 = rd.closest('.cm[data-cmid]'); var cid2 = host2 ? host2.dataset.cmid : '';
+        var rid2 = rd.dataset.cmrd;
+        confirmBox('删除回复', '删除后不可恢复，确定删除这条回复吗？', '删除', true).then(function (ok) {
+          if (!ok) return;
+          api('/api/comments/delete', { body: { commentId: rid2 } }).then(function () {
+            var st2 = S.cmReplies[cid2];
+            if (st2) {
+              st2.items = st2.items.filter(function (x) { return x.id !== rid2; });
+              S.cmItems.forEach(function (x) { if (x && x.id === cid2) x.replyCount = Math.max(0, (x.replyCount || 1) - 1); });
+              if (!st2.items.length) st2.open = false;
+              drawComments();
+            }
+            LV.toast('已删除');
+          }, function (er) { LV.toast((er && er.message) || '删除失败'); });
+        });
+        return;
+      }
+    });
+    var dmEmojiBtn = $('.dm-emoji-btn', el), dmEmojiPop = $('.dm-emoji-pop', el);
+    function buildDmEmoji() {
+      if (!dmEmojiPop || dmEmojiPop.dataset.ready) return;
+      var names = LV.emojiNames || [];
+      var dgrid = dmEmojiPop.querySelector('.emoji-grid'); dgrid.innerHTML = names.map(function (n) {
+        return '<button type="button" class="dme" data-dme="' + esc(n) + '" title="[' + esc(n) + ']"><img src="' + LV.emojiSrc(n) + '" alt=""></button>';
+      }).join('');
+      dmEmojiPop.dataset.ready = '1';
+    }
+    if (dmEmojiBtn && dmEmojiPop) {
+      dmEmojiBtn.addEventListener('click', function (ev) {
+        ev.preventDefault(); ev.stopPropagation();
+        if (!LV.loggedIn) { showLogin(function () { syncDmSendUI(); }); return; }
+        closePm();
+        buildDmEmoji();
+        dmEmojiPop.hidden = !dmEmojiPop.hidden;
+        dmEmojiBtn.classList.toggle('on', !dmEmojiPop.hidden);
+      });
+      dmEmojiPop.addEventListener('wheel', function (ev) { ev.stopPropagation(); }, { passive: true });
+      dmEmojiPop.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        if (ev.target.closest('[data-dm-emoji-close]')) { dmEmojiPop.hidden = true; dmEmojiBtn.classList.remove('on'); return; }
+        var b = ev.target.closest('[data-dme]');
+        if (b) richInsertEmoji(dmInp, b.dataset.dme);
       });
     }
     dm.config({ on: LV.get('danmaku'), op: LV.get('dmOpacity'), speed: LV.get('dmSpeed'), size: LV.get('dmSize'), area: LV.get('dmArea') });
@@ -2355,7 +2967,7 @@
       el.classList.remove('idle'); clearTimeout(S.idle);
       S.idle = setTimeout(function hideWhenIdle() {
         if (PL !== S || !v || v.paused) return;
-        if ($('.prog.drag', el) || $('.pmenu', el) || $('.pbot:hover,.ptop:hover,.pmenu:hover,.fd-nav:hover,.win-ctrls-player:hover', el)) { S.idle = setTimeout(hideWhenIdle, 500); return; }
+        if ($('.prog.drag', el) || $('.pmenu', el) || (dmEmojiPop && !dmEmojiPop.hidden) || document.activeElement === dmInp || $('.pbot:hover,.ptop:hover,.pmenu:hover,.fd-nav:hover,.win-ctrls-player:hover', el)) { S.idle = setTimeout(hideWhenIdle, 500); return; }
         closePm(); el.classList.add('idle');
       }, 2800);
     }
@@ -2658,6 +3270,7 @@
       warm.promise.catch(function(){});return warm.promise;
     }
     function presentVideo(x, token) {
+      hideEpLoading();
       if (PL !== S || S.token !== token || x !== v) return;
       clearTimeout(S.loadingTimer);
       if (fdCover) fdCover.classList.remove('show');
@@ -2747,29 +3360,35 @@
         var c = $('.epn.cur', db), top = $('.eptop', db); if (c) db.scrollTop = Math.max(0, c.offsetTop - (top ? top.offsetHeight : 0) - (db.clientHeight - (top ? top.offsetHeight : 0)) / 2 + c.offsetHeight / 2);
         var rg = $('.rngs .on', db); if (rg) rg.scrollIntoView({ block: 'nearest', inline: 'center' });
         var sr = $('.epseas', db), so = $('.epseas .on', db); if (sr && so) sr.scrollLeft = so.offsetLeft - (sr.clientWidth - so.offsetWidth) / 2;   // 当前季滚到中间
-      } else {
-        var list = dm.raw || [];
-        if (!list.length) { db.innerHTML = '<div class="cmempty">' + (S.cmLoading ? '正在加载评论…' : '这一集还没有评论') + '</div>'; return; }
-        db.innerHTML = '<div class="cms">' + list.slice(0, S.cmN).map(function (c) { return '<div class="cm"><div class="ca">' + (c.avatar ? LV.img(c.avatar, '', 100) : '') + esc((c.user || '用')[0]) + '</div><div class="cb"><div class="cn">' + esc(c.user || '匿名用户') + '</div><div class="cx">' + LV.emojiHTML(c.text) + '</div></div></div>'; }).join('') + '</div>' +
-          (list.length > S.cmN ? '<button class="cmmore" data-cmmore>加载更多</button>' : '');
       }
     }
     $('.dock', el).addEventListener('click', function (e) {
-      var t = e.target.closest('[data-dt]'), g = e.target.closest('[data-gi]'), b = e.target.closest('[data-ep]'), m = e.target.closest('[data-cmmore]'), se = e.target.closest('[data-season]');
-      if (se && !se.disabled) return switchSeason(se.dataset.season);
-      if (t) { S.tab = t.dataset.dt; if (S.tab === 'cm' && S.loadComments) S.loadComments(); drawDock(); } else if (g) { S.gi = +g.dataset.gi; drawDock(); } else if (b) selectEpisode(+b.dataset.ep); else if (m) { S.cmN += 30; drawDock(); }
+      var g = e.target.closest('[data-gi]'), b = e.target.closest('[data-ep]'), se = e.target.closest('[data-season]');
+      if (se && !se.disabled) {
+        if (se.classList.contains('soon')) {
+          var sObj = (S.seasons || []).find(function (x) { return String(x.id) === String(se.dataset.season); });
+          return soonPopup(se.dataset.season, {
+            title: (sObj && sObj.title) || (d.title + (sObj && sObj.number ? ' · 第 ' + sObj.number + ' 季' : '')),
+            cover: (sObj && sObj.cover) || d.cover
+          });
+        }
+        return switchSeason(se.dataset.season);
+      }
+      if (g) { S.gi = +g.dataset.gi; drawDock(); } else if (b) selectEpisode(+b.dataset.ep);
     });
 
     // 切集先保留旧帧，等新视频实际呈现首帧后再交接；刷剧切剧则立刻执行纵向滑动转场。
     async function load(i, startSec, dir, options) {
       options = options || {};
       var slideDir = options.slideDir || 0, feedWarm = options.feedWarm || null;
+      S.userPaused = false;
       if (!options.recovery) {
         clearTimeout(S.recovery.timer); clearTimeout(S.recovery.stable); clearTimeout(S.recovery.stall);
         S.recovery = { attempts: 0, timer: null, stable: null, stall: null };
         S.activeQuality = S.quality;
       } else if (options.quality) S.activeQuality = options.quality;
       var ep = d.episodes[i];
+      if (!options.recovery) showEpLoading(ep);
       // 仅在真正切换集数/剧集时重置倍速，同集重试/切清晰度/自动恢复保留当前倍速
       if (S.loaded && S.gearVid !== ep.vid && !LV.get('keepRate')) { LV.set('rate', 1); syncRateUI(); }
       var first = !S.loaded; S.loaded = true;
@@ -2782,7 +3401,10 @@
       syncFeedUI();
       if (fdCover) { fdCover.classList.remove('show'); fdCover.style.backgroundImage = cssUrl(LV.sized(ep.cover || d.cover, 720)); }
       var pe = $('.perr', el); if (pe) pe.remove(); var un = $('.upnext', el); if (un) un.remove(); clearTimeout(S.nextT);
-      dm.clear(); dm.setPlaying(false); S.cmLoading = true; if (el.classList.contains('dock-on')) drawDock();
+      dm.clear(); dm.setPlaying(false);
+      S.cmCursor = ''; S.cmItems = []; S.cmHasMore = false; S.cmTotal = 0; S.cmReplies = {}; S.cmLoading = false; setReplyTarget(null);
+      if (S.cmOpen) loadComments(true);
+      if (el.classList.contains('dock-on')) drawDock();
       clearTimeout(S.preT); clearTimeout(S.loadingTimer);
       if (S.slideTimer) { clearTimeout(S.slideTimer); S.slideTimer = null; }
       if (S.frameCancel) { S.frameCancel(); S.frameCancel = null; }
@@ -2822,7 +3444,7 @@
         }, 280);
       }
       el.classList.remove('paused');
-      $('.pload span', el).textContent = '正在加载';
+      $('.pload span', el).textContent = options.recovery ? '正在缓冲' : '正在加载';
       if (!old) el.classList.remove('ready');
       $('.pload', el).classList.add('hide');
       if (feed) { warmFeedDrama(S.feedIdx + 1); warmFeedDrama(S.feedIdx + 2); }
@@ -2841,7 +3463,22 @@
           if (Math.abs((v.currentTime || 0) - S.start) > 1) v.currentTime = Math.min(S.start, Math.max(0, v.duration - 0.25));
           S.start = 0;
         }
-        var p = v.play(); if (p && p.catch) p.catch(function (er) { if (tk !== S.token) return; if (er && er.name === 'NotAllowedError') { presentVideo(nv, tk); ppIcon('play'); $('.pload', el).classList.add('hide'); el.classList.add('ready', 'paused'); } else if (!er || er.name !== 'AbortError') autoRecover(tk); });
+        tryStartPlayback(nv, tk);
+        // 起播看门狗：避免拿到了元数据(0:00/时长)但既不触发 playing 也不触发 waiting/error 时一直转圈
+        clearTimeout(S.recovery.stall);
+        S.recovery.stall = setTimeout(function () {
+          S.recovery.stall = null;
+          if (PL !== S || S.token !== tk || v !== nv || S.userPaused || S.visible === nv) return;
+          if (nv.readyState >= 2 && nv.paused) {
+            tryStartPlayback(nv, tk);
+            S.recovery.stall = setTimeout(function () {
+              S.recovery.stall = null;
+              if (PL === S && S.token === tk && v === nv && !S.userPaused && S.visible !== nv) autoRecover(tk);
+            }, 3500);
+          } else {
+            autoRecover(tk);
+          }
+        }, 6500);
         // 真正开始播放后才上报进度/历史、拉取弹幕评论并预热下一集（见 on.playing），避免当前集首帧未出时其它请求抢占连接和带宽
         // 刷剧模式下仅短暂看第 1 集不入历史：直到进入第 2 集或单集观看达到阈值才开始上报。
         if (feed && i >= 1) S.feedHistoryEligible = true;
@@ -2850,9 +3487,27 @@
           S.report = null; S.reportStarted = true;
           rep.start(d.id, ep.vid, i, function () { return vv.currentTime; }, {title:d.title,cover:d.cover,episodeCount:d.episodes.length});
         };
-        S.loadComments = function () { S.loadComments = null; dm.fetch(d.id, ep.vid, ep.duration).then(function () { S.cmLoading = false; if (tk === S.token) { dm.seek(v.currentTime || 0); if (S.tab === 'cm' && el.classList.contains('dock-on')) drawDock(); } }); };
-        S.loadComments();
+        S.loadComments = null; if (S.cmOpen) { S.cmItems = []; loadComments(true); }
       } catch (e) { if (tk === S.token) autoRecover(tk); }
+    }
+    function tryStartPlayback(nv, tk) {
+      if (!nv || PL !== S || tk !== S.token || nv !== v || S.userPaused) return;
+      var p = nv.play();
+      if (p && p.catch) p.catch(function (er) {
+        if (PL !== S || tk !== S.token || nv !== v) return;
+        if (er && er.name === 'NotAllowedError') {
+          presentVideo(nv, tk); ppIcon('play'); $('.pload', el).classList.add('hide'); el.classList.add('ready', 'paused');
+        } else if (er && er.name === 'AbortError') {
+          // 切源/刚赋 src 时的 AbortError 不应静默吞掉导致永远停在 0:00，等就绪后自动补播一次
+          if (!S.userPaused && nv.readyState >= 2 && nv.paused) {
+            setTimeout(function () {
+              if (PL === S && tk === S.token && nv === v && !S.userPaused && nv.paused) tryStartPlayback(nv, tk);
+            }, 150);
+          }
+        } else {
+          autoRecover(tk);
+        }
+      });
     }
     function autoRecover(tk) {
       if (!PL || tk !== S.token || S.recovery.timer) return;
@@ -2870,26 +3525,36 @@
       }
       recovery.attempts++;
       var current = (v && isFinite(v.currentTime) && v.currentTime > 0) ? v.currentTime : (S.start || 0);
+      var hevcOk = !!(v || document.createElement('video')).canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"');
       var gears = (S.gears || []).filter(function (g) { return g && g.definition && +g.short > 0 && !/bvc2|bytevc2/i.test(g.codec || ''); })
         .sort(function (a, b) { return +b.short - +a.short; });
       var currentGear = gears.find(function (g) { return g.definition === S.activeQuality; });
       var qualityIndex = currentGear ? gears.indexOf(currentGear) : -1;
-      // If source discovery itself keeps failing there is no quality ladder yet. Keep
-      // retrying with a longer backoff before treating the selected episode as terminal.
-      if (recovery.budget == null) recovery.budget = qualityIndex >= 0 ? 2 * (gears.length - qualityIndex) : 12;
+      if (recovery.budget == null) recovery.budget = qualityIndex >= 0 ? Math.max(4, 2 * (gears.length - qualityIndex)) : 8;
       if (recovery.attempts > recovery.budget) { fail('自动恢复多次后仍无法播放本集'); return; }
       recovery.qualityFailures = (recovery.qualityFailures || 0) + 1;
-      if (recovery.qualityFailures >= 2) {
+      var isHevcUnsupported = currentGear && /hvc1|hev1|hevc|h265/i.test(currentGear.codec || '') && !hevcOk;
+      // 起播首帧尚未出现或遇到不支持的 HEVC 档位时，第 1 次失败即快速切下一档，避免原地反复「正在加载/正在缓冲」三次
+      var stepThreshold = (!S.visible || isHevcUnsupported) ? 1 : 2;
+      if (recovery.qualityFailures >= stepThreshold) {
         if (qualityIndex >= 0 && qualityIndex < gears.length - 1) {
-          S.activeQuality = gears[qualityIndex + 1].definition;
+          var nextIdx = qualityIndex + 1;
+          if (!hevcOk) {
+            for (var gi2 = nextIdx; gi2 < gears.length; gi2++) {
+              if (!/hvc1|hev1|hevc|h265/i.test(gears[gi2].codec || '')) { nextIdx = gi2; break; }
+            }
+          }
+          S.activeQuality = gears[nextIdx].definition;
           recovery.qualityFailures = 0;
-        } else if (qualityIndex >= 0 || recovery.attempts >= recovery.budget) {
+        } else if (qualityIndex >= 0 && recovery.qualityFailures >= 2) {
+          fail('自动恢复多次后仍无法播放本集'); return;
+        } else if (recovery.attempts >= recovery.budget) {
           fail('自动恢复多次后仍无法播放本集'); return;
         }
       }
       $('.pload span', el).textContent = '正在缓冲'; $('.pload', el).classList.remove('hide');
       if (!S.visible) el.classList.remove('ready');
-      var delay = Math.min(30000, 600 * Math.pow(2, Math.min(recovery.attempts - 1, 6)));
+      var delay = Math.min(12000, 450 * Math.pow(2, Math.min(recovery.attempts - 1, 5)));
       var failedToken = tk;
       recovery.timer = setTimeout(function () {
         recovery.timer = null;
@@ -2898,6 +3563,7 @@
       }, delay);
     }
     function fail(msg) {
+      hideEpLoading();
       $('.pload', el).classList.add('hide'); var o = $('.perr', el); if (o) o.remove();
       var gear = (S.gears || []).find(function (g) { return g.definition === S.activeQuality; });
       var hevc = (v || document.createElement('video')).canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"');
@@ -2954,9 +3620,15 @@
         }, 18000);
       },
       pause: function () { clearTimeout(S.recovery.stall); $('.pload', el).classList.add('hide'); if (v.ended && LV.get('autonext') && (feed || S.i + 1 < d.episodes.length || (S.nextSeasonWarm && S.nextSeasonWarm.next && S.nextSeasonWarm.next.episodes > 0))) { dm.setPlaying(false); rep.flush(); return; } if (v.readyState >= 2) el.classList.add('paused'); ppIcon('play'); dm.setPlaying(false); showUI(); rep.flush(); },
-      play: function () { el.classList.remove('paused'); ppIcon('pause'); if (!el.classList.contains('idle')) showUI(); },
+      play: function () { S.userPaused = false; el.classList.remove('paused'); ppIcon('pause'); if (!el.classList.contains('idle')) showUI(); },
       seeked: function () { dm.seek(v.currentTime); rep.flush(); if (v.paused) $('.pload', el).classList.add('hide'); },
-      canplay: function () { if (v.paused) $('.pload', el).classList.add('hide'); },
+      canplay: function () {
+        if (!v) return;
+        if (v.paused) {
+          if (S.userPaused) { hideEpLoading(); $('.pload', el).classList.add('hide'); }
+          else { tryStartPlayback(v, S.token); }
+        }
+      },
       error: function () { if (v.getAttribute('src')) autoRecover(S.token); },
       ended: function () {
         rep.flush(); var nx = S.i + 1;
@@ -2966,8 +3638,12 @@
       }
     };
     function selectEpisode(i) {
-      if (el.classList.contains('dock-on')) el.classList.remove('dock-on');
       var target = S.browseDetail || d, changedSeason = target.id !== d.id;
+      var epCheck = target && target.episodes && target.episodes[i];
+      if (!epCheck || !epCheck.vid) {
+        return soonPopup(target ? target.id : d.id, { title: target ? target.title : d.title, cover: target ? target.cover : d.cover });
+      }
+      if (el.classList.contains('dock-on')) { el.classList.remove('dock-on'); syncDrawerBtns(); }
       if (changedSeason) {
         dropPre();dropNextSeason();
         d = target; S.d = d; S.browseSeasonID = d.id; S.gi = null;
@@ -2984,10 +3660,20 @@
       S.browseLoading = true; drawDock();
       api('/api/detail', { query: { id: id, lite: '1' }, ttl: TTL }).then(function (r) {
         if (PL !== S || request !== S.seasonRequest || !r.detail) return;
+        if (!r.detail.episodes || !r.detail.episodes.length) {
+          S.browseSeasonID = (S.browseDetail || d).id; S.browseLoading = false; drawDock();
+          soonPopup(id, { title: r.detail.title, cover: r.detail.cover, intro: r.detail.intro });
+          return;
+        }
         S.seasonDetails[id] = r.detail; S.browseDetail = r.detail; S.browseLoading = false; drawDock();
-      }, function (er) {
+      }, function () {
         if (PL !== S || request !== S.seasonRequest) return;
-        S.browseSeasonID = (S.browseDetail || d).id; S.browseLoading = false; drawDock(); LV.toast(er.message);
+        var sObj = (S.seasons || []).find(function (x) { return String(x.id) === String(id); });
+        S.browseSeasonID = (S.browseDetail || d).id; S.browseLoading = false; drawDock();
+        soonPopup(id, {
+          title: (sObj && sObj.title) || (d.title + (sObj && sObj.number ? ' · 第 ' + sObj.number + ' 季' : '')),
+          cover: (sObj && sObj.cover) || d.cover
+        });
       });
     }
     function nextSeason(manual) {
@@ -3267,7 +3953,7 @@
             return;
           }
           return closePlayer();
-        case 'toggle': if (!v) return; if (v.paused) v.play(); else v.pause(); break;
+        case 'toggle': if (!v) return; if (v.paused) { S.userPaused = false; tryStartPlayback(v, S.token); } else { S.userPaused = true; v.pause(); } break;
         case 'prev': closePm(); return step(-1);
         case 'next': closePm(); return step(1);
         case 'fprev': closePm(); return feedStep(-1);
@@ -3289,7 +3975,8 @@
         case 'full': return toggleFull();
         case 'retry': closePm(); load(S.i, (v && v.currentTime > 0 ? v.currentTime : S.start) || 0, 0); break;
         case 'cancelnext': clearTimeout(S.nextT); var u = $('.upnext', el); if (u) u.remove(); break;
-        case 'dock': closePm(); var o2 = !el.classList.contains('dock-on'); el.classList.toggle('dock-on', o2); if (o2) drawDock(); break;
+        case 'dock': closePm(); if (dmEmojiPop) { dmEmojiPop.hidden = true; if (dmEmojiBtn) dmEmojiBtn.classList.remove('on'); } var o2 = !el.classList.contains('dock-on'); if (o2 && el.classList.contains('cm-on')) closeComments(); el.classList.toggle('dock-on', o2); syncDrawerBtns(); if (o2) drawDock(); break;
+        case 'cm': closePm(); if (el.classList.contains('cm-on')) closeComments(); else openComments(); break;
         case 'dmset': return dmPanel();
         case 'rate': return ratePanel();
         case 'gpufx': return gpuFxPanel();
@@ -3301,23 +3988,23 @@
     el.addEventListener('pointerdown', function (e) {
       if (PL !== S) return;
       if (e.target.closest('.pbot,.ptop,.pmenu,.dock,.fd-nav')) showUI();
-      if (e.button === 0 && isStandalonePlay() && LV.caps.customTitlebar && e.target.closest('.ptop') && !e.target.closest('button,[data-win],[data-a]')) {
+      if (e.button === 0 && LV.caps.customTitlebar && !feed && (e.target.closest('.ptop,.dock .dh,.cmp .dh') || (e.clientY <= 48 && e.target.closest('.dock,.cmp'))) && !e.target.closest('button,[data-win],[data-a]')) {
         sendWinAction('drag');
       }
     }, sig);
     el.addEventListener('dblclick', function (e) {
-      if (PL === S && isStandalonePlay() && LV.caps.customTitlebar && e.target.closest('.ptop') && !e.target.closest('button,[data-win],[data-a]')) {
+      if (PL === S && LV.caps.customTitlebar && !feed && (e.target.closest('.ptop,.dock .dh,.cmp .dh') || (e.clientY <= 48 && e.target.closest('.dock,.cmp'))) && !e.target.closest('button,[data-win],[data-a]')) {
         e.stopPropagation();
         sendWinAction('maximize');
       }
     }, sig);
     el.addEventListener('click', function (e) {
       if (PL !== S) return;
-      if (e.target.closest('.pbot,.ptop,.pmenu,.dock,.fd-nav')) showUI();
+      if (dmEmojiPop && !dmEmojiPop.hidden && !e.target.closest('.dm-send')) { dmEmojiPop.hidden = true; if (dmEmojiBtn) dmEmojiBtn.classList.remove('on'); }
+      if (e.target.closest('.pbot,.ptop,.pmenu,.dock,.cmp,.fd-nav')) showUI();
       var wb = e.target.closest('[data-win]'); if (wb) { e.stopPropagation(); return sendWinAction(wb.dataset.win); }
       var b = e.target.closest('[data-a]'); if (b) { e.stopPropagation(); return act(b.dataset.a); }
-      if (e.target.closest('.dock,.pbot,.ptop,.pmenu,.upnext,.perr,.mid,.fd-nav')) { if (!e.target.closest('.pmenu')) closePm(); return; }
-      if (el.classList.contains('dock-on')) return;
+      if (e.target.closest('.dock,.cmp,.pbot,.ptop,.pmenu,.upnext,.perr,.mid,.fd-nav')) { if (!e.target.closest('.pmenu')) closePm(); return; }
       if ($('.pmenu', el)) return closePm();
       // 触屏：点画面只呼出 / 收起控件（播放暂停用中间按钮），和手机视频 App 一致
       if (TOUCH) { if (el.classList.contains('dock-on')) return; if (el.classList.contains('idle') || (v && v.paused)) showUI(); else { clearTimeout(S.idle); el.classList.add('idle'); } return; }
@@ -3334,7 +4021,7 @@
       clearTimeout(S.ck);
       if (feed) feedStep(dy < 0 ? 1 : -1); else step(dy < 0 ? 1 : -1);
     }, { passive: true, signal: ac.signal });
-    el.addEventListener('dblclick', function (e) { if (PL === S && !e.target.closest('.dock,.pbot,.ptop,.pmenu,.mid,.fd-nav')) { clearTimeout(S.ck); act('full'); } }, sig);
+    el.addEventListener('dblclick', function (e) { if (PL === S && !e.target.closest('.dock,.cmp,.pbot,.ptop,.pmenu,.mid,.fd-nav')) { clearTimeout(S.ck); act('full'); } }, sig);
     var lastPointerX = null, lastPointerY = null;
     el.addEventListener('pointermove', function (e) {
       if (PL !== S || e.pointerType !== 'mouse' || (e.clientX === lastPointerX && e.clientY === lastPointerY)) return;
@@ -3346,7 +4033,7 @@
     el.addEventListener('wheel', function (e) {
       if (PL !== S) return;
       if (!el.classList.contains('idle')) showUI();
-      if (e.target.closest('.dock,.pmenu')) return;
+      if (e.target.closest('.dock,.pmenu,.cmp,.dm-send,.dm-emoji-pop')) return;
       e.preventDefault(); var now = Date.now();
       if (now < wheelLock) return;
       wheelAcc += e.deltaY;
@@ -3356,8 +4043,22 @@
       }
     }, { passive: false, signal: ac.signal });
     function key(e) {
-      if (PL !== S || (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== 'range')) return;
-      var k = e.key, epKey = k === 'ArrowUp' || k === 'ArrowDown' || k === 'n' || k === 'N' || k === 'p' || k === 'P';
+      if (PL !== S) return;
+      var k = e.key;
+      if (k === 'Escape') {
+        if (cmViewer && !cmViewer.hidden) { cmViewer.hidden = true; return; }
+        if (cmEmojiBox && !cmEmojiBox.hidden) { cmEmojiBox.hidden = true; syncCmEmojiBtn(); return; }
+        if (dmEmojiPop && !dmEmojiPop.hidden) { dmEmojiPop.hidden = true; if (dmEmojiBtn) dmEmojiBtn.classList.remove('on'); return; }
+        if (el.classList.contains('cm-on')) { closeComments(); return; }
+        if (el.classList.contains('dock-on')) { el.classList.remove('dock-on'); syncDrawerBtns(); return; }
+        if ($('.pmenu', el)) { closePm(); return; }
+        if (isFull()) { exitFull(); return; }
+        if (feed) { closePlayer(true); go('/'); return; }
+        closePlayer();
+        return;
+      }
+      if ((/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== 'range') || e.target.isContentEditable) return;
+      var epKey = k === 'ArrowUp' || k === 'ArrowDown' || k === 'n' || k === 'N' || k === 'p' || k === 'P';
       if (!epKey || !el.classList.contains('idle')) showUI();
       if (k === ' ' || k === 'k' || k === 'K') { e.preventDefault(); act('toggle'); }
       else if (k === 'ArrowRight') { e.preventDefault(); seek(10); }
@@ -3366,13 +4067,6 @@
       else if (k === 'ArrowDown') { e.preventDefault(); if (!e.repeat) { if (feed) feedStep(1); else step(1); } }
       else if (k === 'n' || k === 'N') step(1); else if (k === 'p' || k === 'P') step(-1);
       else if (k === 'f' || k === 'F') act('full'); else if (k === 'm' || k === 'M') act('mute'); else if (k === 'd' || k === 'D') act('dm'); else if (k === 't' || k === 'T') act('dock');
-      else if (k === 'Escape') {
-        if (el.classList.contains('dock-on')) el.classList.remove('dock-on');
-        else if ($('.pmenu', el)) closePm();
-        else if (isFull()) exitFull();
-        else if (feed) { closePlayer(true); go('/'); }
-        else closePlayer();
-      }
     }
     document.addEventListener('keydown', key, sig);
     function onFs() {
@@ -3427,33 +4121,42 @@
   var closeLoginFn = null;
   // 二次确认弹窗：返回 Promise<boolean>。Esc / 点遮罩 / 「再想想」都算取消。
   // 未上线的剧：海报 + 上线时间 + 预约，不进详情页
-  function soonPopup(id) {
+  function soonPopup(id, fallback) {
     var w = document.createElement('div'); w.className = 'cfm soonw';
     w.innerHTML = '<div class="cfm-card soonp"><div class="sp-poster poster skel"></div><div class="sp-body"><div class="skel" style="height:24px;width:70%"></div><div class="skel" style="height:14px;width:40%;margin-top:12px"></div></div></div>';
-    document.body.appendChild(w); requestAnimationFrame(function () { w.classList.add('on'); });
+    (document.fullscreenElement || document.body).appendChild(w); requestAnimationFrame(function () { w.classList.add('on'); });
     var done = false, born = Date.now();
     function close() { if (done) return; done = true; document.removeEventListener('keydown', key, true); window.removeEventListener('lv:nav', nav); window.removeEventListener('popstate', nav); w.classList.remove('on'); setTimeout(function () { w.remove(); }, 200); }
-    function key(e) { if (e.key === 'Escape' && !$('.cfm:not(.soonw)')) { e.preventDefault(); close(); } }
+    function key(e) { if (e.key === 'Escape' && !$('.cfm:not(.soonw)')) { e.preventDefault(); e.stopPropagation(); close(); } }
     function nav() { if (Date.now() - born > 400) close(); }
     document.addEventListener('keydown', key, true); window.addEventListener('lv:nav', nav); window.addEventListener('popstate', nav);
     w.addEventListener('click', function (e) { if (e.target === w || e.target.closest('[data-close]')) close(); });
-    api('/api/detail', { query: { id: id }, ttl: TTL }).then(function (r) {
-      if (done) return;
-      var d = r.detail; if (d.episodes.length) { close(); return go('/detail/' + id); }
-      var rv = r.reservation || null, reserved = !!r.reserved, when = rv ? (rv.publishText || (rv.time ? LV.day(rv.time) + ' 上线' : '')) : '';
+    function renderSoon(info, rv, initReserved) {
+      var reserved = !!initReserved;
+      var when = rv ? (rv.publishText || (rv.time ? LV.day(rv.time) + ' 上线' : '')) : '';
+      var titleTxt = (info && info.title) || '待上线剧集';
       function btn() { return reserved ? '<button class="btn lg resv on" data-rs>' + ic('check') + '<span>已预约</span></button>' : '<button class="btn primary lg" data-rs>' + ic('bell') + '<span>预约</span></button>'; }
-      $('.soonp', w).innerHTML = '<div class="sp-poster poster">' + LV.img(d.cover, d.title, 400) + '</div><div class="sp-body"><span class="sp-tag">' + esc(when || '待上线') + '</span><h3>' + esc(d.title) + '</h3>' +
-        (d.intro ? '<p>' + esc(d.intro) + '</p>' : '') + '<div class="sp-acts">' + btn() + '<button class="btn lg" data-close>关闭</button></div></div>';
+      $('.soonp', w).innerHTML = '<div class="sp-poster poster">' + (info && info.cover ? LV.img(info.cover, titleTxt, 400) : '') + '</div><div class="sp-body"><span class="sp-tag">' + esc(when || '待上线') + '</span><h3>' + esc(titleTxt) + '</h3>' +
+        (info && info.intro ? '<p>' + esc(info.intro) + '</p>' : '<p>该剧暂未上线，预约后上线第一时间提醒你观看。</p>') + '<div class="sp-acts">' + btn() + '<button class="btn lg" data-close>关闭</button></div></div>';
       $('.soonp', w).addEventListener('click', function (e) {
         var a = e.target.closest('[data-rs]'); if (!a) return;
         if (!LV.loggedIn) { close(); return showLogin(); }
         var add = !reserved;
-        (add ? Promise.resolve(true) : confirmBox('取消预约？', '《' + d.title + '》上线后将不再提醒。', '取消预约', true)).then(function (ok) {
+        (add ? Promise.resolve(true) : confirmBox('取消预约？', '《' + titleTxt + '》上线后将不再提醒。', '取消预约', true)).then(function (ok) {
           if (!ok) return; a.disabled = true;
           api('/api/reservation', { body: { id: id, add: add } }).then(function () { reserved = add; a.outerHTML = btn(); LV.dropCache(); LV.toast(add ? '已预约' : '已取消预约'); }, function (er) { a.disabled = false; LV.toast(er.message); });
         });
       });
-    }).catch(function (er) { if (!done) { close(); LV.toast(er.message); } });
+    }
+    api('/api/detail', { query: { id: id }, ttl: TTL }).then(function (r) {
+      if (done) return;
+      var d = r && r.detail;
+      if (d && d.episodes && d.episodes.length) { close(); return go('/detail/' + id); }
+      renderSoon(d || fallback, r && r.reservation, !!(r && r.reserved));
+    }).catch(function () {
+      if (done) return;
+      renderSoon(fallback || { title: '待上线剧集' }, null, false);
+    });
   }
   function confirmBox(title, msg, okText, danger) {
     return new Promise(function (resolve) {

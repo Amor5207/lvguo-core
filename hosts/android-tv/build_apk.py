@@ -89,8 +89,8 @@ def main():
     repo = here.parent.parent
 
     parser = argparse.ArgumentParser(description="构建绿果 TV APK（支持全架构或分架构输出）")
-    parser.add_argument("--version-code", type=int, default=int(os.environ.get("LVGUO_VERSION_CODE", "3015")))
-    parser.add_argument("--version-name", default=os.environ.get("LVGUO_VERSION_NAME", "3.1.5"))
+    parser.add_argument("--version-code", type=int, default=int(os.environ.get("LVGUO_VERSION_CODE", "3016")))
+    parser.add_argument("--version-name", default=os.environ.get("LVGUO_VERSION_NAME", "3.1.6"))
     parser.add_argument("--core-version", default=os.environ.get("LVGUO_CORE_VERSION", ""))
     parser.add_argument("--abi", choices=("all", "arm64-v8a", "armeabi-v7a"), default=os.environ.get("LVGUO_APK_ABI", "all"))
     parser.add_argument("--arm64-so", default=os.environ.get("LVGUO_ARM64_SO", str(repo / "target/aarch64-linux-android/release/liblvguo_core.so")))
@@ -188,6 +188,9 @@ def main():
     run(
         exe(java_bin, "javac"),
         "-J-Duser.language=en",
+        "-J-Xmx384m",
+        "-J-XX:MaxMetaspaceSize=192m",
+        "-J-XX:CompressedClassSpaceSize=96m",
         "-encoding", "UTF-8",
         "-source", "8",
         "-target", "8",
@@ -200,6 +203,8 @@ def main():
     class_files = list((build_dir / "classes").rglob("*.class"))
     run(
         exe(java_bin, "java"),
+        "-Xmx512m", "-XX:MaxMetaspaceSize=192m", "-XX:CompressedClassSpaceSize=96m",
+        "-XX:+UseSerialGC", "-XX:MaxDirectMemorySize=128m",
         "-cp", bt / "lib/d8.jar",
         "com.android.tools.r8.D8",
         "--min-api", "23",
@@ -233,6 +238,7 @@ def main():
     out_apk.parent.mkdir(parents=True, exist_ok=True)
     run(
         exe(java_bin, "java"),
+        "-Xmx256m", "-XX:MaxMetaspaceSize=128m", "-XX:CompressedClassSpaceSize=64m", "-XX:+UseSerialGC",
         "-jar", bt / "lib/apksigner.jar",
         "sign",
         "--ks", keystore,

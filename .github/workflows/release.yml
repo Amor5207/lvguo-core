@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: '可选：指定 Release Tag（客户端 v3.1.5 或 Core core-v1.1.3），留空仅生成 Actions 全量产物'
+        description: '可选：指定 Release Tag（客户端 v3.1.6 或 Core core-v1.1.4），留空仅生成 Actions 全量产物'
         required: false
         default: ''
 
@@ -46,9 +46,9 @@ jobs:
             EFFECTIVE_TAG="${{ inputs.release_tag }}"
           fi
 
-          VER="$(python3 -c 'import re,pathlib; m=re.search(r"version-name.*default=\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.1.5")')"
+          VER="$(python3 -c 'import re,pathlib; m=re.search(r"version-name.*default=\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.1.6")')"
           CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3015")')"
-          CORE_VER="$(python3 -c 'import re,pathlib; m=re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", pathlib.Path("core/Cargo.toml").read_text()); print(m.group(1) if m else "1.1.2")')"
+          CORE_VER="$(python3 -c 'import re,pathlib; m=re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", pathlib.Path("core/Cargo.toml").read_text()); print(m.group(1) if m else "1.1.4")')"
 
           KIND="all"
           if [[ "${EFFECTIVE_TAG}" == core-v* ]]; then
@@ -609,12 +609,14 @@ jobs:
 
           ### 本次更新
 
-          - **播放兼容修复**：启动独立播放器前先释放刷剧/预览占用的播放器，避免单实例 HEVC 硬解被占用导致历史、搜索、详情播放全部失败；解码失败先按原清晰度退避重试，再降档。
-          - **安装修复**：应用内更新优先调起系统安装器（FileProvider content://，Android 6 失败再退 file:// 和 ACTION_INSTALL_PACKAGE，最后才用 PackageInstaller），小米/红米电视不再出现点更新没反应。
-          - **诊断增强**：诊断文件记录播放器存活数、生命周期、Surface、刷剧切换与解码重试，事件保留条数提升，便于继续定位。
-          - **内嵌 Core 1.1.3**：同步校正 VPS/SPS/hvcC 等级，规避参数集不一致导致的解码器初始化失败。
+          - **评论**：修复评论面板读取弹幕数据、不显示真实评论的问题，改为调用评论接口，支持分页、发布时间、附图、点赞、删除与树形回复。
+          - **弹幕**：支持站内表情。
+          - **播放器**：选集与评论移入右侧抽屉，画面自适应让位；换集使用统一加载页；界面跟随主题。
+          - **搜索**：修复从详情返回丢失搜索词；联想走 App 签名通道，拼音命中可直接进入剧集。
+          - **桌面端**：支持应用内下载安装包并调用系统安装程序。
+          - **Core ${CORE_VER}**：评论接口改为游标分页并支持发表、回复、点赞、删除与图片，新增搜索联想与安装包下载接口。
 
-          > 本次客户端包内嵌 Core 1.1.3；已安装旧版的用户也可以在「设置 → 关于 → Core 更新」中单独热更新 Core。
+          > 本次客户端包内嵌 Core ${CORE_VER}；已安装旧版的用户也可以在「设置 → 关于 → Core 更新」中单独热更新 Core。
 
           > 为避免浏览器拦截裸安装包，全部交付产物均已打包为 \`.zip\` 或 \`.tar.gz\` 压缩包，内部均附带 \`使用说明.txt\`，解压后按说明安装或运行即可。
 
@@ -676,8 +678,9 @@ jobs:
 
           ### 本次更新
 
-          - **参数集等级一致性**：在 1.1.2 校正 hvcC 与 SPS 等级的基础上，同步校正 VPS 的 general_level_idc，避免 VPS 与 SPS 的 profile_tier_level 不一致，导致部分硬件解码器在 configure 阶段返回 4001（表现为 format_supported=YES 但仍无法初始化）。
-          - **覆盖全部播放路径**：本地流媒体 Range 请求与离线下载解密都会写入校正后的索引；码流与解密内容不变，已安装 3.0+ 的客户端更新 Core 即可生效。
+          - **评论接口**：评论列表改为游标分页并返回作者、时间、点赞数与回复数，新增发表评论/回复、点赞、删除本人内容、评论图片上传与图片代理。
+          - **搜索联想**：新增签名联想聚合接口，按拼音返回剧集卡片，带缓存与失败熔断。
+          - **下载接口**：新增安装包下载接口，流式写入本地更新目录并校验完整性。
 
           ### 附件
 

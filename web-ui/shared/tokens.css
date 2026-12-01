@@ -70,7 +70,8 @@ a{color:inherit;text-decoration:none}
 .im .lq.on{opacity:1}
 .im img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .5s var(--ease)}
 .im img.on{opacity:1}
-.im.fail::after{content:"";position:absolute;inset:0;background:var(--skeleton)}
+.im.fail{background:linear-gradient(155deg,var(--surface-2) 0%,var(--surface-3) 100%)}
+.im.fail::after{content:"";position:absolute;inset:0;margin:auto;width:36%;height:36%;max-width:44px;max-height:44px;opacity:.34;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3.5' y='4.5' width='17' height='15' rx='3'/%3E%3Cpath d='M8.5 4.5v15M15.5 4.5v15M3.5 9.5h5M3.5 14.5h5M15.5 9.5h5M15.5 14.5h5'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3.5' y='4.5' width='17' height='15' rx='3'/%3E%3Cpath d='M8.5 4.5v15M15.5 4.5v15M3.5 9.5h5M3.5 14.5h5M15.5 9.5h5M15.5 14.5h5'/%3E%3C/svg%3E") center/contain no-repeat;color:var(--text-3)}
 
 /* ---------- 按钮：统一圆角与质感（主色翡翠实底 / 次级浅卡描边 / 柔和危险态） ---------- */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:40px;padding:0 18px;border-radius:10px;background:var(--surface);color:var(--text);font-weight:600;font-size:14px;white-space:nowrap;border:1px solid var(--border);box-shadow:0 1px 2px rgba(0,0,0,.04);transition:background .16s,border-color .16s,color .16s,box-shadow .16s,transform .12s}

@@ -173,7 +173,8 @@ public final class LocalService extends Service {
                 result.put("items",series(ink.pengfei.lvguo.net.Repo.rank("ranklist_hot_search_sc",null,20)));
             }else if("/api/suggest".equals(path)){
                 String q=(query.containsKey("q")?query.get("q"):"").trim();
-                result.put("words",new JSONArray(ink.pengfei.lvguo.net.OnlineSearch.suggest(q)));
+                ink.pengfei.lvguo.net.OnlineSearch.SuggestResult sg=ink.pengfei.lvguo.net.OnlineSearch.suggestRich(q);
+                result.put("words",new JSONArray(sg.words)).put("series",series(sg.series));
             }else if("/api/search".equals(path)){
                 String q=(query.containsKey("q")?query.get("q"):"").trim();if(q.isEmpty()||q.length()>100)throw new IOException("请输入剧名，最多100字");
                 ink.pengfei.lvguo.net.OnlineSearch.Page found=ink.pengfei.lvguo.net.OnlineSearch.page(q,Math.max(1,Integer.parseInt(query.containsKey("page")?query.get("page"):"1")));

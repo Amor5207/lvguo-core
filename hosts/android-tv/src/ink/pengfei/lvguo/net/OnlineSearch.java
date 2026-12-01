@@ -7,10 +7,12 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
- * 在线搜索与联想词接口（委托给 {@link CoreBridge}）。
+ * 在线搜索与联想词接口（统一委托给 {@link CoreBridge}，支持直达剧集与首字母拼音联想）。
  */
 public final class OnlineSearch {
     private OnlineSearch() {}
@@ -21,18 +23,59 @@ public final class OnlineSearch {
         public boolean more;
     }
 
-    public static List<String> suggest(String query) throws Exception {
-        List<String> out = new ArrayList<>();
+    public static final class SuggestResult {
+        public final List<String> words = new ArrayList<>();
+        public final List<Series> series = new ArrayList<>();
+    }
+
+    private static final long SUGGEST_TTL_MS = 120_000L;
+    private static final int SUGGEST_CACHE_MAX = 24;
+    private static final class CacheEntry {
+        final long at;
+        final SuggestResult value;
+        CacheEntry(long at, SuggestResult value) { this.at = at; this.value = value; }
+    }
+    private static final LinkedHashMap<String, CacheEntry> SUGGEST_CACHE =
+            new LinkedHashMap<String, CacheEntry>(32, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, CacheEntry> eldest) {
+                    return size() > SUGGEST_CACHE_MAX;
+                }
+            };
+
+    public static SuggestResult suggestRich(String query) throws Exception {
+        SuggestResult out = new SuggestResult();
         if (query == null || query.trim().isEmpty()) return out;
-        JSONObject data = CoreBridge.call("suggest", new JSONObject().put("q", query.trim()));
+        String q = query.trim();
+        String key = q.toLowerCase();
+        long now = System.currentTimeMillis();
+        synchronized (SUGGEST_CACHE) {
+            CacheEntry hit = SUGGEST_CACHE.get(key);
+            if (hit != null && now - hit.at <= SUGGEST_TTL_MS) return hit.value;
+        }
+        JSONObject data = CoreBridge.call("suggest", new JSONObject().put("q", q));
         JSONArray arr = data.optJSONArray("items");
         if (arr != null) {
             for (int i = 0; i < arr.length(); i++) {
                 String w = arr.optString(i).trim();
-                if (!w.isEmpty()) out.add(w);
+                if (!w.isEmpty()) out.words.add(w);
+            }
+        }
+        List<Series> parsed = Repo.parseSeriesList(data.optJSONArray("series"));
+        if (!parsed.isEmpty()) {
+            out.series.addAll(parsed);
+            Catalog.merge(parsed);
+        }
+        if (!out.words.isEmpty() || !out.series.isEmpty()) {
+            synchronized (SUGGEST_CACHE) {
+                SUGGEST_CACHE.put(key, new CacheEntry(now, out));
             }
         }
         return out;
+    }
+
+    public static List<String> suggest(String query) throws Exception {
+        return suggestRich(query).words;
     }
 
     public static Page page(String query, int number) throws Exception {
