@@ -287,6 +287,13 @@ public final class IconDrawable extends Drawable {
                 path.moveTo(15,4);path.lineTo(20,4);path.lineTo(20,9);
                 path.moveTo(20,15);path.lineTo(20,20);path.lineTo(15,20);
                 path.moveTo(9,20);path.lineTo(4,20);path.lineTo(4,15);break;
+            case IconView.KEYBOARD:   // 键盘：外框 + 两排按键点 + 空格条
+                path.addRoundRect(new RectF(2.9f, 6.3f, 21.1f, 17.7f), 2.4f, 2.4f, Path.Direction.CW);
+                for (float x : new float[]{6.0f, 9.3f, 12.6f, 15.9f}) {
+                    path.moveTo(x, 9.7f); path.lineTo(x + 1.7f, 9.7f);
+                    path.moveTo(x, 12.3f); path.lineTo(x + 1.7f, 12.3f);
+                }
+                path.moveTo(8.6f, 14.9f); path.lineTo(15.4f, 14.9f); break;
             case IconView.HIDE_CONTROLS:
                 path.addRoundRect(new RectF(3.5f, 3.5f, 20.5f, 20.5f), 3.5f, 3.5f, Path.Direction.CW);
                 path.moveTo(8.4f, 10); path.lineTo(12, 13.6f); path.lineTo(15.6f, 10); break;
