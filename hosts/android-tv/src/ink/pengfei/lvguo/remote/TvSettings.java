@@ -86,10 +86,10 @@ public final class TvSettings {
         JSONObject rail = toggle("rail_labels", "导航文字", ink.pengfei.lvguo.ui.RootActivity.railLabels(), null);
         // 选了「按时间段」才出现「深色时间段」
         JSONObject look = Ui.savedMode() == Ui.MODE_SCHEDULE
-                ? group("外观", null, theme,
+                ? group("偏好", null, theme,
                         time("dark_start", "深色开始", Ui.darkStart(), Ui.clock(Ui.darkStart()), null),
                         time("dark_end", "深色结束", Ui.darkEnd(), (Ui.darkEnd() <= Ui.darkStart() ? "次日 " : "") + Ui.clock(Ui.darkEnd()), null), rail)
-                : group("外观", null, theme, rail);
+                : group("偏好", null, theme, rail);
         java.util.List<Store.Item> historyItems = Store.history();
         java.util.List<String[]> historyFacts = new java.util.ArrayList<>();
         historyFacts.add(new String[]{"看过的剧", historyItems.size() + " 部"});

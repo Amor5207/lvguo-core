@@ -502,6 +502,17 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         if (nav != null) p.bindNav(nav.box.getId());
     }
 
+    /** 卡片剧名行数变化后调用：丢弃除当前页外的已缓存页面，下次进入时按新行数重建（当前设置页不刷新、不闪屏）。 */
+    public void invalidateCardPages() {
+        for (int i = 0; i < mPages.length; i++) {
+            if (i == mCur || mPages[i] == null) continue;
+            try { mPages[i].onHide(); } catch (Throwable ignored) {}
+            mContent.removeView(mPages[i].root);
+            mPages[i] = null;
+        }
+        if (mDetail != null && mDetail.root.getParent() == null) mDetail = null;
+    }
+
     /** 搜索页键盘设置变化后调用：下次打开搜索页时按新设置重建（不用重启 App）。 */
     public void invalidateSearchPage() {
         mSearchDirty = true;
