@@ -428,7 +428,12 @@ pub fn default_api_configs() -> HashMap<String, ApiEndpointConfig> {
 /// 生成内置默认播放配置。
 pub fn default_playback_config() -> PlaybackConfig {
     PlaybackConfig {
-        routes: vec!["dynamic".into(), "videotab".into(), "legacy".into()],
+        routes: vec![
+            "single".into(),
+            "dynamic".into(),
+            "videotab".into(),
+            "legacy".into(),
+        ],
         legacy: PlaybackRouteConfig {
             endpoint: LEGACY_MOBILE_ENDPOINT.into(),
             device_level: 1,
@@ -437,7 +442,7 @@ pub fn default_playback_config() -> PlaybackConfig {
         },
         single: PlaybackRouteConfig {
             endpoint: MINI_REEL_SINGLE_ENDPOINT.into(),
-            device_level: 0,
+            device_level: 1,
             video_platform: 3,
             need_all: Some(true),
         },

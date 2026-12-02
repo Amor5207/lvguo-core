@@ -1,5 +1,5 @@
 use crate::sign::{
-    b64_encode, be32, branch, enc_component, encode_params, get_param, gorgon, helios, iv, le32,
+    b64_encode, branch, enc_component, encode_params, get_param, gorgon, helios, iv, le32,
     md5_bytes, rand_f64, set_param, sm3, sum_md5, u32rand, unhex, xor_bytes, AesV3,
     ProtoBuf, Signed, HASH_TABLE, INITIAL_SRC,
 };
@@ -94,6 +94,12 @@ impl PlaybackSigner {
             let h_rnd = u32rand(rng);
             let h = helios_v5(ts, h_rnd);
             let med = medusa_v5(&u, body, ts, now_ms, self, &query, rng)?;
+            let aid = {
+                let a = get_param(&query, "aid");
+                if a.is_empty() { "1967".to_string() } else { a.to_string() }
+            };
+            let argus = crate::sign::argus::playback_argus(&encoded, &query, body, ts, u32rand(rng))?;
+            let ladon = crate::sign::argus::playback_ladon(ts, &aid, u32rand(rng));
             let stub = match body {
                 Some(b) => hex::encode_upper(md5_bytes(b)),
                 None => hex::encode_upper(md5_bytes(b"")),
@@ -101,8 +107,8 @@ impl PlaybackSigner {
             let headers = vec![
                 ("x-khronos".into(), ts.to_string()),
                 ("x-gorgon".into(), gorgon(&encoded, body, ts, gorgon_random)),
-                ("x-argus".into(), b64_encode(&le32(ts))),
-                ("x-ladon".into(), b64_encode(&be32(ts))),
+                ("x-argus".into(), argus),
+                ("x-ladon".into(), ladon),
                 ("x-helios".into(), h),
                 ("x-medusa".into(), med),
                 ("x-xs-from-web".into(), "0".into()),
@@ -158,6 +164,12 @@ impl PlaybackSigner {
                 now_ms,
                 rng,
             )?;
+            let aid = {
+                let a = get_param(&query, "aid");
+                if a.is_empty() { "1967".to_string() } else { a.to_string() }
+            };
+            let argus = crate::sign::argus::playback_argus(&encoded, &query, body, ts, u32rand(rng))?;
+            let ladon = crate::sign::argus::playback_ladon(ts, &aid, u32rand(rng));
             let mut headers = vec![
                 ("User-Agent".into(), PLAYBACK_UA.into()),
                 ("Accept".into(), "application/json; charset=utf-8,application/x-protobuf".into()),
@@ -165,8 +177,8 @@ impl PlaybackSigner {
                 ("sdk-version".into(), "2".into()),
                 ("x-xs-from-web".into(), "0".into()),
                 ("x-khronos".into(), ts.to_string()),
-                ("x-ladon".into(), b64_encode(&be32(ts))),
-                ("x-argus".into(), b64_encode(&le32(ts))),
+                ("x-ladon".into(), ladon),
+                ("x-argus".into(), argus),
                 ("x-gorgon".into(), gorgon(&encoded, body, ts, gorgon_random)),
                 ("x-helios".into(), helios(ts, helios_random)),
                 ("x-medusa".into(), med),

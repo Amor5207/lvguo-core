@@ -2399,6 +2399,7 @@ impl Content {
         let mut last_err = None;
         for route in routes {
             let res = match route.as_str() {
+                "single" => self.play_single(vid).await,
                 "dynamic" => self.play_multi_model(vid, "player").await,
                 "legacy" => self.play_multi_model(vid, "").await,
                 "videotab" => self.play_video_tab(vid).await,
@@ -2425,6 +2426,60 @@ impl Content {
         }
 
         Err(last_err.unwrap_or_else(|| "本集暂时无法播放，请稍后重试".into()))
+    }
+
+    async fn play_single(&self, vid: &str) -> Result<Value, String> {
+        let mut d = self.get_playback_identity(false).await?;
+        let cfg = &self.cfg.single;
+        let endpoint = if !cfg.endpoint.trim().is_empty() {
+            cfg.endpoint.clone()
+        } else {
+            crate::config::MINI_REEL_SINGLE_ENDPOINT.to_string()
+        };
+        let device_level = if cfg.device_level > 0 { cfg.device_level } else { 1 };
+        let video_platform = if cfg.video_platform > 0 { cfg.video_platform } else { 3 };
+        let need_all = cfg.need_all.unwrap_or(true);
+        for attempt in 0..2 {
+            let payload = format!(
+                r#"{{"biz_param":{{"detail_page_version":0,"device_level":{device_level},"need_all_video_definition":{need_all},"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":{video_platform}}},"video_id":"{vid}"}}"#
+            );
+            let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+            gz.write_all(payload.as_bytes()).map_err(|e| e.to_string())?;
+            let gz_bytes = gz.finish().map_err(|e| e.to_string())?;
+
+            let p = mini_reel_v5_query(&d);
+            let signer = PlaybackSigner::new(&d.device_id, "7.4.3.32")?;
+            let signed = signer.sign_mobile_v5(&endpoint, &p, Some(&gz_bytes), now_ms(), None)?;
+            let mut h = vec![
+                ("User-Agent".into(), LEGACY_UA.into()),
+                ("Accept".into(), "application/json".into()),
+                ("Content-Encoding".into(), "gzip".into()),
+            ];
+            h.extend(signed.headers);
+            let r = do_request(&self.http, "POST", &signed.url, &h, Some(&gz_bytes)).await?;
+            if r.status != 200 {
+                return Err(format!("单集播放接口 HTTP {}", r.status));
+            }
+            if r.body.iter().all(|b| b.is_ascii_whitespace()) {
+                if attempt == 0 {
+                    d = self.get_playback_identity(true).await?;
+                    continue;
+                }
+                return Err("single 返回空响应".into());
+            }
+            let root = r.json().map_err(|_| "单集播放响应格式异常".to_string())?;
+            if let Some(code) = root.get("code").or_else(|| root.get("Code")) {
+                if jstr(code) != "0" {
+                    return Err(format!("单集播放错误码 {}", jstr(code)));
+                }
+            }
+            let data = &root["data"];
+            if !data.is_object() || (data["video_model"].is_null() && data["video_list"].is_null()) {
+                return Err("single 缺少本集播放模型".into());
+            }
+            return Ok(serde_json::json!({ "code": 0, "data": { vid: data } }));
+        }
+        Err("单集播放模型获取失败".into())
     }
 
     async fn play_multi_model(&self, vid: &str, dr_scene: &str) -> Result<Value, String> {

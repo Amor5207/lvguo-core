@@ -1,3 +1,4 @@
+pub mod argus;
 pub mod passport;
 pub mod v5;
 
