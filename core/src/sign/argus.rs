@@ -108,8 +108,16 @@ pub fn playback_argus(
     proto_bytes(&mut p, 20, b"none");
     proto_varint(&mut p, 21, 738);
 
+    let device_type = {
+        let dt = get_param(values, "device_type");
+        if dt.is_empty() {
+            "PGT-AN10"
+        } else {
+            dt
+        }
+    };
     let mut device = Vec::with_capacity(32);
-    proto_bytes(&mut device, 1, b"NX551J");
+    proto_bytes(&mut device, 1, device_type.as_bytes());
     proto_varint(&mut device, 2, 8196);
     proto_varint(&mut device, 4, 0x80e0d800);
     proto_bytes(&mut p, 23, &device);

@@ -254,6 +254,17 @@ pub fn hash_f13(query: &[u8], body: &[u8], ts: u32) -> Result<Vec<u8>, String> {
 }
 
 pub fn gorgon(query: &str, body: Option<&[u8]>, ts: u32, rnd: u32) -> String {
+    gorgon_with_flags(query, body, ts, rnd, [0x40, 1], 67503104)
+}
+
+pub fn gorgon_with_flags(
+    query: &str,
+    body: Option<&[u8]>,
+    ts: u32,
+    rnd: u32,
+    flags: [u8; 2],
+    sdk_code: u32,
+) -> String {
     let b4 = match body {
         Some(b) => md5_bytes(b)[..4].to_vec(),
         None => vec![0u8; 4],
@@ -262,17 +273,17 @@ pub fn gorgon(query: &str, body: Option<&[u8]>, ts: u32, rnd: u32) -> String {
     inp.extend_from_slice(&md5_bytes(query.as_bytes())[..4]);
     inp.extend_from_slice(&b4);
     inp.extend_from_slice(&[0u8; 4]);
-    inp.extend_from_slice(&le32(67503104));
+    inp.extend_from_slice(&le32(sdk_code));
     inp.extend_from_slice(&be32(ts));
 
     let key = [
         0x4Ausize,
-        0x40,
+        flags[0] as usize,
         0x16,
         ((rnd >> 8) & 255) as usize,
         0x47,
         0x6C,
-        1,
+        flags[1] as usize,
         (rnd & 255) as usize,
     ];
     let mut s = [0usize; 256];
@@ -304,7 +315,12 @@ pub fn gorgon(query: &str, body: Option<&[u8]>, ts: u32, rnd: u32) -> String {
         out[i] = (!((((nxt ^ value) as u8).reverse_bits() as usize) ^ 20)) & 255;
     }
     let mut res = String::from("8404");
-    res.push_str(&hex::encode([(rnd & 255) as u8, ((rnd >> 8) & 255) as u8, 0x40, 1]));
+    res.push_str(&hex::encode([
+        (rnd & 255) as u8,
+        ((rnd >> 8) & 255) as u8,
+        flags[0],
+        flags[1],
+    ]));
     for x in out {
         res.push_str(&hex::encode([x as u8]));
     }
@@ -810,7 +826,7 @@ fn medusa(
         .str(7, version)
         .str(8, "v04.06.04-ml-android")
         .sint(9, 67503104)
-        .bytes(10, &unhex("4001000000000000"))
+        .bytes(10, &[0u8; 8])
         .sint(12, ts as i64)
         .bytes(13, &query_body_ts)
         .bytes(14, &query_sm3[..6])
@@ -838,7 +854,7 @@ fn medusa(
     let seed = le32(!((((d1 << 11) | (r >> 24)) ^ (d1 >> 5)) ^ d1));
 
     let mut transformed = Vec::with_capacity(8 + message.len());
-    transformed.extend_from_slice(&unhex("4001000000000000"));
+    transformed.extend_from_slice(&[0u8; 8]);
     transformed.extend_from_slice(&xmxor(&message, &h));
     transformed.reverse();
     for i in 0..transformed.len() {
@@ -910,7 +926,7 @@ pub fn sign_v3(
             ("x-khronos".into(), ts.to_string()),
             ("x-ladon".into(), b64_encode(&be32(ts))),
             ("x-argus".into(), b64_encode(&le32(ts))),
-            ("x-gorgon".into(), gorgon(&query, body, ts, rnd)),
+            ("x-gorgon".into(), gorgon_with_flags(&query, body, ts, rnd, [0, 0], 67503104)),
             ("x-helios".into(), helios(ts, rnd)),
             ("x-medusa".into(), med),
             ("x-tt-dt".into(), String::new()),
@@ -978,6 +994,12 @@ mod tests {
             )
             .expect("v5 sign");
         assert!(!sig.headers.is_empty());
-        assert!(sig.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("x-gorgon")));
+        let xg = sig
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("x-gorgon"))
+            .map(|(_, v)| v.as_str())
+            .expect("x-gorgon header");
+        assert_eq!(&xg[8..12], "0000");
     }
 }

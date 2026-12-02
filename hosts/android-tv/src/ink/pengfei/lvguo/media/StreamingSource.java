@@ -77,8 +77,9 @@ public final class StreamingSource extends MediaDataSource {
         FutureTask<byte[]> task=previous==null?created:previous;
         try {
             // A foreground read can claim queued work instead of waiting behind another source.
-            task.run();return task.get();
-        }catch(InterruptedException e){Thread.currentThread().interrupt();throw new InterruptedIOException();}
+            task.run();return task.get(15,TimeUnit.SECONDS);
+        }catch(TimeoutException e){task.cancel(true);throw new SocketTimeoutException("视频分段读取超时");}
+        catch(InterruptedException e){Thread.currentThread().interrupt();throw new InterruptedIOException();}
         catch(CancellationException e){throw new IOException("视频已关闭",e);}
         catch(ExecutionException e){throw new IOException("视频分段读取失败",e.getCause());}
         finally{requests.remove(number,task);}
@@ -122,7 +123,7 @@ public final class StreamingSource extends MediaDataSource {
     private byte[] fetch(String url,long begin) throws IOException {
         HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
         active.add(c);
-        c.setConnectTimeout(6000);c.setReadTimeout(10000);
+        c.setConnectTimeout(5000);c.setReadTimeout(8000);
         c.setRequestProperty("User-Agent",RedFruitUserAgent.video());
         long end=begin+BLOCK-1;if(size>0)end=Math.min(end,size-1);
         c.setRequestProperty("Range","bytes="+begin+"-"+end);

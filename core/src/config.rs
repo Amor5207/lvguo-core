@@ -76,10 +76,54 @@ pub struct CoreInitConfig {
     pub app_update_url: String,
 }
 
+/// 统一的设备画像配置（注册、v5 Query、UA、x-medusa、x-argus 共用同一份画像）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeviceProfile {
+    pub version_code: String,
+    pub version_name: String,
+    pub device_brand: String,
+    pub device_manufacturer: String,
+    pub device_type: String,
+    pub os_version: String,
+    pub os_api: String,
+    pub channel: String,
+    pub resolution: String,
+    pub dpi: String,
+    pub rom_version: String,
+    pub ua: String,
+}
+
+impl DeviceProfile {
+    /// 将 `1920*1080` 规范化为设备注册体使用的 `1920x1080`。
+    pub fn resolution_x(&self) -> String {
+        self.resolution.replace('*', "x")
+    }
+}
+
+/// 生成内置默认统一设备画像。
+pub fn default_device_profile() -> DeviceProfile {
+    DeviceProfile {
+        version_code: "74332".into(),
+        version_name: "7.4.3.32".into(),
+        device_brand: "HONOR".into(),
+        device_manufacturer: "HONOR".into(),
+        device_type: "PGT-AN10".into(),
+        os_version: "12".into(),
+        os_api: "31".into(),
+        channel: "vivo_8662_64".into(),
+        resolution: "1920*1080".into(),
+        dpi: "280".into(),
+        rom_version: "V417IR+release-keys".into(),
+        ua: "com.phoenix.read/74332 (Linux; U; Android 12; zh_CN_#Hans; PGT-AN10; Build/V417IR;tt-ok/3.12.13.20)".into(),
+    }
+}
+
 /// 单个播放路由的参数配置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlaybackRouteConfig {
     pub endpoint: String,
+    #[serde(default)]
+    pub dr_scene: String,
     #[serde(default)]
     pub device_level: i32,
     #[serde(default)]
@@ -108,8 +152,12 @@ pub struct ApiEndpointConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlaybackConfig {
     pub routes: Vec<String>,
-    pub legacy: PlaybackRouteConfig,
+    pub videotab: PlaybackRouteConfig,
     pub single: PlaybackRouteConfig,
+    pub dynamic: PlaybackRouteConfig,
+    pub legacy: PlaybackRouteConfig,
+    #[serde(default = "default_device_profile")]
+    pub device_profile: DeviceProfile,
     pub apis: HashMap<String, ApiEndpointConfig>,
 }
 
@@ -438,18 +486,35 @@ pub fn default_playback_config() -> PlaybackConfig {
             "dynamic".into(),
             "legacy".into(),
         ],
-        legacy: PlaybackRouteConfig {
-            endpoint: LEGACY_MOBILE_ENDPOINT.into(),
+        videotab: PlaybackRouteConfig {
+            endpoint: VIDEO_TAB_SINGLE_ENDPOINT.into(),
+            dr_scene: String::new(),
             device_level: 1,
             video_platform: 1024,
             need_all: Some(true),
         },
         single: PlaybackRouteConfig {
             endpoint: MINI_REEL_SINGLE_ENDPOINT.into(),
+            dr_scene: String::new(),
             device_level: 1,
             video_platform: 3,
             need_all: Some(true),
         },
+        dynamic: PlaybackRouteConfig {
+            endpoint: DYNAMIC_MULTI_ENDPOINT_PREFIX.into(),
+            dr_scene: "player".into(),
+            device_level: 1,
+            video_platform: 1024,
+            need_all: Some(true),
+        },
+        legacy: PlaybackRouteConfig {
+            endpoint: LEGACY_MOBILE_ENDPOINT.into(),
+            dr_scene: String::new(),
+            device_level: 1,
+            video_platform: 1024,
+            need_all: Some(true),
+        },
+        device_profile: default_device_profile(),
         apis: default_api_configs(),
     }
 }
@@ -526,5 +591,19 @@ pub fn core_library_filename() -> &'static str {
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         "liblvguo_core.so"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_device_profile_is_internally_consistent() {
+        let p = default_device_profile();
+        assert!(p.ua.contains(&p.version_code));
+        assert!(p.ua.contains(&p.device_type));
+        assert!(p.ua.contains(&format!("Android {}", p.os_version)));
+        assert_eq!(p.resolution_x(), "1920x1080");
     }
 }

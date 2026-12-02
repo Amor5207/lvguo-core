@@ -77,6 +77,9 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private android.app.Dialog settingsDialog;
     private android.app.Dialog commentsDialog;
     private boolean commentsOpen,ended,allFinished,buffering,speedLocked;
+    private long bufferingStartedAt, lastTickAdvanceAt;
+    private int lastTickPosition = -1;
+    private static final long BUFFERING_STALL_TIMEOUT_MS = 12_000L;
     private float playbackSpeed=1f, appliedSpeed=1f;
     private int restorePosition,seekPreview=-1,seekVersion,pendingResumePosition;
     private long progressSavedAt;
@@ -670,11 +673,12 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         if(delayMs<=0){playAt(index);return;}
         ui.postDelayed(()->{if(seq==sequence && !destroyed && !failed)playAt(index);},delayMs);
     }
-    private void playAt(int target) {
+    private void playAt(int target) { playAt(target, true); }
+    private void playAt(int target, boolean allowReuse) {
         // 保活无缝换集/换剧：复用现有 Media3 播放器做 replaceSource，免去释放与重建耗时。
-        reusePlayer = reuseFeedPlayer || (target!=index && prepared && firstFrame && !failed && !ended && surfaceReady
+        reusePlayer = allowReuse && (reuseFeedPlayer || (target!=index && prepared && firstFrame && !failed && !ended && surfaceReady
                 && player instanceof ink.pengfei.lvguo.media.CompatMediaPlayer
-                && !((ink.pengfei.lvguo.media.CompatMediaPlayer)player).isReleased());
+                && !((ink.pengfei.lvguo.media.CompatMediaPlayer)player).isReleased()));
         reuseFeedPlayer=false;
         waitingForNetwork=false;profileRefreshInFlight=false;ui.removeCallbacks(waitForNetwork);
         savePlaybackPosition();
@@ -692,7 +696,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         closeEpisodes();
         if(!keepRate){restorePosition=Math.max(0,pendingResumePosition);pendingResumePosition=0;restorePaused=false;}
         upNextCancelled=false;hideUpNext();
-        ended=false;allFinished=false;buffering=false;bufferedPercent=0;openingReceivedBytes=0;measuredBytes=0;measuredAt=android.os.SystemClock.elapsedRealtime();measuredSource=null;seekPreview=-1;ui.removeCallbacks(commitSeek);lastEpisodeTapKey=KeyEvent.KEYCODE_UNKNOWN;lastVideoSyncRecoveryAt=0;lastMetricsSampleAt=0;lastMetricsDataAt=0;lastMetricsLogAt=0;lastMetricsPosition=0;lastMetricsFrames=-1;lastMetricsDropped=-1;performanceLagEvents=0;
+        ended=false;allFinished=false;buffering=false;bufferingStartedAt=0;lastTickPosition=-1;lastTickAdvanceAt=0;bufferedPercent=0;openingReceivedBytes=0;measuredBytes=0;measuredAt=android.os.SystemClock.elapsedRealtime();measuredSource=null;seekPreview=-1;ui.removeCallbacks(commitSeek);lastEpisodeTapKey=KeyEvent.KEYCODE_UNKNOWN;lastVideoSyncRecoveryAt=0;lastMetricsSampleAt=0;lastMetricsDataAt=0;lastMetricsLogAt=0;lastMetricsPosition=0;lastMetricsFrames=-1;lastMetricsDropped=-1;performanceLagEvents=0;
         if(!keepRate && !speedLocked)playbackSpeed=1f;keepRate=false;
         index=target; final int seq=++sequence;
         if(commentsDialog!=null){commentsDialog.dismiss();commentsDialog=null;}
@@ -983,7 +987,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         media.setOnBufferingUpdateListener((mp,percent)->{if(player==mp && !destroyed){bufferedPercent=Math.max(0,Math.min(100,percent));timeline.setSecondaryProgress(bufferedPercent*10);ink.pengfei.lvguo.remote.PlaybackControl.buffered(bufferedPercent);}});
         media.setOnInfoListener((mp,what,extra)->{
             if(player!=mp || destroyed)return true;
-            if(what==MediaPlayer.MEDIA_INFO_BUFFERING_START){recordMediaInfo(sequence,mp,what,extra);buffering=true;if(!ended)setLoading(true,"正在缓冲…");}
+            if(what==MediaPlayer.MEDIA_INFO_BUFFERING_START){recordMediaInfo(sequence,mp,what,extra);if(!buffering || bufferingStartedAt==0)bufferingStartedAt=android.os.SystemClock.elapsedRealtime();buffering=true;if(!ended)setLoading(true,"正在缓冲…");}
             else if(what==MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START){
                 recordMediaInfo(sequence,mp,what,extra);
                 if(!firstFrame){
@@ -996,7 +1000,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                     || (android.os.Build.VERSION.SDK_INT>=26 && what==MediaPlayer.MEDIA_INFO_VIDEO_NOT_PLAYING)){
                 recordMediaInfo(sequence,mp,what,extra);recoverVideoSync(sequence,mp,what);
             }
-            else if(what==MediaPlayer.MEDIA_INFO_BUFFERING_END){recordMediaInfo(sequence,mp,what,extra);buffering=false;if(firstFrame)setLoading(false,null);}
+            else if(what==MediaPlayer.MEDIA_INFO_BUFFERING_END){recordMediaInfo(sequence,mp,what,extra);buffering=false;bufferingStartedAt=0;if(firstFrame)setLoading(false,null);}
             return false;
         });
         media.setOnErrorListener((mp,what,extra)->{
@@ -1084,7 +1088,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         networkRetries=0;sourceRetries=0;profileRefreshes=0;performanceLagEvents=0;
         startupPosition=0;startupRewound=true;startupCorrection=false;restorePosition=0;restorePaused=false;
         playbackStartedAt=android.os.SystemClock.elapsedRealtime();lastKnownDuration=0;progressSavedAt=0;
-        startupRewound=true;ended=false;allFinished=false;buffering=false;bufferedPercent=0;upNextCancelled=false;hideUpNext();
+        startupRewound=true;ended=false;allFinished=false;buffering=false;bufferingStartedAt=0;lastTickPosition=-1;lastTickAdvanceAt=0;bufferedPercent=0;upNextCancelled=false;hideUpNext();
         loadingRequested=false;ui.removeCallbacks(delayedLoading);loading.setVisibility(View.GONE);
         seekPreview=-1;ui.removeCallbacks(commitSeek);timeline.setProgress(0);timeline.setSecondaryProgress(0);setTimes(0,0);
         subtitle.setText("第 "+next.index+" 集  /  "+episodes.size()+" 集    ·    "+nextGear.shortSide()+"P");
@@ -1117,7 +1121,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             seekNative(media,startupPosition);
             return;
         }
-        firstFrame=true;buffering=false;feedErrors=0;decodeBusyRetries=0;media.setVolume(1f,1f);setLoading(false,null);hideEpisodeCard();paintFeedActions();
+        firstFrame=true;buffering=false;bufferingStartedAt=0;lastTickPosition=-1;lastTickAdvanceAt=android.os.SystemClock.elapsedRealtime();feedErrors=0;decodeBusyRetries=0;media.setVolume(1f,1f);setLoading(false,null);hideEpisodeCard();paintFeedActions();
         // 取消延时封面（或淡出已展示的封面）；若还在推拉滑入中则淡出黑遮罩直接露出新剧视频
         int slideDir=pendingSlideDir;pendingSlideDir=0;
         if(switchCover!=null && switchCover.getVisibility()==View.VISIBLE){
@@ -1229,6 +1233,30 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 ink.pengfei.lvguo.remote.PlaybackControl.update(seriesTitle,episodes.get(index).index,position,duration,paused);
                 captureNativeFrameMetrics(sequence,player,position);
                 if(android.os.SystemClock.elapsedRealtime()-progressSavedAt>=5000){savePlaybackPosition();}
+                if(firstFrame && !paused && !ended && !failed && foreground && surfaceReady){
+                    long now=android.os.SystemClock.elapsedRealtime();
+                    if(lastTickPosition<0 || position>lastTickPosition+120){
+                        lastTickPosition=position;lastTickAdvanceAt=now;
+                        if(buffering && player.isPlaying()){
+                            buffering=false;bufferingStartedAt=0;setLoading(false,null);
+                        }
+                    }else if(buffering && bufferingStartedAt>0 && now-bufferingStartedAt>=BUFFERING_STALL_TIMEOUT_MS){
+                        long stalled=now-bufferingStartedAt;
+                        ink.pengfei.lvguo.media.PlaybackDiagnostics.event("buffering_watchdog","positionMs="+position+" stalledMs="+stalled);
+                        android.util.Log.w("TVPlayback","Buffering watchdog triggered seq="+sequence+" position="+position+" stalledMs="+stalled);
+                        buffering=false;bufferingStartedAt=0;
+                        fallback(sequence,new java.io.IOException("缓冲超时，正在重新连接"));
+                        return;
+                    }else if(!buffering && loading!=null && loading.getVisibility()==View.VISIBLE
+                            && lastTickAdvanceAt>0 && now-lastTickAdvanceAt>=BUFFERING_STALL_TIMEOUT_MS){
+                        long stalled=now-lastTickAdvanceAt;
+                        ink.pengfei.lvguo.media.PlaybackDiagnostics.event("playback_stall_watchdog","positionMs="+position+" stalledMs="+stalled);
+                        android.util.Log.w("TVPlayback","Playback stall watchdog triggered seq="+sequence+" position="+position+" stalledMs="+stalled);
+                        lastTickAdvanceAt=0;
+                        fallback(sequence,new java.io.IOException("播放停滞，正在重新连接"));
+                        return;
+                    }
+                }
             } catch(IllegalStateException ignored) { }
             ui.postDelayed(this,500);
         }
@@ -1294,7 +1322,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private void togglePause() {
         if(failed || ended) {restorePosition=0;restorePaused=false;playAt(index);return;}
         if(!prepared || player==null){paused=!paused;restorePaused=paused;refreshPauseState();return;}
-        try { paused=!paused; if(paused){if(player.isPlaying())player.pause();}else player.start(); }
+        try { paused=!paused; if(paused){bufferingStartedAt=0;lastTickAdvanceAt=0;if(player.isPlaying())player.pause();}else{lastTickAdvanceAt=android.os.SystemClock.elapsedRealtime();if(buffering)bufferingStartedAt=lastTickAdvanceAt;player.start();} }
         catch(IllegalStateException ignored) { return; }
         refreshPauseState();
         if(!paused)monitorStart(sequence,player);
@@ -1331,7 +1359,8 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     }
     private void nextEpisode(){
         if(episodes==null || index+1>=episodes.size()){toast("已经是最后一集");return;}
-        restorePosition=0;restorePaused=false;playAt(index+1);
+        android.util.Log.i("TVPlayback","Manual next: index="+index+" target="+(index+1)+" seq="+sequence+" reuse=false");
+        restorePosition=0;restorePaused=false;playAt(index+1,false);
     }
     private void onEpisodeComplete(){
         savePlaybackPosition();
@@ -1410,7 +1439,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         return found;
     }
     private void finishPlayback(boolean complete){
-        ended=true;allFinished=complete;paused=true;buffering=false;
+        ended=true;allFinished=complete;paused=true;buffering=false;bufferingStartedAt=0;lastTickAdvanceAt=0;
         ink.pengfei.lvguo.remote.PlaybackControl.ended(true);
         setLoading(false,null);refreshPauseState();readyHint.setText(allFinished?"已全部播放完毕":"本集结束 · 可选择下一集");
         revealControls();ui.removeCallbacks(hideTask);
@@ -2113,7 +2142,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             return false;
         }
         if(key==KeyEvent.KEYCODE_MENU){revealControls();return true;}
-        if(key==KeyEvent.KEYCODE_MEDIA_NEXT){nextEpisode();return true;}
+        if(key==KeyEvent.KEYCODE_MEDIA_NEXT){if(event.getRepeatCount()==0)nextEpisode();return true;}
         if(key==KeyEvent.KEYCODE_MEDIA_PREVIOUS){playAt(index-1);return true;}
         if(key==KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE){togglePause();return true;}
         if(key==KeyEvent.KEYCODE_MEDIA_PLAY){if(paused || ended)togglePause();return true;}
@@ -2580,7 +2609,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         ui.removeCallbacks(careTick);
         savePlaybackPosition();
         ink.pengfei.lvguo.net.LibrarySync.flushProgress();
-        foreground=false;ui.removeCallbacks(delayedLoading);
+        foreground=false;bufferingStartedAt=0;lastTickAdvanceAt=0;ui.removeCallbacks(delayedLoading);
         ui.removeCallbacks(loadingTick);
         ink.pengfei.lvguo.media.PlaybackDiagnostics.event("lifecycle_pause","player="+(player!=null)+" prepared="+prepared+" live="+ink.pengfei.lvguo.media.CompatMediaPlayer.liveCount());
         // Native startup can temporarily be stopped while the user's intent is still play.

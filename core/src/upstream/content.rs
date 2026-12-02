@@ -1,4 +1,4 @@
-use crate::config::{default_playback_config, PlaybackConfig};
+use crate::config::{default_playback_config, DeviceProfile, PlaybackConfig};
 use crate::sign::passport::protocol_random;
 use crate::sign::v5::PlaybackSigner;
 use crate::sign::{encode_params, set_param, Params};
@@ -36,9 +36,6 @@ const PATH_CELL_CHANGE: &str = "/reading/bookapi/bookmall/cell/change/v1/";
 const PATH_BOOKMALL: &str = "/reading/bookapi/bookmall/tab/v1/";
 const WEB_SEARCH_BASE: &str = "https://hongguoduanju.com";
 const MINI_REEL_SINGLE_DEVICE_BASE: &str = "https://log5-applog-lq.fqnovel.com";
-const MINI_REEL_SINGLE_UA: &str = "com.phoenix.read/73932 (Linux; U; Android 14; zh_CN; 23127PN0CC; Build/UKQ1.230804.001; Cronet/TTNetVersion:8d40f833 2026-03-03 QuicVersion:21ac1950 2025-11-18)";
-const VIDEO_TAB_UA: &str = "com.phoenix.read/73932 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)";
-const LEGACY_UA: &str = "com.phoenix.read/73932 (Linux; U; Android 12; zh_CN_#Hans; PGT-AN10; Build/V417IR;tt-ok/3.12.13.20)";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -436,7 +433,8 @@ impl Content {
         }
 
         let dev = self.devices.get().await?;
-        let signer = PlaybackSigner::new(&dev.id, "7.4.3.32")?;
+        let profile = &self.cfg.device_profile;
+        let signer = PlaybackSigner::new(&dev.id, &profile.version_name)?;
         let raw = if method == "POST" {
             merged_body
                 .as_ref()
@@ -457,18 +455,18 @@ impl Content {
             let mut p = vec![
                 ("device_platform".into(), "android".into()), ("os".into(), "android".into()),
                 ("ssmix".into(), "a".into()), ("_rticket".into(), "0".into()),
-                ("cdid".into(), dev.cdid.clone()), ("channel".into(), "vivo_8662_64".into()),
+                ("cdid".into(), dev.cdid.clone()), ("channel".into(), profile.channel.clone()),
                 ("aid".into(), "8662".into()), ("app_name".into(), "novelread".into()),
-                ("version_code".into(), "74332".into()), ("version_name".into(), "7.4.3.32".into()),
-                ("manifest_version_code".into(), "74332".into()), ("update_version_code".into(), "74332".into()),
-                ("resolution".into(), "1920*1080".into()), ("dpi".into(), "280".into()),
-                ("device_type".into(), "PGT-AN10".into()), ("device_brand".into(), "HONOR".into()),
-                ("language".into(), "zh".into()), ("os_api".into(), "31".into()), ("os_version".into(), "12".into()),
+                ("version_code".into(), profile.version_code.clone()), ("version_name".into(), profile.version_name.clone()),
+                ("manifest_version_code".into(), profile.version_code.clone()), ("update_version_code".into(), profile.version_code.clone()),
+                ("resolution".into(), profile.resolution.clone()), ("dpi".into(), profile.dpi.clone()),
+                ("device_type".into(), profile.device_type.clone()), ("device_brand".into(), profile.device_brand.clone()),
+                ("language".into(), "zh".into()), ("os_api".into(), profile.os_api.clone()), ("os_version".into(), profile.os_version.clone()),
                 ("ac".into(), "wifi".into()), ("host_abi".into(), "arm64-v8a".into()),
-                ("dragon_device_type".into(), "phone".into()), ("pv_player".into(), "74332".into()),
+                ("dragon_device_type".into(), "phone".into()), ("pv_player".into(), profile.version_code.clone()),
                 ("compliance_status".into(), "0".into()), ("need_personal_recommend".into(), "1".into()),
                 ("player_so_load".into(), "1".into()), ("is_android_pad_screen".into(), "0".into()),
-                ("rom_version".into(), "V417IR+release-keys".into()),
+                ("rom_version".into(), profile.rom_version.clone()),
                 ("iid".into(), dev.iid.clone()), ("device_id".into(), dev.id.clone()),
             ];
             if !dev.egdi.is_empty() {
@@ -481,7 +479,7 @@ impl Content {
             let endpoint = format!("https://{host}{req_path}");
             let signed = signer.sign_mobile_v5(&endpoint, &p, raw.as_deref(), now_ms(), None)?;
             let mut h = vec![
-                ("User-Agent".into(), LEGACY_UA.into()),
+                ("User-Agent".into(), profile.ua.clone()),
                 ("Accept".into(), "application/json".into()),
             ];
             for (k, v) in extra_headers {
@@ -1383,7 +1381,7 @@ impl Content {
         let res = self
             .http
             .get(u)
-            .header("User-Agent", LEGACY_UA)
+            .header("User-Agent", &self.cfg.device_profile.ua)
             .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
             .send()
             .await
@@ -1439,7 +1437,7 @@ impl Content {
         let res = self
             .http
             .post(&url)
-            .header("User-Agent", LEGACY_UA)
+            .header("User-Agent", &self.cfg.device_profile.ua)
             .header("Cookie", cookie)
             .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
             .body(body)
@@ -2371,7 +2369,7 @@ impl Content {
                 }
             }
         }
-        let dev = register_mini_reel_device(&self.http).await?;
+        let dev = register_mini_reel_device(&self.http, &self.cfg.device_profile).await?;
         *g = Some((dev.clone(), Instant::now() + Duration::from_secs(7200)));
         Ok(dev)
     }
@@ -2428,6 +2426,7 @@ impl Content {
 
     async fn play_single(&self, vid: &str) -> Result<Value, String> {
         let mut d = self.get_playback_identity(false).await.map_err(|_| "播放身份获取失败")?;
+        let profile = &self.cfg.device_profile;
         let cfg = &self.cfg.single;
         let endpoint = if !cfg.endpoint.trim().is_empty() {
             cfg.endpoint.clone()
@@ -2445,11 +2444,11 @@ impl Content {
             gz.write_all(payload.as_bytes()).map_err(|e| e.to_string())?;
             let gz_bytes = gz.finish().map_err(|e| e.to_string())?;
 
-            let p = mini_reel_v5_query(&d);
-            let signer = PlaybackSigner::new(&d.device_id, "7.4.3.32").map_err(|_| "签名器初始化失败")?;
+            let p = mini_reel_v5_query(&d, profile);
+            let signer = PlaybackSigner::new(&d.device_id, &profile.version_name).map_err(|_| "签名器初始化失败")?;
             let signed = signer.sign_mobile_v5(&endpoint, &p, Some(&gz_bytes), now_ms(), None).map_err(|_| "请求签名失败")?;
             let mut h = vec![
-                ("User-Agent".into(), LEGACY_UA.into()),
+                ("User-Agent".into(), profile.ua.clone()),
                 ("Accept".into(), "application/json".into()),
                 ("Content-Encoding".into(), "gzip".into()),
             ];
@@ -2483,37 +2482,56 @@ impl Content {
 
     async fn play_multi_model(&self, vid: &str, dr_scene: &str) -> Result<Value, String> {
         let mut d = self.get_playback_identity(false).await.map_err(|_| "播放身份获取失败")?;
-        let cfg = &self.cfg.legacy;
-        let endpoint = if !dr_scene.is_empty() {
-            format!("{}/{dr_scene}/v1/", crate::config::DYNAMIC_MULTI_ENDPOINT_PREFIX)
+        let profile = &self.cfg.device_profile;
+        let cfg = if !dr_scene.is_empty() {
+            &self.cfg.dynamic
+        } else {
+            &self.cfg.legacy
+        };
+        let eff_scene = if !dr_scene.is_empty() {
+            if !cfg.dr_scene.trim().is_empty() {
+                cfg.dr_scene.as_str()
+            } else {
+                dr_scene
+            }
+        } else {
+            ""
+        };
+        let endpoint = if !eff_scene.is_empty() {
+            let prefix = if !cfg.endpoint.trim().is_empty() {
+                cfg.endpoint.trim_end_matches('/')
+            } else {
+                crate::config::DYNAMIC_MULTI_ENDPOINT_PREFIX
+            };
+            format!("{prefix}/{eff_scene}/v1/")
         } else if !cfg.endpoint.trim().is_empty() {
             cfg.endpoint.clone()
         } else {
             crate::config::LEGACY_MOBILE_ENDPOINT.to_string()
         };
+        let device_level = if cfg.device_level > 0 { cfg.device_level } else { 1 };
+        let video_platform = if cfg.video_platform > 0 { cfg.video_platform } else { 1024 };
         for attempt in 0..2 {
             let need_all = cfg.need_all.unwrap_or(true);
             // dynamic 走 MGetVideoModelV2Request（无 video_id/content_type），legacy 走 GetVideoModelRequest（无 dr_scene）
-            let payload = if !dr_scene.is_empty() {
+            let payload = if !eff_scene.is_empty() {
                 format!(
-                    r#"{{"biz_param":{{"detail_page_version":0,"device_level":{},"disable_digg_stat":false,"disable_video_relate_book":false,"need_all_video_definition":{},"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":{},"caller_scene":"player"}},"dr_scene":"{dr_scene}","mixed_video_id_map":{{"1":["{vid}"]}}}}"#,
-                    cfg.device_level, need_all, cfg.video_platform
+                    r#"{{"biz_param":{{"detail_page_version":0,"device_level":{device_level},"disable_digg_stat":false,"disable_video_relate_book":false,"need_all_video_definition":{need_all},"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":{video_platform},"caller_scene":"player"}},"dr_scene":"{eff_scene}","mixed_video_id_map":{{"1":["{vid}"]}}}}"#
                 )
             } else {
                 format!(
-                    r#"{{"biz_param":{{"detail_page_version":0,"device_level":{},"disable_digg_stat":false,"disable_video_relate_book":false,"need_all_video_definition":{},"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":{}}},"mixed_video_id_map":{{"1":["{vid}"]}},"video_id":"{vid}","content_type":1}}"#,
-                    cfg.device_level, need_all, cfg.video_platform
+                    r#"{{"biz_param":{{"detail_page_version":0,"device_level":{device_level},"disable_digg_stat":false,"disable_video_relate_book":false,"need_all_video_definition":{need_all},"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":{video_platform}}},"mixed_video_id_map":{{"1":["{vid}"]}},"video_id":"{vid}","content_type":1}}"#
                 )
             };
             let mut gz = GzEncoder::new(Vec::new(), Compression::default());
             gz.write_all(payload.as_bytes()).map_err(|e| e.to_string())?;
             let gz_bytes = gz.finish().map_err(|e| e.to_string())?;
 
-            let p = mini_reel_v5_query(&d);
-            let signer = PlaybackSigner::new(&d.device_id, "7.4.3.32").map_err(|_| "签名器初始化失败")?;
+            let p = mini_reel_v5_query(&d, profile);
+            let signer = PlaybackSigner::new(&d.device_id, &profile.version_name).map_err(|_| "签名器初始化失败")?;
             let signed = signer.sign_mobile_v5(&endpoint, &p, Some(&gz_bytes), now_ms(), None).map_err(|_| "请求签名失败")?;
             let mut h = vec![
-                ("User-Agent".into(), LEGACY_UA.into()),
+                ("User-Agent".into(), profile.ua.clone()),
                 ("Accept".into(), "application/json".into()),
                 ("Content-Encoding".into(), "gzip".into()),
             ];
@@ -2549,25 +2567,35 @@ impl Content {
 
     async fn play_video_tab(&self, vid: &str) -> Result<Value, String> {
         let mut d = self.get_playback_identity(false).await.map_err(|_| "播放身份获取失败")?;
+        let profile = &self.cfg.device_profile;
+        let cfg = &self.cfg.videotab;
+        let endpoint = if !cfg.endpoint.trim().is_empty() {
+            cfg.endpoint.as_str()
+        } else {
+            crate::config::VIDEO_TAB_SINGLE_ENDPOINT
+        };
+        let device_level = if cfg.device_level > 0 { cfg.device_level } else { 1 };
+        let video_platform = if cfg.video_platform > 0 { cfg.video_platform } else { 1024 };
+        let need_all = cfg.need_all.unwrap_or(true);
         for attempt in 0..2 {
-            let mut p = mini_reel_v5_query(&d);
+            let mut p = mini_reel_v5_query(&d, profile);
             p.extend([
                 ("video_id".into(), vid.into()),
                 ("video_id_type".into(), "0".into()),
-                ("device_level".into(), "1".into()),
-                ("need_all_video_definition".into(), "true".into()),
+                ("device_level".into(), device_level.to_string()),
+                ("need_all_video_definition".into(), need_all.to_string()),
                 ("need_mp4_align".into(), "false".into()),
                 ("use_os_player".into(), "false".into()),
-                ("video_platform".into(), "1024".into()),
+                ("video_platform".into(), video_platform.to_string()),
                 ("source".into(), "0".into()),
                 ("from_video_id".into(), String::new()),
             ]);
-            let signer = PlaybackSigner::new(&d.device_id, "7.4.3.32").map_err(|_| "签名器初始化失败")?;
+            let signer = PlaybackSigner::new(&d.device_id, &profile.version_name).map_err(|_| "签名器初始化失败")?;
             let signed = signer
-                .sign_mobile_v5(crate::config::VIDEO_TAB_SINGLE_ENDPOINT, &p, None, now_ms(), None)
+                .sign_mobile_v5(endpoint, &p, None, now_ms(), None)
                 .map_err(|_| "请求签名失败")?;
             let mut h = vec![
-                ("User-Agent".into(), VIDEO_TAB_UA.into()),
+                ("User-Agent".into(), profile.ua.clone()),
                 ("Accept".into(), "application/json".into()),
             ];
             for (k, v) in signed.headers {
@@ -2610,35 +2638,35 @@ impl Content {
     }
 }
 
-fn mini_reel_v5_query(d: &MiniReelDevice) -> Params {
+fn mini_reel_v5_query(d: &MiniReelDevice, profile: &DeviceProfile) -> Params {
     let mut p = vec![
         ("device_platform".into(), "android".into()),
         ("os".into(), "android".into()),
         ("ssmix".into(), "a".into()),
         ("cdid".into(), d.cdid.clone()),
-        ("channel".into(), "vivo_8662_64".into()),
+        ("channel".into(), profile.channel.clone()),
         ("aid".into(), "8662".into()),
         ("app_name".into(), "novelread".into()),
-        ("version_code".into(), "74332".into()),
-        ("version_name".into(), "7.4.3.32".into()),
-        ("manifest_version_code".into(), "74332".into()),
-        ("update_version_code".into(), "74332".into()),
-        ("resolution".into(), "1920*1080".into()),
-        ("dpi".into(), "280".into()),
-        ("device_type".into(), "PGT-AN10".into()),
-        ("device_brand".into(), "HONOR".into()),
+        ("version_code".into(), profile.version_code.clone()),
+        ("version_name".into(), profile.version_name.clone()),
+        ("manifest_version_code".into(), profile.version_code.clone()),
+        ("update_version_code".into(), profile.version_code.clone()),
+        ("resolution".into(), profile.resolution.clone()),
+        ("dpi".into(), profile.dpi.clone()),
+        ("device_type".into(), profile.device_type.clone()),
+        ("device_brand".into(), profile.device_brand.clone()),
         ("language".into(), "zh".into()),
-        ("os_api".into(), "31".into()),
-        ("os_version".into(), "12".into()),
+        ("os_api".into(), profile.os_api.clone()),
+        ("os_version".into(), profile.os_version.clone()),
         ("ac".into(), "wifi".into()),
         ("host_abi".into(), "arm64-v8a".into()),
         ("dragon_device_type".into(), "phone".into()),
-        ("pv_player".into(), "74332".into()),
+        ("pv_player".into(), profile.version_code.clone()),
         ("compliance_status".into(), "0".into()),
         ("need_personal_recommend".into(), "1".into()),
         ("player_so_load".into(), "1".into()),
         ("is_android_pad_screen".into(), "0".into()),
-        ("rom_version".into(), "V417IR+release-keys".into()),
+        ("rom_version".into(), profile.rom_version.clone()),
         ("iid".into(), d.install_id.clone()),
         ("device_id".into(), d.device_id.clone()),
     ];
@@ -2648,19 +2676,22 @@ fn mini_reel_v5_query(d: &MiniReelDevice) -> Params {
     p
 }
 
-async fn register_mini_reel_device(http: &Client) -> Result<MiniReelDevice, String> {
+async fn register_mini_reel_device(http: &Client, profile: &DeviceProfile) -> Result<MiniReelDevice, String> {
     let cdid = Uuid::new_v4().to_string();
     let clientudid = Uuid::new_v4().to_string();
     let openudid = Uuid::new_v4().simple().to_string()[..16].to_string();
     let stamp = now_ms();
+    let version_code_num: i64 = profile.version_code.parse().unwrap_or(74332);
+    let os_api_num: i64 = profile.os_api.parse().unwrap_or(31);
+    let dpi_num: i64 = profile.dpi.parse().unwrap_or(280);
     let payload = serde_json::to_vec(&serde_json::json!({
         "magic_tag": "ss_app_log",
         "header": {
-            "aid": 8662, "access": "wifi", "app_version": "7.3.9.32", "app_version_minor": "7.3.9.32", "channel": "xiaomi_8662_64",
-            "device_brand": "Xiaomi", "device_manufacturer": "Xiaomi", "device_model": "23127PN0CC", "device_category": "phone", "device_platform": "android",
-            "os": "Android", "os_api": 34, "os_version": "14", "density_dpi": 460, "display_density": "xxxhdpi", "resolution": "2670x1200",
+            "aid": 8662, "access": "wifi", "app_version": profile.version_name, "app_version_minor": profile.version_name, "channel": profile.channel,
+            "device_brand": profile.device_brand, "device_manufacturer": profile.device_manufacturer, "device_model": profile.device_type, "device_category": "phone", "device_platform": "android",
+            "os": "Android", "os_api": os_api_num, "os_version": profile.os_version, "density_dpi": dpi_num, "display_density": "xhdpi", "resolution": profile.resolution_x(),
             "language": "zh", "timezone": 8, "tz_name": "Asia/Shanghai", "tz_offset": 28800, "region": "CN", "package": "com.phoenix.read",
-            "version_code": 73932, "manifest_version_code": 73932, "update_version_code": 73932, "apk_first_install_time": stamp,
+            "version_code": version_code_num, "manifest_version_code": version_code_num, "update_version_code": version_code_num, "apk_first_install_time": stamp,
             "cdid": cdid, "clientudid": clientudid, "openudid": openudid, "cpu_abi": "arm64-v8a", "display_name": "红果免费短剧",
             "sdk_version": "3.7.2", "sdk_target_version": 29, "sdk_flavor": "china", "guest_mode": 0, "is_system_app": 0, "not_request_sender": 0, "oaid_may_support": true,
             "ipv6_list": [], "sim_serial_number": [], "device_id": "0", "install_id": "0", "req_id": clientudid,
@@ -2676,14 +2707,14 @@ async fn register_mini_reel_device(http: &Client) -> Result<MiniReelDevice, Stri
 
     let ts = (stamp / 1000) as u32;
     let q: Vec<(String, String)> = vec![
-        ("channel".into(), "xiaomi_8662_64".into()), ("cdid".into(), cdid.clone()), ("openudid".into(), openudid.clone()),
-        ("version_code".into(), "73932".into()), ("version_name".into(), "7.3.9.32".into()),
+        ("channel".into(), profile.channel.clone()), ("cdid".into(), cdid.clone()), ("openudid".into(), openudid.clone()),
+        ("version_code".into(), profile.version_code.clone()), ("version_name".into(), profile.version_name.clone()),
         ("device_platform".into(), "android".into()), ("os".into(), "android".into()), ("ssmix".into(), "a".into()),
-        ("device_type".into(), "23127PN0CC".into()), ("device_brand".into(), "Xiaomi".into()),
-        ("language".into(), "zh".into()), ("os_api".into(), "34".into()), ("os_version".into(), "14".into()),
-        ("manifest_version_code".into(), "73932".into()), ("resolution".into(), "1200*2670".into()),
-        ("dpi".into(), "460".into()), ("update_version_code".into(), "73932".into()), ("host_abi".into(), "arm64-v8a".into()),
-        ("dragon_device_type".into(), "phone".into()), ("pv_player".into(), "73932".into()),
+        ("device_type".into(), profile.device_type.clone()), ("device_brand".into(), profile.device_brand.clone()),
+        ("language".into(), "zh".into()), ("os_api".into(), profile.os_api.clone()), ("os_version".into(), profile.os_version.clone()),
+        ("manifest_version_code".into(), profile.version_code.clone()), ("resolution".into(), profile.resolution.clone()),
+        ("dpi".into(), profile.dpi.clone()), ("update_version_code".into(), profile.version_code.clone()), ("host_abi".into(), "arm64-v8a".into()),
+        ("dragon_device_type".into(), "phone".into()), ("pv_player".into(), profile.version_code.clone()),
         ("compliance_status".into(), "0".into()), ("need_personal_recommend".into(), "1".into()),
         ("player_so_load".into(), "1".into()), ("is_android_pad_screen".into(), "0".into()),
         ("tt_data".into(), "a".into()), ("ts".into(), ts.to_string()), ("_rticket".into(), stamp.to_string()),
@@ -2701,7 +2732,7 @@ async fn register_mini_reel_device(http: &Client) -> Result<MiniReelDevice, Stri
     let nonce = protocol_random() as u16;
     let stub = hex::encode(crate::sign::md5_bytes(&body));
     let h = vec![
-        ("User-Agent".into(), MINI_REEL_SINGLE_UA.into()),
+        ("User-Agent".into(), profile.ua.clone()),
         ("Content-Type".into(), "application/octet-stream;tt-data=a".into()),
         ("Accept".into(), "application/json; charset=utf-8,application/x-protobuf".into()),
         ("Content-Encoding".into(), "gzip".into()),
@@ -2739,10 +2770,13 @@ async fn register_mini_reel_device(http: &Client) -> Result<MiniReelDevice, Stri
     }
     let egdi = first_str(&p, &["klink_egdi", "egdi"]);
     let act_u = format!(
-        "https://log5-applog-lf.fqnovel.com/service/2/app_alert_check/?aid=8662&app_name=novelread&channel=xiaomi_8662_64&device_id={did}&iid={iid}&device_platform=android&os=android&version_code=73932&version_name=7.3.9.32&_rticket={}",
+        "https://log5-applog-lf.fqnovel.com/service/2/app_alert_check/?aid=8662&app_name=novelread&channel={}&device_id={did}&iid={iid}&device_platform=android&os=android&version_code={}&version_name={}&_rticket={}",
+        profile.channel,
+        profile.version_code,
+        profile.version_name,
         now_ms()
     );
-    let _ = do_request(http, "GET", &act_u, &[("User-Agent".into(), MINI_REEL_SINGLE_UA.into())], None).await;
+    let _ = do_request(http, "GET", &act_u, &[("User-Agent".into(), profile.ua.clone())], None).await;
     Ok(MiniReelDevice {
         device_id: did,
         install_id: iid,
@@ -4117,5 +4151,70 @@ mod danmaku_tests {
         assert_eq!(normalize_danmaku_color_str("#f0a"), "#FF00AA");
         assert_eq!(normalize_danmaku_color_str("16711680"), "#FF0000");
         assert_eq!(normalize_danmaku_color_str(""), "#FFFFFF");
+    }
+}
+
+#[cfg(test)]
+mod live_playback_tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires live upstream network"]
+    async fn live_playback_routes_smoke() {
+        let dir = std::env::temp_dir().join(format!("lvguo-live-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let http = build_http_client(15);
+        let devices = Arc::new(DeviceStore::new(&dir, http.clone()));
+        let content = Content::new(http.clone(), devices);
+        let vid = "7711774195520130072";
+
+        let route_results = vec![
+            ("videotab", content.play_video_tab(vid).await),
+            ("single", content.play_single(vid).await),
+            ("dynamic", content.play_multi_model(vid, "player").await),
+            ("legacy", content.play_multi_model(vid, "").await),
+        ];
+        for (name, res) in route_results {
+            match res {
+                Ok(env) => match parse_play_gears(&http, &env, vid).await {
+                    Ok(gears) => {
+                        let defs: Vec<String> = gears
+                            .iter()
+                            .map(|g| format!("{}:{}", g.definition, g.codec))
+                            .collect();
+                        println!(
+                            "route={name}: OK, gears={}, compatible={}, defs={defs:?}",
+                            gears.len(),
+                            has_compatible_gear(&gears)
+                        );
+                    }
+                    Err(e) => println!("route={name}: PARSE_ERR: {e}"),
+                },
+                Err(e) => println!("route={name}: ERR: {e}"),
+            }
+        }
+
+        let gears = content.play(vid, true).await.expect("Content::play should succeed");
+        let route = content
+            .last_route
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|(r, _)| r.clone())
+            .unwrap_or_default();
+        println!("Content::play succeeded route={route}, gears={}", gears.len());
+        for g in &gears {
+            assert!(!g.main_url.is_empty(), "gear main_url should not be empty");
+        }
+        assert!(!gears.is_empty(), "expected at least one gear");
+
+        let detail = content
+            .detail("", "7711774188112972825")
+            .await
+            .expect("Content::detail should succeed");
+        assert!(!detail.episodes.is_empty(), "expected non-empty episodes from detail");
+        println!("Content::detail succeeded episodes={}", detail.episodes.len());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

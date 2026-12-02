@@ -1,6 +1,6 @@
 use crate::sign::{
-    b64_encode, branch, enc_component, encode_params, get_param, gorgon, helios, iv, le32,
-    md5_bytes, rand_f64, set_param, sm3, sum_md5, u32rand, unhex, xor_bytes, AesV3,
+    b64_encode, branch, enc_component, encode_params, get_param, gorgon_with_flags, helios, iv,
+    le32, md5_bytes, rand_f64, set_param, sm3, sum_md5, u32rand, unhex, xor_bytes, AesV3,
     ProtoBuf, Signed, HASH_TABLE, INITIAL_SRC,
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -12,6 +12,8 @@ pub const PLAYBACK_UA: &str = "com.phoenix.read/71532 (Linux; U; Android 9; SM-N
 pub const PLAYBACK_VERSION: &str = "7.3.9.32";
 #[allow(dead_code)]
 const PLAYBACK_LICENSE_ID: &str = "1611921764";
+const CLEAN_DEVICE_FLAGS: [u8; 8] = [0u8; 8];
+const MEDUSA_V5_SDK_CODE: u32 = 0x040a0300;
 
 const V5_SBOX_HEX: &str = "53290fe9e51f316f90f74a7e034d367784ab49237cd0135cdc632c322fd3be0e2624a417ecd9151a7ff64f60730a87f9445ec6ada2f865d22b696c4188f24c0df37b75510b939f6bc2fe6883e68bc8c722181ba0bdb08c9871b50c9a16b46eea8eed20ba4b8a14e0fcf1468dbbef05a93e5a9d7dcf06898635c1fd99f5de287a80c594daaab19b6279fbd75070cb52eb2555c456e39e7839853874e2f0013ac0b64742d8ca10e4b79c955de8b843ce4ed464a6a72ed508091c92e7b3eedd1e1dd12afac321618fa3d65f9167c982f43d66a53c6a1997585b346dbf9672ff37cdbc073b2dae11453304df00815476b2a13fccdb30b957a8acafe127400248591238922563e36406d37a24100b7902a028044e218453c2a399199c9d13dc40c55ba67e502273850ebdc1a2e2188b8f2d9e3cb909b8c46a2a9f4a6dd93007eafa65b7b3a881aa908cc74f0ad76bbbb58617c37012ca05a469fd44e62eecf1e4272ce860c0ae5eadf99b20d8f0234174006f3f110d7657d01645d4eff8f71471cbfe1cb2f52648727bf3c9de55153e031b4d61757db63dbf7782eeafe9018a8891362fb14759ac32bab03b349aeb5a377c5156be4c8dfbe13a684bda39cf836697c894545fe0f2491acea9fc6252f4ff1e0fe72bd2df6e67a7f635e5bcc6d1a5dd951d89960887a18eb40c785cdb1f80ed42299333ab98cdd67f316cd54346585dccd759fb722789b08807cc0fda293f7e5e1819bb0353517020b31d3d00374952bea2c421e862040a9ec892a05b266b7a0d0cc316f483b81af39715657ffe32ad8de0c13077646035236ee5363e5f900e9a7cf850a81cd9960b6df73317226f99eaa6fff15cec34acb98246639b918ab2851466a7cdfc4ad1b52c2ae95a58d3734e47ddd5b7560193f644ef9c408b7dee39b4d6aabf4de761e3252d4c7ba3843187745d55e6a5db05d42b45caed43c0c5d0b64bfa9d94a4a9d8f2f0e1a108dcfd288fd2bc1fc7bd675412138169cb09249875ba3b68cfb11180afae104fc9789571c6dfce02413886796ae21e3c488cc21b9f423a066c2eabf98e2fdeeb5776e4f5d09a515ba58cbbab3e37b09fd4f6d9244df80512e84cd7956be301cf64f1429d58577cc241f3a2c655144f81aaf95a4e108da894b38970561ae9002619fbbac91fa922ed202bfc62cb08e0de2a7f3631435f8b47c8a3c563b4db4071ce74c46da6fa696a9e282d1e825d663b93bfd56c48dce1884bb10fccea063929f746443fd830a4232e53da21a1f2d1bdfebc3a02c10a1b8ad31d04fd616590d272ac737e98eb33af60528716bee78ec0ee8699031177277d9cff32542c67caf5f44591681335ae0e178f3409a7803db83892dde5b9b7f0c750e24aef077badd678a09b850b84ec1597e4963cb5e675df1c0d6fb618496ecd76c35c798325590c2fb27a5e";
 
@@ -55,6 +57,18 @@ impl PlaybackSigner {
         now_ms: i64,
         random: Option<&mut dyn FnMut() -> f64>,
     ) -> Result<Signed, String> {
+        self.sign_mobile_v5_with_flags(base, values, body, now_ms, random, CLEAN_DEVICE_FLAGS)
+    }
+
+    pub fn sign_mobile_v5_with_flags(
+        &self,
+        base: &str,
+        values: &[(String, String)],
+        body: Option<&[u8]>,
+        now_ms: i64,
+        random: Option<&mut dyn FnMut() -> f64>,
+        flags: [u8; 8],
+    ) -> Result<Signed, String> {
         if self.device_id.is_empty() {
             return Err("播放签名器未初始化".to_string());
         }
@@ -93,7 +107,7 @@ impl PlaybackSigner {
             let gorgon_random = (rng() * 65536.0) as u32;
             let h_rnd = u32rand(rng);
             let h = helios_v5(ts, h_rnd);
-            let med = medusa_v5(&u, body, ts, now_ms, self, &query, rng)?;
+            let med = medusa_v5(&u, body, ts, now_ms, self, &query, rng, flags)?;
             let aid = {
                 let a = get_param(&query, "aid");
                 if a.is_empty() { "1967".to_string() } else { a.to_string() }
@@ -106,7 +120,17 @@ impl PlaybackSigner {
             };
             let headers = vec![
                 ("x-khronos".into(), ts.to_string()),
-                ("x-gorgon".into(), gorgon(&encoded, body, ts, gorgon_random)),
+                (
+                    "x-gorgon".into(),
+                    gorgon_with_flags(
+                        &encoded,
+                        body,
+                        ts,
+                        gorgon_random,
+                        [flags[0], flags[1]],
+                        MEDUSA_V5_SDK_CODE,
+                    ),
+                ),
                 ("x-argus".into(), argus),
                 ("x-ladon".into(), ladon),
                 ("x-helios".into(), h),
@@ -179,7 +203,10 @@ impl PlaybackSigner {
                 ("x-khronos".into(), ts.to_string()),
                 ("x-ladon".into(), ladon),
                 ("x-argus".into(), argus),
-                ("x-gorgon".into(), gorgon(&encoded, body, ts, gorgon_random)),
+                (
+                    "x-gorgon".into(),
+                    gorgon_with_flags(&encoded, body, ts, gorgon_random, [0, 0], 67503104),
+                ),
                 ("x-helios".into(), helios(ts, helios_random)),
                 ("x-medusa".into(), med),
             ];
@@ -365,6 +392,7 @@ fn medusa_v5_token(nonce: &str) -> String {
     format!("A{}{}", nonce, "A".repeat(24 - nonce.len()))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn medusa_v5(
     raw_url: &str,
     body: Option<&[u8]>,
@@ -373,6 +401,7 @@ fn medusa_v5(
     s: &PlaybackSigner,
     who: &[(String, String)],
     random: &mut dyn FnMut() -> f64,
+    flags: [u8; 8],
 ) -> Result<String, String> {
     let body_md5 = match body {
         Some(b) => md5_bytes(b),
@@ -384,7 +413,6 @@ fn medusa_v5(
         .unwrap_or(b"");
     let qh = sm3(query);
     let f13 = hash_f13_v5(&qh, &body_md5, ts)?;
-    let flags = unhex("4480000000000000");
     let version = get_param(who, "version_name");
     let did = get_param(who, "device_id");
     let dev_type = get_param(who, "device_type");
@@ -647,7 +675,7 @@ fn medusa_playback(
         .str(7, version)
         .str(8, "v04.06.04-ml-android")
         .sint(9, 67503104)
-        .bytes(10, &unhex("4001000000000000"))
+        .bytes(10, &CLEAN_DEVICE_FLAGS)
         .sint(12, ts as i64)
         .bytes(13, &query_body_ts)
         .bytes(14, &query_sm3[..6])
@@ -675,7 +703,7 @@ fn medusa_playback(
     let seed = le32(!((((d1 << 11) | (r >> 24)) ^ (d1 >> 5)) ^ d1));
 
     let mut transformed = Vec::with_capacity(8 + message.len());
-    transformed.extend_from_slice(&unhex("4001000000000000"));
+    transformed.extend_from_slice(&CLEAN_DEVICE_FLAGS);
     transformed.extend_from_slice(&super::xmxor(&message, &h));
     transformed.reverse();
     for i in 0..transformed.len() {
@@ -716,4 +744,17 @@ fn medusa_playback(
 #[allow(dead_code)]
 fn _keep_enc_component() {
     let _ = enc_component("");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_device_flags_clear_playback_risk_bits() {
+        assert_eq!(CLEAN_DEVICE_FLAGS[0] & 0x40, 0);
+        assert_eq!(CLEAN_DEVICE_FLAGS[1] & 0x01, 0);
+        let xg = gorgon_with_flags("a=1", None, 1763460000, 0x1234, [0, 0], MEDUSA_V5_SDK_CODE);
+        assert_eq!(&xg[8..12], "0000");
+    }
 }

@@ -20,6 +20,7 @@ import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.TransferListener;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
 import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
 
 /** Alternate extraction/decoder backend using the existing decrypted sources and controls. */
 public final class CompatMediaPlayer extends MediaPlayer {
@@ -196,7 +197,9 @@ public final class CompatMediaPlayer extends MediaPlayer {
         MediaItem item=new MediaItem.Builder().setMediaId(mediaId)
                 .setUri(Uri.parse("lvguo://decrypted/"+Uri.encode(mediaId)))
                 .setMimeType(MimeTypes.VIDEO_MP4).build();
-        return new ProgressiveMediaSource.Factory(factory).createMediaSource(item);
+        return new ProgressiveMediaSource.Factory(factory)
+                .setLoadErrorHandlingPolicy(new DefaultLoadErrorHandlingPolicy(1))
+                .createMediaSource(item);
     }
     /** 保活换集：用已暖好的流替换当前媒体源，不释放播放器、不动 surface。
      *  旧画面的最后一帧会一直留在屏幕上，直到新一集首帧渲染出来 → 无缝、不黑屏；

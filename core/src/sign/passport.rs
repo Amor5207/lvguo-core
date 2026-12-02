@@ -201,12 +201,12 @@ pub fn passport_gorgon(query: &str, body: &[u8], ts: u32, nonce: u16) -> String 
     data[16..20].copy_from_slice(&ts.to_be_bytes());
     let key = [
         0x4Au8,
-        0x40,
+        0,
         0x16,
         (nonce >> 8) as u8,
         0x47,
         0x6c,
-        1,
+        0,
         nonce as u8,
     ];
     let mut s = [0u8; 256];
@@ -231,7 +231,7 @@ pub fn passport_gorgon(query: &str, body: &[u8], ts: u32, nonce: u16) -> String 
         let next = if i < 19 { data_snap[i + 1] } else { data_snap[0] };
         data[i] = !((rot ^ next).reverse_bits() ^ 20);
     }
-    let mut out = vec![0x84, 4, nonce as u8, (nonce >> 8) as u8, 0x40, 1];
+    let mut out = vec![0x84, 4, nonce as u8, (nonce >> 8) as u8, 0, 0];
     out.extend_from_slice(&data);
     hex::encode(out)
 }
@@ -368,7 +368,7 @@ fn passport_proto_version(
     p.text(7, version);
     p.text(8, "v04.06.04-ml-android");
     p.sint(9, 67503104);
-    p.blob(10, &unhex("4001000000000000"));
+    p.blob(10, &[0u8; 8]);
     p.sint(12, ts as i64);
     p.blob(13, f13);
     p.blob(14, &q[..6]);
@@ -561,7 +561,7 @@ fn passport_medusa_version(
 
     let d1 = (hash_rand >> 16) & 255;
     let seed = le32(!((d1 << 11) | (hash_rand >> 24) ^ (d1 >> 5) ^ d1));
-    let mut tr = unhex("4001000000000000");
+    let mut tr = vec![0u8; 8];
     tr.extend_from_slice(&passport_xmxor(&p, &key));
     tr.reverse();
     for i in 0..tr.len() {
