@@ -34,6 +34,7 @@ public final class App extends Application {
         // IO 线程池：接口/播放源/预热与图片并发执行，8 条线程避免封面下载把播放接口堵死。
         sIo = Executors.newFixedThreadPool(8);
         mPrefs = getSharedPreferences("lvguo", Context.MODE_PRIVATE);
+        ink.pengfei.lvguo.ui.Ui.loadCardTitleLines(this);
         try {
             android.content.pm.PackageInfo packageInfo = getPackageManager().getPackageInfo(getPackageName(), 0);
             int version = android.os.Build.VERSION.SDK_INT >= 28

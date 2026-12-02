@@ -111,6 +111,14 @@ public final class Ui {
     public static final int GRID_CARD_W = CARD_W;
     public static final int GRID_CARD_H = CARD_H;
 
+    /** 卡片剧名显示行数（1~3），设置页控制；PosterCard 构造时读取。 */
+    public static int cardTitleLines = 1;
+
+    public static void loadCardTitleLines(android.content.Context c) {
+        cardTitleLines = Math.max(1, Math.min(3,
+                ink.pengfei.lvguo.App.prefs().getInt("card_title_lines", 1)));
+    }
+
     private Ui() {}
 
     // ------------------------------------------------------------ 主题切换
