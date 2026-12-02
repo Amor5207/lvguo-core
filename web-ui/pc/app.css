@@ -1873,3 +1873,12 @@ html[data-standalone="1"] #nav,html[data-standalone="1"] #topbar,html[data-stand
 .sr-block .seg.seg-wrap .th{display:none}
 .sr-block .seg.seg-wrap button{width:100%;padding:0 8px;overflow:hidden;text-overflow:ellipsis}
 .sr-block .seg.seg-wrap button.on{background:var(--surface);box-shadow:0 1px 2px rgba(0,0,0,.08)}
+
+/* 刷剧模式（内嵌播放器）：抽屉打开时舞台仅按抽屉宽度收窄并靠左，避免沿用全屏模式的居中偏移导致画面右移、左侧留黑 */
+#player.feed.cm-on .stage,#player.feed.dock-on .stage{left:0;width:calc(100% - var(--drawer-w))}
+@media (max-width:900px){
+  #player.feed.cm-on .stage,#player.feed.dock-on .stage{left:0;width:100%}
+}
+/* 刷剧抽屉打开时可用宽度更窄：收紧控制栏间距并折叠弹幕设置，避免右侧按钮被抽屉遮挡 */
+#player.feed.cm-on .pbot .ctrl,#player.feed.dock-on .pbot .ctrl{gap:2px}
+#player.feed.cm-on .pbot .ctrl [data-a="dmset"],#player.feed.dock-on .pbot .ctrl [data-a="dmset"]{display:none}
