@@ -203,8 +203,8 @@ public class SettingsPage extends Page {
 
         buildCareSections();
 
-        // 外观：主题选「按时间段」后接着选时间段（二级），不再单独占一行
-        Section look = new Section("look", "外观", IconView.APPEARANCE, null);
+        // 偏好（原「外观」）：主题选「按时间段」后接着选时间段（二级），不再单独占一行
+        Section look = new Section("look", "偏好", IconView.SLIDERS, null);
         look.items.add(new Item("theme", "界面主题", () -> Ui.savedMode() == Ui.MODE_SCHEDULE ? "按时间段 · " + Ui.darkWindowLabel() : THEME_LABEL[Ui.savedMode()], row ->
                 TvDialog.choose(host, "界面主题", null, THEME_LABEL, Ui.savedMode(), row, i -> {
                     if (i == Ui.MODE_SCHEDULE) { chooseWindow(row); return; }
@@ -212,12 +212,30 @@ public class SettingsPage extends Page {
                     Ui.saveMode(i);
                     host.applyThemeInPlace("theme");
                 })));
+
         look.items.add(new Item("rail_labels", "导航文字", () -> ink.pengfei.lvguo.ui.RootActivity.railLabels() ? "显示" : "隐藏", row ->
                 TvDialog.choose(host, "导航文字", null, new String[]{"显示", "隐藏"}, ink.pengfei.lvguo.ui.RootActivity.railLabels() ? 0 : 1, row, i -> {
                     App.prefs().edit().putBoolean("rail_labels", i == 0).apply();
                     host.applyRailLabels();
                     refreshRows();
                 })));
+
+        final String[] cardLines = {"1 行", "2 行", "3 行"};
+        look.items.add(new Item("card_lines", "剧名行数", () -> cardLines[Ui.cardTitleLines - 1], row ->
+                TvDialog.choose(host, "剧名行数", "卡片标题最多显示几行", cardLines, Ui.cardTitleLines - 1, row, i -> {
+                    App.prefs().edit().putInt("card_title_lines", i + 1).apply();
+                    Ui.loadCardTitleLines(host);
+                    host.invalidateCardPages();   // 其他页下次进入时按新行数重建；设置页只刷新这一行
+                    refreshRows();
+                })));
+        look.items.add(new Item("search_page", "搜索页键盘", () ->
+                        App.prefs().getInt("search_page", 0) == 1 ? "快搜键盘" : "系统键盘", row ->
+                TvDialog.choose(host, "搜索页键盘", "从首页进入搜索时使用哪种输入方式",
+                        new String[]{"系统键盘", "快搜键盘"}, App.prefs().getInt("search_page", 0), row, i -> {
+                            App.prefs().edit().putInt("search_page", i).apply();
+                            host.invalidateSearchPage();
+                            refreshRows();
+                        })));
         sections.add(look);
 
         // 数据：缓存、观看记录各一行，清理操作都在二级菜单里
@@ -601,7 +619,7 @@ public class SettingsPage extends Page {
         return m < 0.1 ? "0 MB" : String.format(java.util.Locale.US, m < 10 ? "%.1f MB" : "%.0f MB", m);
     }
 
-    /** 主题原地重建后，回到「外观」分类并把焦点放回对应行。 */
+    /** 主题原地重建后，回到「偏好」分类并把焦点放回对应行。 */
     public void restoreFocus(String key) {
         for (int i = 0; i < sections.size(); i++) for (Item it : sections.get(i).items) if (it.key.equals(key)) {
             final int idx = i;

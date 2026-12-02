@@ -69,6 +69,8 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
     private final Map<HorizontalScrollView, WeakReference<View>> mHorizontalFocus = new WeakHashMap<>();
     private final Map<Page, WeakReference<View>> mPageFocus = new WeakHashMap<>();
     private int mCur = -1;
+    /** 搜索页键盘设置改过：下次进搜索页时重建页面。 */
+    private boolean mSearchDirty;
     private boolean mResumed;
 
     private DetailPage mDetail;
@@ -476,6 +478,12 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         // 搜索页从首页右上角进入：导航上点亮「首页」
         for (NavItem it : mNavItems) paintNav(it, it.index == navIndex(index));
 
+        if (index == TAB_SEARCH && mSearchDirty) {
+            Page stale = mPages[index];
+            if (stale != null) mContent.removeView(stale.root);
+            mPages[index] = null;
+            mSearchDirty = false;
+        }
         if (mPages[index] == null) {
             mPages[index] = createPage(index);
             mPages[index].attach(this);
@@ -494,6 +502,22 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         if (nav != null) p.bindNav(nav.box.getId());
     }
 
+    /** 卡片剧名行数变化后调用：丢弃除当前页外的已缓存页面，下次进入时按新行数重建（当前设置页不刷新、不闪屏）。 */
+    public void invalidateCardPages() {
+        for (int i = 0; i < mPages.length; i++) {
+            if (i == mCur || mPages[i] == null) continue;
+            try { mPages[i].onHide(); } catch (Throwable ignored) {}
+            mContent.removeView(mPages[i].root);
+            mPages[i] = null;
+        }
+        if (mDetail != null && mDetail.root.getParent() == null) mDetail = null;
+    }
+
+    /** 搜索页键盘设置变化后调用：下次打开搜索页时按新设置重建（不用重启 App）。 */
+    public void invalidateSearchPage() {
+        mSearchDirty = true;
+    }
+
     private Page createPage(int index) {
         switch (index) {
             case TAB_FEED:
@@ -503,7 +527,8 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
             case TAB_FILTER:
                 return new FilterPage(false);
             case TAB_SEARCH:
-                return new SearchPage();
+                return ink.pengfei.lvguo.App.prefs().getInt("search_page", 0) == 1
+                        ? new ink.pengfei.lvguo.ui.page.FastSearchPage() : new SearchPage();
             case TAB_ME:
                 return new MePage();
             case TAB_MINE:
