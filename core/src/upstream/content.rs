@@ -37,8 +37,6 @@ const PATH_BOOKMALL: &str = "/reading/bookapi/bookmall/tab/v1/";
 const WEB_SEARCH_BASE: &str = "https://hongguoduanju.com";
 const MINI_REEL_SINGLE_DEVICE_BASE: &str = "https://log5-applog-lq.fqnovel.com";
 const MINI_REEL_SINGLE_UA: &str = "com.phoenix.read/73932 (Linux; U; Android 14; zh_CN; 23127PN0CC; Build/UKQ1.230804.001; Cronet/TTNetVersion:8d40f833 2026-03-03 QuicVersion:21ac1950 2025-11-18)";
-const VIDEO_TAB_ENDPOINT: &str =
-    "https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/";
 const VIDEO_TAB_UA: &str = "com.phoenix.read/73932 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)";
 const LEGACY_UA: &str = "com.phoenix.read/73932 (Linux; U; Android 12; zh_CN_#Hans; PGT-AN10; Build/V417IR;tt-ok/3.12.13.20)";
 
@@ -2396,7 +2394,7 @@ impl Content {
             }
         }
 
-        let mut last_err = None;
+        let mut failures = Vec::new();
         for route in routes {
             let res = match route.as_str() {
                 "single" => self.play_single(vid).await,
@@ -2417,19 +2415,19 @@ impl Content {
                             );
                             return Ok(gears);
                         }
-                        Ok(_) => last_err = Some("没有可用播放源".to_string()),
-                        Err(e) => last_err = Some(e),
+                        Ok(_) => failures.push(format!("{route}: 清晰度筛选：无兼容源")),
+                        Err(e) => failures.push(format!("{route}: 模型解析：{e}")),
                     }
                 }
-                Err(e) => last_err = Some(e),
+                Err(e) => failures.push(format!("{route}: {e}")),
             }
         }
 
-        Err(last_err.unwrap_or_else(|| "本集暂时无法播放，请稍后重试".into()))
+        Err(if failures.is_empty() { "没有已配置的可识别播放线路".into() } else { failures.join("；") })
     }
 
     async fn play_single(&self, vid: &str) -> Result<Value, String> {
-        let mut d = self.get_playback_identity(false).await?;
+        let mut d = self.get_playback_identity(false).await.map_err(|_| "播放身份获取失败")?;
         let cfg = &self.cfg.single;
         let endpoint = if !cfg.endpoint.trim().is_empty() {
             cfg.endpoint.clone()
@@ -2448,34 +2446,35 @@ impl Content {
             let gz_bytes = gz.finish().map_err(|e| e.to_string())?;
 
             let p = mini_reel_v5_query(&d);
-            let signer = PlaybackSigner::new(&d.device_id, "7.4.3.32")?;
-            let signed = signer.sign_mobile_v5(&endpoint, &p, Some(&gz_bytes), now_ms(), None)?;
+            let signer = PlaybackSigner::new(&d.device_id, "7.4.3.32").map_err(|_| "签名器初始化失败")?;
+            let signed = signer.sign_mobile_v5(&endpoint, &p, Some(&gz_bytes), now_ms(), None).map_err(|_| "请求签名失败")?;
             let mut h = vec![
                 ("User-Agent".into(), LEGACY_UA.into()),
                 ("Accept".into(), "application/json".into()),
                 ("Content-Encoding".into(), "gzip".into()),
             ];
             h.extend(signed.headers);
-            let r = do_request(&self.http, "POST", &signed.url, &h, Some(&gz_bytes)).await?;
+            let r = do_request(&self.http, "POST", &signed.url, &h, Some(&gz_bytes)).await.map_err(|_| "网络请求失败")?;
+            let diag = |stage: &str| format!("{stage} (HTTP {}, {} bytes)", r.status, r.body.len());
             if r.status != 200 {
-                return Err(format!("单集播放接口 HTTP {}", r.status));
+                return Err(diag("HTTP 非成功响应"));
             }
             if r.body.iter().all(|b| b.is_ascii_whitespace()) {
                 if attempt == 0 {
-                    d = self.get_playback_identity(true).await?;
+                    d = self.get_playback_identity(true).await.map_err(|_| "播放身份获取失败")?;
                     continue;
                 }
-                return Err("single 返回空响应".into());
+                return Err(diag("空响应"));
             }
-            let root = r.json().map_err(|_| "单集播放响应格式异常".to_string())?;
+            let root = r.json().map_err(|_| diag("响应格式异常"))?;
             if let Some(code) = root.get("code").or_else(|| root.get("Code")) {
                 if jstr(code) != "0" {
-                    return Err(format!("单集播放错误码 {}", jstr(code)));
+                    return Err(diag(&format!("业务错误码 {}", playback_error_code(code))));
                 }
             }
             let data = &root["data"];
             if !data.is_object() || (data["video_model"].is_null() && data["video_list"].is_null()) {
-                return Err("single 缺少本集播放模型".into());
+                return Err(diag("缺少本集播放模型"));
             }
             return Ok(serde_json::json!({ "code": 0, "data": { vid: data } }));
         }
@@ -2483,105 +2482,131 @@ impl Content {
     }
 
     async fn play_multi_model(&self, vid: &str, dr_scene: &str) -> Result<Value, String> {
-        let mut d = self.get_playback_identity(false).await?;
+        let mut d = self.get_playback_identity(false).await.map_err(|_| "播放身份获取失败")?;
         let cfg = &self.cfg.legacy;
         let endpoint = if !dr_scene.is_empty() {
-            format!("https://api5-normal-sinfonlinea.fqnovel.com/novel/player/multi_video_model/{dr_scene}/v1/")
+            format!("{}/{dr_scene}/v1/", crate::config::DYNAMIC_MULTI_ENDPOINT_PREFIX)
         } else if !cfg.endpoint.trim().is_empty() {
             cfg.endpoint.clone()
         } else {
-            "https://api5-normal-sinfonlinea.fqnovel.com/novel/player/multi_video_model/v1/".to_string()
+            crate::config::LEGACY_MOBILE_ENDPOINT.to_string()
         };
         for attempt in 0..2 {
             let need_all = cfg.need_all.unwrap_or(true);
-            let payload = format!(
-                r#"{{"biz_param":{{"detail_page_version":0,"device_level":{},"disable_digg_stat":false,"disable_video_relate_book":false,"need_all_video_definition":{},"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":{}}},"dr_scene":"player","mixed_video_id_map":{{"1004":["{vid}"]}},"video_id":"{vid}","content_type":1}}"#,
-                cfg.device_level, need_all, cfg.video_platform
-            );
+            // dynamic 走 MGetVideoModelV2Request（无 video_id/content_type），legacy 走 GetVideoModelRequest（无 dr_scene）
+            let payload = if !dr_scene.is_empty() {
+                format!(
+                    r#"{{"biz_param":{{"detail_page_version":0,"device_level":{},"disable_digg_stat":false,"disable_video_relate_book":false,"need_all_video_definition":{},"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":{},"caller_scene":"player"}},"dr_scene":"{dr_scene}","mixed_video_id_map":{{"1":["{vid}"]}}}}"#,
+                    cfg.device_level, need_all, cfg.video_platform
+                )
+            } else {
+                format!(
+                    r#"{{"biz_param":{{"detail_page_version":0,"device_level":{},"disable_digg_stat":false,"disable_video_relate_book":false,"need_all_video_definition":{},"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":{}}},"mixed_video_id_map":{{"1":["{vid}"]}},"video_id":"{vid}","content_type":1}}"#,
+                    cfg.device_level, need_all, cfg.video_platform
+                )
+            };
             let mut gz = GzEncoder::new(Vec::new(), Compression::default());
             gz.write_all(payload.as_bytes()).map_err(|e| e.to_string())?;
             let gz_bytes = gz.finish().map_err(|e| e.to_string())?;
 
             let p = mini_reel_v5_query(&d);
-            let signer = PlaybackSigner::new(&d.device_id, "7.4.3.32")?;
-            let signed = signer.sign_mobile_v5(&endpoint, &p, Some(&gz_bytes), now_ms(), None)?;
+            let signer = PlaybackSigner::new(&d.device_id, "7.4.3.32").map_err(|_| "签名器初始化失败")?;
+            let signed = signer.sign_mobile_v5(&endpoint, &p, Some(&gz_bytes), now_ms(), None).map_err(|_| "请求签名失败")?;
             let mut h = vec![
                 ("User-Agent".into(), LEGACY_UA.into()),
                 ("Accept".into(), "application/json".into()),
                 ("Content-Encoding".into(), "gzip".into()),
             ];
             h.extend(signed.headers);
-            let r = do_request(&self.http, "POST", &signed.url, &h, Some(&gz_bytes)).await?;
+            let r = do_request(&self.http, "POST", &signed.url, &h, Some(&gz_bytes)).await.map_err(|_| "网络请求失败")?;
+            let diag = |stage: &str| format!("{stage} (HTTP {}, {} bytes)", r.status, r.body.len());
             if r.status != 200 {
-                return Err(format!("播放接口 HTTP {}", r.status));
+                return Err(diag("HTTP 非成功响应"));
             }
             if r.body.iter().all(|b| b.is_ascii_whitespace()) {
                 if attempt == 0 {
-                    d = self.get_playback_identity(true).await?;
+                    d = self.get_playback_identity(true).await
+                        .map_err(|_| format!("{}；随后刷新播放身份失败", diag("空响应")))?;
                     continue;
                 }
-                return Err("legacy 返回空响应".into());
+                return Err(diag("空响应"));
             }
-            let root = r.json().map_err(|_| "播放响应格式异常".to_string())?;
+            let root = r.json().map_err(|_| diag("响应格式异常"))?;
             if let Some(code) = root.get("code").or_else(|| root.get("Code")) {
                 if jstr(code) != "0" {
-                    return Err(format!("播放错误码 {}", jstr(code)));
+                    return Err(diag(&format!("业务错误码 {}", playback_error_code(code))));
                 }
             }
-            let mut data = &root["data"];
-            if data["1004"].is_object() {
-                data = &data["1004"];
-            }
-            let node = &data[vid];
-            if !node.is_object() {
-                return Err("缺少本集播放模型".into());
-            }
+            let data = &root["data"];
+            let node = [&data["1"][vid], &data["1004"][vid], &data[vid]]
+                .into_iter()
+                .find(|v| v.is_object())
+                .ok_or_else(|| diag("缺少本集播放模型"))?;
             return Ok(serde_json::json!({ "code": 0, "data": { vid: node } }));
         }
         Err("播放模型获取失败".into())
     }
 
     async fn play_video_tab(&self, vid: &str) -> Result<Value, String> {
-        let d = self.get_playback_identity(false).await?;
-        let mut p = mini_reel_v5_query(&d);
-        p.extend([
-            ("video_id".into(), vid.into()),
-            ("video_id_type".into(), "0".into()),
-            ("device_level".into(), "1".into()),
-            ("need_all_video_definition".into(), "1".into()),
-            ("need_mp4_align".into(), "0".into()),
-            ("use_os_player".into(), "0".into()),
-            ("video_platform".into(), "1024".into()),
-            ("source".into(), "0".into()),
-            ("from_video_id".into(), String::new()),
-        ]);
-        let signer = PlaybackSigner::new(&d.device_id, "7.4.3.32")?;
-        let signed = signer.sign_mobile_v5(VIDEO_TAB_ENDPOINT, &p, None, now_ms(), None)?;
-        let mut h = vec![
-            ("User-Agent".into(), VIDEO_TAB_UA.into()),
-            ("Accept".into(), "application/json".into()),
-        ];
-        for (k, v) in signed.headers {
-            if k.eq_ignore_ascii_case("Content-Type") || k.eq_ignore_ascii_case("x-ss-stub") {
-                continue;
+        let mut d = self.get_playback_identity(false).await.map_err(|_| "播放身份获取失败")?;
+        for attempt in 0..2 {
+            let mut p = mini_reel_v5_query(&d);
+            p.extend([
+                ("video_id".into(), vid.into()),
+                ("video_id_type".into(), "0".into()),
+                ("device_level".into(), "1".into()),
+                ("need_all_video_definition".into(), "true".into()),
+                ("need_mp4_align".into(), "false".into()),
+                ("use_os_player".into(), "false".into()),
+                ("video_platform".into(), "1024".into()),
+                ("source".into(), "0".into()),
+                ("from_video_id".into(), String::new()),
+            ]);
+            let signer = PlaybackSigner::new(&d.device_id, "7.4.3.32").map_err(|_| "签名器初始化失败")?;
+            let signed = signer
+                .sign_mobile_v5(crate::config::VIDEO_TAB_SINGLE_ENDPOINT, &p, None, now_ms(), None)
+                .map_err(|_| "请求签名失败")?;
+            let mut h = vec![
+                ("User-Agent".into(), VIDEO_TAB_UA.into()),
+                ("Accept".into(), "application/json".into()),
+            ];
+            for (k, v) in signed.headers {
+                if k.eq_ignore_ascii_case("Content-Type") || k.eq_ignore_ascii_case("x-ss-stub") {
+                    continue;
+                }
+                h.push((k, v));
             }
-            h.push((k, v));
-        }
-        let r = do_request(&self.http, "GET", &signed.url, &h, None).await?;
-        if r.status != 200 {
-            return Err(format!("video_tab HTTP {}", r.status));
-        }
-        let root = r.json().map_err(|_| "video_tab 响应格式异常".to_string())?;
-        if let Some(code) = root.get("code") {
-            if jstr(code) != "0" {
-                return Err(format!("video_tab 错误码 {}", jstr(code)));
+            let r = do_request(&self.http, "GET", &signed.url, &h, None).await.map_err(|_| "网络请求失败")?;
+            let diag = |stage: &str| format!("{stage} (HTTP {}, {} bytes)", r.status, r.body.len());
+            if r.status != 200 {
+                return Err(diag("HTTP 非成功响应"));
             }
+            if r.body.iter().all(|b| b.is_ascii_whitespace()) {
+                if attempt == 0 {
+                    d = self.get_playback_identity(true).await
+                        .map_err(|_| format!("{}；随后刷新播放身份失败", diag("空响应")))?;
+                    continue;
+                }
+                return Err(diag("空响应"));
+            }
+            let root = r.json().map_err(|_| diag("响应格式异常"))?;
+            if let Some(code) = root.get("code") {
+                if jstr(code) != "0" {
+                    return Err(diag(&format!("业务错误码 {}", playback_error_code(code))));
+                }
+            }
+            let data = &root["data"];
+            let multi_node = &data["video_model_data"][vid];
+            let node = if multi_node.is_object() && !multi_node["video_model"].is_null() {
+                multi_node
+            } else if data.is_object() && (!data["video_model"].is_null() || !data["video_list"].is_null()) {
+                data
+            } else {
+                return Err(diag("缺少本集播放模型"));
+            };
+            return Ok(serde_json::json!({ "code": 0, "data": { vid: node } }));
         }
-        let node = &root["data"]["video_model_data"][vid];
-        if !node.is_object() || node["video_model"].is_null() {
-            return Err("video_tab 缺少本集播放模型".into());
-        }
-        Ok(serde_json::json!({ "code": 0, "data": { vid: node } }))
+        Err("video_tab 播放模型获取失败".into())
     }
 }
 
@@ -2725,6 +2750,19 @@ async fn register_mini_reel_device(http: &Client) -> Result<MiniReelDevice, Stri
         openudid,
         egdi,
     })
+}
+
+// Do not propagate arbitrary upstream strings into client-visible diagnostics.
+fn playback_error_code(code: &Value) -> String {
+    jstr(code).parse::<i64>().map(|v| v.to_string()).unwrap_or_else(|_| "非数值".into())
+}
+
+#[cfg(test)]
+#[test]
+fn playback_error_code_redacts_untrusted_values() {
+    assert_eq!(playback_error_code(&serde_json::json!("-23")), "-23");
+    assert_eq!(playback_error_code(&serde_json::json!(403)), "403");
+    assert_eq!(playback_error_code(&serde_json::json!("secret-url")), "非数值");
 }
 
 async fn parse_play_gears(http: &Client, response: &Value, vid: &str) -> Result<Vec<Gear>, String> {

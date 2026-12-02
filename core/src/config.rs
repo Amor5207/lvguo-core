@@ -29,8 +29,12 @@ pub const DEFAULT_APP_UPDATE_URL: &str = "https://update.pengfei.ink/api/v1/desk
 /// 默认播放链路端点常量（内置基线，无需外部 JSON）。
 pub const LEGACY_MOBILE_ENDPOINT: &str =
     "https://api5-normal-sinfonlinea.fqnovel.com/novel/player/multi_video_model/v1/";
+pub const DYNAMIC_MULTI_ENDPOINT_PREFIX: &str =
+    "https://api5-normal-sinfonlinea.fqnovel.com/novel/player/multi_video_model";
 pub const MINI_REEL_SINGLE_ENDPOINT: &str =
     "https://api5-normal-sinfonlinea.fqnovel.com/novel/player/video_model/v1/";
+pub const VIDEO_TAB_SINGLE_ENDPOINT: &str =
+    "https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/video_tab/video_model/v1/";
 
 /// 更新渠道插槽模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -429,9 +433,9 @@ pub fn default_api_configs() -> HashMap<String, ApiEndpointConfig> {
 pub fn default_playback_config() -> PlaybackConfig {
     PlaybackConfig {
         routes: vec![
+            "videotab".into(),
             "single".into(),
             "dynamic".into(),
-            "videotab".into(),
             "legacy".into(),
         ],
         legacy: PlaybackRouteConfig {
