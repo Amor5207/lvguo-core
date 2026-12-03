@@ -615,26 +615,20 @@ jobs:
             cat > release-notes.md <<EOF
           ## 绿果 ${VER}
 
+          全端正式版本（内置 Core `${CORE_VER}` / ABI v1），覆盖 Android TV、Windows、macOS、Linux 与 Web。
+
           ### 本次更新
 
-          - **Android TV 缓冲卡死恢复**：新增 12 秒缓冲/停滞超时看门狗自动重连续播，播放进度推进时自动清除假缓冲提示；为分段预读增加 15 秒超时上限并收紧底层网络超时与 Media3 加载重试策略，解决电视端进入「正在缓冲…」后一直卡住不动的问题。
-          - **Android TV 切集体验优化**：手动切换下一集时不复用旧播放器实例并过滤长按连跳，降低切集黑屏与卡顿概率。
-          - **内嵌 Core ${CORE_VER}**：修复播放取源签名风险位导致的空响应问题，并统一设备画像与各签名链路参数，全面恢复全端播放稳定性。
-
-          > 本次客户端包内嵌 Core ${CORE_VER}；已安装旧版的用户也可以在「设置 → 关于 → Core 更新」中单独热更新 Core。
-
-          > 为避免浏览器拦截裸安装包，全部交付产物均已打包为 \`.zip\` 或 \`.tar.gz\` 压缩包，内部均附带 \`使用说明.txt\`，解压后按说明安装或运行即可。
+          - **Android TV 搜索页键盘就地切换（#15，感谢 @heyvye）**：系统键盘搜索页与快搜键盘搜索页的搜索框右侧均新增「快搜键盘 / 系统键盘」切换按钮，无需退回设置即可一键切换并自动同步偏好；同时对齐两页搜索框高度与焦点连线，并在强制重建页面时自动落焦到首个可聚焦控件。
+          - **包含 3.1.11 全部优化**：PC 端播放视频后秒关不卡顿（#14）、刷剧有续季自动连播与回滑防瞬切（#13）、PC 端播放性能减负，以及内置 Core `1.1.10` 全链路真签名与统一 `7.4.3.32` 设备画像。
+          - **文档同步**：更新 `README.md` 中的全端客户端与核心引擎版本号说明。
 
           ### 附件说明
-          | 文件 | 适用平台 | 内容说明 |
-          | --- | --- | --- |
-          | \`LvguoTV-${VER}.zip\` | Android TV / 投影仪 / 手机 | 含 \`LvguoTV-${VER}.apk\`（64/32 位通用）+ \`使用说明.txt\` |
-          | \`LvguoPC-${VER}-win.zip\` | Windows 64 / 32 位 | 含 \`LvguoPC-Setup-${VER}-win.exe\` 统一安装程序 + \`使用说明.txt\` |
-          | \`LvguoPC-${VER}-macOS.zip\` | macOS（Apple Silicon + Intel） | 含 \`LvguoPC-${VER}-macOS.dmg\` Universal 镜像 + \`使用说明.txt\` |
-          | \`lvguo-web-${VER}-macos.tar.gz\` | macOS Web 服务端 | 含通用 \`lvguo-web\` + \`liblvguo_core.dylib\` + \`使用说明.txt\` |
-          | \`lvguo-web-${VER}-windows-x64.zip\` / \`x86.zip\` | Windows Web 服务端 | 含对应位数 \`lvguo-web.exe\` + \`lvguo_core.dll\` + \`使用说明.txt\` |
-          | \`LvguoPC-${VER}-linux-{amd64,i386,arm64,armhf}.tar.gz\` | Linux 桌面客户端 | 含对应架构 \`.deb\` 安装包 + \`使用说明.txt\` |
-          | \`lvguo-web-${VER}-linux-{amd64,i386,arm64,armhf}.tar.gz\` | Linux Web 服务端 | 含 \`lvguo-web\` + \`liblvguo_core.so\` + \`使用说明.txt\` |
+
+          - **Android / TV（64 / 32 位全架构）**：`LvguoTV-${VER}.zip`
+          - **Windows（64 / 32 位通用）**：`LvguoPC-${VER}-win.zip`（含安装向导） / `lvguo-web-${VER}-windows-*.zip`
+          - **macOS（Apple Silicon + Intel 通用）**：`LvguoPC-${VER}-macOS.zip` / `lvguo-web-${VER}-macos.tar.gz`
+          - **Linux（x86_64 / x86 / arm64 / armv7）**：`LvguoPC-${VER}-linux-*.tar.gz` / `lvguo-web-${VER}-linux-*.tar.gz`
           EOF
           elif [[ "$KIND" == "core" ]]; then
             find artifacts -maxdepth 2 -type f -name "lvguo_core.h" -exec cp -f {} release-assets/ \;
