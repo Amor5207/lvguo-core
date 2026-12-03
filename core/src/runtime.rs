@@ -268,6 +268,9 @@ pub fn shutdown_core() {
         }
         c.media_server.shutdown();
         c.downloader.shutdown();
+        if let Ok(core) = Arc::try_unwrap(c) {
+            core.rt.shutdown_timeout(std::time::Duration::from_millis(250));
+        }
     }
 }
 

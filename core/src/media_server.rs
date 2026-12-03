@@ -137,6 +137,7 @@ impl MediaServer {
         let loop_http = http.clone();
         let loop_stream_http = stream_http.clone();
         let loop_cache = cache.clone();
+        let loop_stop_rx = stop_rx.clone();
         rt.spawn(async move {
             loop {
                 tokio::select! {
@@ -153,8 +154,9 @@ impl MediaServer {
                                 let http_c = loop_http.clone();
                                 let stream_http_c = loop_stream_http.clone();
                                 let cache_c = loop_cache.clone();
+                                let stop_rx_c = loop_stop_rx.clone();
                                 tokio::spawn(async move {
-                                    let _ = handle_conn(stream, content_c, http_c, stream_http_c, cache_c).await;
+                                    let _ = handle_conn(stream, content_c, http_c, stream_http_c, cache_c, stop_rx_c).await;
                                 });
                             }
                             Err(_) => {
@@ -231,6 +233,7 @@ impl MediaServer {
             &self.http,
             &self.stream_http,
             &self.cache,
+            self.stop_tx.subscribe(),
             writer,
         )
         .await
@@ -243,6 +246,7 @@ async fn handle_conn(
     http: Client,
     stream_http: Client,
     cache: Arc<Mutex<MetaCache>>,
+    stop_rx: watch::Receiver<bool>,
 ) -> Result<(), String> {
     let (reader, mut writer) = stream.into_split();
     let mut buf_reader = BufReader::new(reader);
@@ -307,6 +311,7 @@ async fn handle_conn(
         &http,
         &stream_http,
         &cache,
+        stop_rx,
         &mut writer,
     )
     .await
@@ -326,8 +331,12 @@ async fn stream_media_range<W: AsyncWrite + Unpin>(
     http: &Client,
     stream_http: &Client,
     cache: &Arc<Mutex<MetaCache>>,
+    mut stop_rx: watch::Receiver<bool>,
     writer: &mut W,
 ) -> Result<(), String> {
+    if *stop_rx.borrow() {
+        return Ok(());
+    }
     let cache_key = format!("{vid}|{}", if quality.is_empty() { "auto" } else { quality });
     let mut meta = get_or_resolve_meta(vid, quality, content, http, cache).await?;
     let total = meta.total_size;
@@ -480,7 +489,20 @@ async fn stream_media_range<W: AsyncWrite + Unpin>(
             };
             let mut need_resume = false;
             loop {
-                match tokio::time::timeout(Duration::from_secs(25), resp.chunk()).await {
+                if *stop_rx.borrow() {
+                    return Ok(());
+                }
+                let chunk_res = tokio::select! {
+                    biased;
+                    _ = stop_rx.changed() => {
+                        if *stop_rx.borrow() {
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                    r = tokio::time::timeout(Duration::from_secs(25), resp.chunk()) => r,
+                };
+                match chunk_res {
                     Ok(Ok(Some(chunk))) => {
                         if cur > expected_end {
                             break;

@@ -401,6 +401,44 @@ fn launch_installer(installer_path: &Path) {
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
+const STOP_WEBVIEW_MEDIA_JS: &str = "try{document.querySelectorAll('video,audio').forEach(function(m){try{m.pause();m.removeAttribute('src');m.load();}catch(e){}});}catch(e){}";
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn fast_close_player(player_slot: &mut Option<(tao::window::Window, wry::WebView)>) {
+    if let Some((p_win, p_wv)) = player_slot.take() {
+        p_win.set_visible(false);
+        let _ = p_wv.evaluate_script(STOP_WEBVIEW_MEDIA_JS);
+        drop(p_wv);
+        drop(p_win);
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn fast_exit_app(
+    main_win: &tao::window::Window,
+    main_wv: &wry::WebView,
+    player_slot: &mut Option<(tao::window::Window, wry::WebView)>,
+    core_slot: &mut Option<LoadedCore>,
+) -> ! {
+    main_win.set_visible(false);
+    if let Some((ref p_win, ref p_wv)) = player_slot {
+        p_win.set_visible(false);
+        let _ = p_wv.evaluate_script(STOP_WEBVIEW_MEDIA_JS);
+    }
+    let _ = main_wv.evaluate_script(STOP_WEBVIEW_MEDIA_JS);
+    cleanup_native_players();
+    if let Some(core) = core_slot.take() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(core);
+            let _ = tx.send(());
+        });
+        let _ = rx.recv_timeout(Duration::from_millis(350));
+    }
+    std::process::exit(0);
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn run_native_window(
     url: &str,
     data_dir: &Path,
@@ -538,7 +576,7 @@ fn run_native_window(
                 }
             }
             Event::UserEvent(PcEvent::ClosePlayer) => {
-                player_slot = None;
+                fast_close_player(&mut player_slot);
             }
             Event::UserEvent(PcEvent::InstallUpdate { path }) => {
                 let updates_dir = data_dir.join("updates");
@@ -561,12 +599,9 @@ fn run_native_window(
             Event::UserEvent(PcEvent::WindowAction { is_player, action }) => {
                 if action == "close" {
                     if is_player {
-                        player_slot = None;
+                        fast_close_player(&mut player_slot);
                     } else {
-                        player_slot = None;
-                        cleanup_native_players();
-                        drop(core_slot.take());
-                        *control_flow = ControlFlow::Exit;
+                        fast_exit_app(&main_win, &main_wv, &mut player_slot, &mut core_slot);
                     }
                 } else {
                     let win_ref = if is_player {
@@ -599,12 +634,9 @@ fn run_native_window(
                 ..
             } => {
                 if player_slot.as_ref().is_some_and(|(w, _)| w.id() == window_id) {
-                    player_slot = None;
+                    fast_close_player(&mut player_slot);
                 } else if window_id == main_win.id() {
-                    player_slot = None;
-                    cleanup_native_players();
-                    drop(core_slot.take());
-                    *control_flow = ControlFlow::Exit;
+                    fast_exit_app(&main_win, &main_wv, &mut player_slot, &mut core_slot);
                 }
             }
             _ => {}

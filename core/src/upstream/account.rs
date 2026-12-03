@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub const SUBSCRIBE_HOST: &str = "https://reading.snssdk.com";
-const APP_VERSION_CODE: &str = "71932";
+const APP_VERSION_CODE: &str = "74332";
 const MINI_REEL_SINGLE_UA: &str = "com.phoenix.read/73932 (Linux; U; Android 14; zh_CN; 23127PN0CC; Build/UKQ1.230804.001; Cronet/TTNetVersion:8d40f833 2026-03-03 QuicVersion:21ac1950 2025-11-18)";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -119,17 +119,17 @@ impl Account {
             ("aid".into(), "8662".into()),
             ("app_name".into(), "novelread".into()),
             ("device_platform".into(), "android".into()),
-            ("device_type".into(), "25053RT47C".into()),
-            ("device_brand".into(), "Redmi".into()),
+            ("device_type".into(), "PGT-AN10".into()),
+            ("device_brand".into(), "HONOR".into()),
             ("channel".into(), "update_64".into()),
-            ("version_code".into(), "71932".into()),
+            ("version_code".into(), "74332".into()),
             ("version_name".into(), VERSION_NAME.into()),
-            ("manifest_version_code".into(), "71932".into()),
-            ("update_version_code".into(), "71932".into()),
-            ("pv_player".into(), "71932".into()),
+            ("manifest_version_code".into(), "74332".into()),
+            ("update_version_code".into(), "74332".into()),
+            ("pv_player".into(), "74332".into()),
             ("os".into(), "android".into()),
-            ("os_version".into(), "16".into()),
-            ("os_api".into(), "36".into()),
+            ("os_version".into(), "14".into()),
+            ("os_api".into(), "34".into()),
             ("ac".into(), "wifi".into()),
             ("language".into(), "zh".into()),
             ("resolution".into(), "1280*2772".into()),
@@ -744,22 +744,22 @@ impl Account {
             ("aid".into(), "8662".into()),
             ("app_name".into(), "novelread".into()),
             ("channel".into(), "update_64".into()),
-            ("device_brand".into(), "Redmi".into()),
+            ("device_brand".into(), "HONOR".into()),
             ("device_id".into(), dev.id.clone()),
             ("device_platform".into(), "android".into()),
-            ("device_type".into(), "25053RT47C".into()),
+            ("device_type".into(), "PGT-AN10".into()),
             ("dpi".into(), "520".into()),
             ("iid".into(), dev.iid.clone()),
             ("language".into(), "zh".into()),
-            ("manifest_version_code".into(), "73532".into()),
+            ("manifest_version_code".into(), "74332".into()),
             ("os".into(), "android".into()),
-            ("os_api".into(), "36".into()),
-            ("os_version".into(), "16".into()),
+            ("os_api".into(), "34".into()),
+            ("os_version".into(), "14".into()),
             ("resolution".into(), "1280*2772".into()),
             ("ssmix".into(), "a".into()),
-            ("update_version_code".into(), "73532".into()),
-            ("version_code".into(), "73532".into()),
-            ("version_name".into(), "7.3.5.32".into()),
+            ("update_version_code".into(), "74332".into()),
+            ("version_code".into(), "74332".into()),
+            ("version_name".into(), "7.4.3.32".into()),
         ];
         if !dev.cdid.is_empty() {
             q.push(("cdid".into(), dev.cdid.clone()));

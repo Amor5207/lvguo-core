@@ -20,8 +20,8 @@ type Aes128CbcEnc = cbc::Encryptor<Aes128>;
 pub const CONTENT_HOST: &str = "api5-normal-sinfonlinea.fqnovel.com";
 pub const CONTENT_HOST2: &str = "api3-normal-sinfonlinea.fqnovel.com";
 pub const APP_HOST: &str = "https://api5-normal-sinfonlinea.fqnovel.com";
-pub const CONTENT_UA: &str = "com.phoenix.read/71932 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3;tt-ok/3.12.13.20)";
-pub const VERSION_NAME: &str = "7.1.9.32";
+pub const CONTENT_UA: &str = "com.phoenix.read/74332 (Linux; U; Android 14; zh_CN; PGT-AN10; Build/HONORPGT-AN10;tt-ok/3.12.13.20)";
+pub const VERSION_NAME: &str = "7.4.3.32";
 
 const DEVICE_REGISTER_URL: &str = "https://log5-applog-lf.fqnovel.com/service/2/device_register/?tt_data=a&cronet_version=8d40f833_2026-03-03&ttnet_version=4.2.243.31-douyin&use_store_region_cookie=1";
 const KDF_SALT_HEX: &str = "4dd4c2e6b83162090e52b3c7a6733ba41cb2462b829ab58a196b39db57177524f49baf7f08e8d68d26a72e37c1a95a2f1f05a51892aef2949732b62a38aadd58";
@@ -399,11 +399,11 @@ pub async fn register_device(http: &Client, prev: Option<&Device>) -> Result<Dev
         ),
     };
     let mut header = serde_json::json!({
-        "display_name": "红果免费短剧", "update_version_code": 71932, "manifest_version_code": 71932,
+        "display_name": "红果免费短剧", "update_version_code": 74332, "manifest_version_code": 74332,
         "app_version_minor": "", "aid": 8662, "channel": "update_64", "package": "com.phoenix.read",
-        "app_version": "7.1.9.32", "version_code": 71932, "sdk_version": "3.7.0-rc.34-fanqie-xiaoshuo",
-        "sdk_target_version": 29, "git_hash": "3a88f4e", "os": "Android", "os_version": "16", "os_api": 36,
-        "device_model": "25053RT47C", "device_brand": "Redmi", "device_manufacturer": "Xiaomi", "cpu_abi": "arm64-v8a",
+        "app_version": "7.4.3.32", "version_code": 74332, "sdk_version": "3.7.0-rc.34-fanqie-xiaoshuo",
+        "sdk_target_version": 29, "git_hash": "3a88f4e", "os": "Android", "os_version": "14", "os_api": 34,
+        "device_model": "PGT-AN10", "device_brand": "HONOR", "device_manufacturer": "HONOR", "cpu_abi": "arm64-v8a",
         "release_build": "b5e187f", "density_dpi": 520, "display_density": "mdpi", "resolution": "1280x2772",
         "language": "zh", "timezone": 8, "access": "wifi", "not_request_sender": 0, "carrier": "CHINA MOBILE",
         "mcc_mnc": "46000", "rom": "eng.root.20231116.160340", "rom_version": "W528JS release-keys",
@@ -478,7 +478,7 @@ async fn activate_registered_device(http: &Client, did: &str, iid: &str) {
         return;
     }
     let u = format!(
-        "https://log5-applog-lf.fqnovel.com/service/2/app_alert_check/?aid=8662&app_name=novelread&channel=update_64&device_id={did}&iid={iid}&device_platform=android&os=android&version_code=71932&version_name=7.1.9.32&_rticket={}",
+        "https://log5-applog-lf.fqnovel.com/service/2/app_alert_check/?aid=8662&app_name=novelread&channel=update_64&device_id={did}&iid={iid}&device_platform=android&os=android&version_code=74332&version_name=7.4.3.32&_rticket={}",
         now_ms()
     );
     let _ = do_request(http, "GET", &u, &[("User-Agent".into(), APP_UA.into())], None).await;

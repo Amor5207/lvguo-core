@@ -337,9 +337,9 @@ impl Content {
             let mut q = vec![
                 ("aid".into(), "8662".into()), ("app_id".into(), "8662".into()),
                 ("device_platform".into(), "android".into()), ("platform".into(), "android".into()),
-                ("version_code".into(), "71932".into()), ("update_version_code".into(), "71932".into()),
-                ("manifest_version_code".into(), "71932".into()), ("version_name".into(), "7.1.9.32".into()),
-                ("device_type".into(), "25053RT47C".into()), ("device_brand".into(), "Redmi".into()),
+                ("version_code".into(), "74332".into()), ("update_version_code".into(), "74332".into()),
+                ("manifest_version_code".into(), "74332".into()), ("version_name".into(), "7.4.3.32".into()),
+                ("device_type".into(), "PGT-AN10".into()), ("device_brand".into(), "HONOR".into()),
                 ("cdid".into(), dev.cdid), ("openudid".into(), dev.openudid),
                 ("clientudid".into(), dev.clientudid), ("device_id".into(), dev.id), ("iid".into(), dev.iid),
                 ("os".into(), "android".into()), ("os_version".into(), "16".into()),
@@ -2285,10 +2285,10 @@ impl Content {
         let mut out = SuggestResult::default();
         let login = if acct.user.logged_in() { "1" } else { "0" };
         let q = vec![
-            ("version_code".into(), "72232".into()),
-            ("version_name".into(), "7.2.2.32".into()),
-            ("manifest_version_code".into(), "72232".into()),
-            ("update_version_code".into(), "72232".into()),
+            ("version_code".into(), "74332".into()),
+            ("version_name".into(), "7.4.3.32".into()),
+            ("manifest_version_code".into(), "74332".into()),
+            ("update_version_code".into(), "74332".into()),
             ("pv_player".into(), "72232".into()),
             ("q".into(), query.into()),
             ("count".into(), "0".into()),

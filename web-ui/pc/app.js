@@ -23,7 +23,16 @@
   }
   function cleanup() { cleanups.splice(0).forEach(function (f) { try { f(); } catch (e) {} }); }
   function hasNativeIpc() { return !!(window.ipc && typeof window.ipc.postMessage === 'function'); }
+  function releaseAllMediaElements() {
+    try {
+      $$('video,audio').forEach(function (m) {
+        try { m.pause(); m.removeAttribute('src'); m.load(); } catch (e) {}
+      });
+    } catch (e) {}
+  }
+  window.addEventListener('pagehide', releaseAllMediaElements);
   function sendWinAction(action) {
+    if (action === 'close') releaseAllMediaElements();
     if (hasNativeIpc()) {
       try { window.ipc.postMessage(JSON.stringify({ type: 'win', action: action })); return true; } catch (e) { return false; }
     }
@@ -3147,7 +3156,7 @@
     }
     function attachFpsMeter(nv) {
       stopFpsMeter();
-      if (!nv || !nv.requestVideoFrameCallback) return;
+      if (!isShowFps() || !nv || !nv.requestVideoFrameCallback) return;
       S.fpsVfcEl = nv;
       var tickFps = function (now, meta) {
         S.fpsVfcId = 0;
@@ -3173,7 +3182,8 @@
     function syncFpsHud(forceNow) {
       if (!fpsHud) return;
       var show = isShowFps();
-      if (!show) { fpsHud.hidden = true; lastFpsTxt = ''; return; }
+      if (!show) { stopFpsMeter(); fpsHud.hidden = true; lastFpsTxt = ''; return; }
+      if (v && S.fpsVfcEl !== v) attachFpsMeter(v);
       fpsHud.hidden = false;
       var now = performance.now();
       if (!forceNow && now - lastFpsAt < 450) return;
@@ -3377,7 +3387,8 @@
           if (warm.startSec > 0) {
             x.addEventListener('loadedmetadata', function () {
               if (!warm.cancelled && Number.isFinite(x.duration) && x.duration > 0) {
-                x.currentTime = Math.min(warm.startSec, Math.max(0, x.duration - 0.25));
+                var finishedTail = feed && epIdx >= r.detail.episodes.length - 1 && warm.startSec >= Math.max(0, x.duration - 3);
+                x.currentTime = finishedTail ? 0 : Math.min(warm.startSec, Math.max(0, x.duration - 0.25));
               }
             }, { once: true });
           }
@@ -3773,7 +3784,9 @@
         applyInfo(r);
         S.start = startSec || 0;
         if (v.readyState >= 1 && S.start > 0 && Number.isFinite(v.duration) && v.duration > 0) {
-          if (Math.abs((v.currentTime || 0) - S.start) > 1) v.currentTime = Math.min(S.start, Math.max(0, v.duration - 0.25));
+          var finishedTail = feed && S.i >= d.episodes.length - 1 && S.start >= Math.max(0, v.duration - 3);
+          var targetSec = finishedTail ? 0 : Math.min(S.start, Math.max(0, v.duration - 0.25));
+          if (Math.abs((v.currentTime || 0) - targetSec) > 1) v.currentTime = targetSec;
           S.start = 0;
         }
         tryStartPlayback(nv, tk);
@@ -3893,7 +3906,10 @@
         // 部分浏览器在元数据就绪时会把 playbackRate 打回默认值，这里再兜一次底
         if ((+LV.get('rate') || 1) !== v.playbackRate) applyRate(v);
         if (v.videoWidth) { S.srcAr = v.videoWidth / v.videoHeight; syncVideoFx(); }
-        if (S.start > 0 && Number.isFinite(v.duration) && v.duration > 0) v.currentTime = Math.min(S.start, Math.max(0, v.duration - 0.25));
+        if (S.start > 0 && Number.isFinite(v.duration) && v.duration > 0) {
+          var finishedTail = feed && S.i >= d.episodes.length - 1 && S.start >= Math.max(0, v.duration - 3);
+          v.currentTime = finishedTail ? 0 : Math.min(S.start, Math.max(0, v.duration - 0.25));
+        }
         S.start = 0; dm.seek(v.currentTime);
       },
       playing: function () {
@@ -3905,12 +3921,12 @@
         // Normal mode already triggers prepare(at + 1) inside load() after 120ms; idempotently ensure next/season preload here too.
         if (S.preFor !== stableToken) {
           S.preFor = stableToken; var at = S.i;
-          if (feed) { warmFeedDrama(S.feedIdx + 1); warmFeedDrama(S.feedIdx + 2); }
+          if (feed) { warmFeedDrama(S.feedIdx + 1); }
           clearTimeout(S.preT);
           S.preT = setTimeout(function () {
             if (PL !== S || S.i !== at || S.token !== stableToken) return;
             var next = prepare(at + 1);
-            if (!feed && at >= d.episodes.length - 2) warmNextSeason().catch(function () {});
+            if (at >= d.episodes.length - 2) warmNextSeason().catch(function () {});
             if (next && at + 2 < d.episodes.length) next.then(function () {
               if (PL === S && S.i === at && S.token === stableToken) prewarm(d.episodes[at + 2].vid, S.quality);
             }).catch(function () {});
@@ -3949,7 +3965,8 @@
         rep.flush(); var nx = S.i + 1;
         // 播完直接切下一集，无倒计时（下一集已在后台缓冲，衔接无感）
         if (nx < d.episodes.length) { if (LV.get('autonext')) load(nx, 0, 1); return; }
-        if (LV.get('autonext')) { if (feed) feedStep(1); else nextSeason(); }   // 刷剧播完一部自动续播下一部
+        // 刷剧播完当前季最后一集时，有已上线的下一季优先自动续播下一季，没有再切下一部
+        if (LV.get('autonext')) nextSeason(false, !!feed);
       }
     };
     function selectEpisode(i) {
@@ -3991,23 +4008,28 @@
         });
       });
     }
-    function nextSeason(manual) {
+    function nextSeason(manual, fromFeed) {
       var tk = S.token,origin=d.id;
       warmNextSeason().then(function (warm) {
         if (PL!==S || S.token!==tk || d.id!==origin) return;
-        if(!warm||!warm.next){if(manual)LV.toast('已经是最后一集');return}
+        if(!warm||!warm.next){if(fromFeed)return feedStep(1);if(manual)LV.toast('已经是最后一集');return}
         var nxt=warm.next;
         var label = '第 ' + nxt.number + ' 季';
         if (nxt.episodes > 0) {   // 下一季已上线：自动续播
-          if(!warm.detail||!warm.detail.episodes.length)return LV.toast(label+'暂时无法播放');
+          if(!warm.detail||!warm.detail.episodes.length){if(fromFeed)return feedStep(1);return LV.toast(label+'暂时无法播放');}
           if(S.reportStarted&&v&&d.episodes[S.i]){
             var saved=Object.assign({},progressOf(d.id)||{},{seriesId:d.id,title:d.title,cover:d.cover,vid:d.episodes[S.i].vid,episodeIndex:S.i,positionMs:Math.max(0,Math.round((v.currentTime||0)*1000)),episodeCount:d.episodes.length,time:Date.now()});
             recentPlayback.set(d.id,saved);hist=[saved].concat(hist.filter(function(x){return x.seriesId!==d.id}));saveCachedHist();window.dispatchEvent(new CustomEvent('lv:progress',{detail:saved}));
           }
           LV.toast('本季已播完，继续播放' + label);
           dropPre();S.nextSeasonWarm=null;S.pre=warm;d=warm.detail;S.d=d;S.browseDetail=d;S.browseSeasonID=d.id;S.gi=null;
+          if (feed) S.feedHistoryEligible = true;
           $('.amb i',el).style.backgroundImage="url('"+(LV.sized(d.cover,200)||'').replace(/['\\\n\r]/g,'')+"')";
           return load(0,0,1);
+        }
+        if (fromFeed) {
+          LV.toast('本季已播完 · ' + label + '尚未上线，已切换下一部');
+          return feedStep(1);
         }
         // 下一季已公布但未上线：已预约就提示；没预约就问要不要预约（这里就能直接预约）
         api('/api/detail', { query: { id: nxt.id } }).then(function (r3) {
@@ -4019,7 +4041,7 @@
             api('/api/reservation', { body: { id: nxt.id, add: true } }).then(function () { LV.toast('已预约' + label); }, function (er) { LV.toast(er.message); });
           });
         }).catch(function () {});
-      }).catch(function () { if(PL===S&&S.token===tk)LV.toast('下一季加载失败，请重试'); });
+      }).catch(function () { if(PL===S&&S.token===tk){ if(fromFeed)return feedStep(1); LV.toast('下一季加载失败，请重试'); } });
     }
     // 播放健康看门狗：覆盖全清晰度的时间停滞检测、已出帧后定帧恢复与 1080p 掉帧自动降档
     function watchDrops(tk) {

@@ -7,8 +7,8 @@ use base64::Engine;
 use md5::{Digest, Md5};
 use rand::Rng;
 
-pub const APP_UA: &str = "com.phoenix.read/72232 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)";
-pub const VIDEO_UA: &str = "com.phoenix.read/71332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)";
+pub const APP_UA: &str = "com.phoenix.read/74332 (Linux; U; Android 14; zh_CN; PGT-AN10; Build/HONORPGT-AN10)";
+pub const VIDEO_UA: &str = "com.phoenix.read/74332 (Linux; U; Android 14; zh_CN; PGT-AN10; Build/HONORPGT-AN10; Cronet/TTNetVersion:8d40f833 2026-03-03 QuicVersion:21ac1950 2025-11-18)";
 
 pub const HASH_TABLE: [u32; 64] = [
     0xEBB64FAF, 0x07AADCC2, 0xCF3187BF, 0xE01138FF, 0x6D0BFCFF, 0x5A30A3BE,
@@ -914,6 +914,14 @@ pub fn sign_v3(
         let u = format!("{base}?{query}");
         let rnd = (random() * 65536.0) as u32;
         let med = medusa(&u, body, ts, device_id, version, now_ms, random)?;
+        let aid = {
+            let a = get_param(&merged, "aid");
+            if a.is_empty() { "8662" } else { a }
+        };
+        let argus_nonce = ((random() * 4294967295.0) as u32) | 1;
+        let ladon_nonce = ((random() * 4294967295.0) as u32) | 1;
+        let real_argus = crate::sign::argus::playback_argus(&query, &merged, body, ts, argus_nonce)?;
+        let real_ladon = crate::sign::argus::playback_ladon(ts, aid, ladon_nonce);
         let ua = if body.is_some() { VIDEO_UA } else { APP_UA };
         let mut hd = vec![
             ("User-Agent".into(), ua.into()),
@@ -924,8 +932,8 @@ pub fn sign_v3(
             ("passport-sdk-version".into(), "50561".into()),
             ("x-xs-from-web".into(), "0".into()),
             ("x-khronos".into(), ts.to_string()),
-            ("x-ladon".into(), b64_encode(&be32(ts))),
-            ("x-argus".into(), b64_encode(&le32(ts))),
+            ("x-ladon".into(), real_ladon),
+            ("x-argus".into(), real_argus),
             ("x-gorgon".into(), gorgon_with_flags(&query, body, ts, rnd, [0, 0], 67503104)),
             ("x-helios".into(), helios(ts, rnd)),
             ("x-medusa".into(), med),
