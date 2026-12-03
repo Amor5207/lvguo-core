@@ -498,6 +498,7 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         Page p = mPages[index];
         if (!force && index != TAB_FEED && !leavingFeed) Ui.enter(p.root, 0, 14, 220);   // 切换页面：轻微上浮淡入
         p.onShow();
+        if (force) p.focusFirst();   // 强制重进（换页/换主题）时把焦点落到新页面
         NavItem nav = navItem(index);
         if (nav != null) p.bindNav(nav.box.getId());
     }
