@@ -190,6 +190,8 @@ public class SettingsPage extends Page {
                 choiceOnOff(row, "弹幕显示", null, DanmakuView.enabled(), on -> App.prefs().edit().putBoolean("dm_on", on).apply())));
         danmaku.items.add(new Item("dm_density", "弹幕密度", () -> DanmakuView.DENSITY_LABELS[DanmakuView.densityIndex()], row ->
                 TvDialog.choose(host, "弹幕密度", null, DanmakuView.DENSITY_LABELS, DanmakuView.densityIndex(), row, i -> { App.prefs().edit().putInt("dm_density", i).apply(); refreshRows(); })));
+        danmaku.items.add(new Item("dm_area", "显示区域", () -> DanmakuView.AREA_LABELS[DanmakuView.areaIndex()], row ->
+                TvDialog.choose(host, "显示区域", null, DanmakuView.AREA_LABELS, DanmakuView.areaIndex(), row, i -> { App.prefs().edit().putInt("dm_area", i).apply(); refreshRows(); })));
         danmaku.items.add(new Item("dm_speed", "弹幕速度", () -> DanmakuView.SPEED_LABELS[DanmakuView.speedIndex()], row ->
                 TvDialog.choose(host, "弹幕速度", null, DanmakuView.SPEED_LABELS, DanmakuView.speedIndex(), row, i -> { App.prefs().edit().putInt("dm_speed", i).apply(); refreshRows(); })));
         danmaku.items.add(new Item("dm_size", "弹幕字号", () -> DanmakuView.SIZE_LABELS[DanmakuView.sizeIndex()], row ->

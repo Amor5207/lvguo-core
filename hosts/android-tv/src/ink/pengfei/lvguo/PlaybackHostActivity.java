@@ -772,11 +772,21 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             } catch(Exception error) { ui.post(()->fallback(seq,error)); }
         });
     }
+    private int currentSeasonNumber(String id,Repo.Detail detail,List<Repo.Season> seasons){
+        if(id!=null && !id.isEmpty()){
+            for(Repo.Season season:seasons)
+                if(id.equals(season.id) && season.number>0)return season.number;
+        }
+        return detail!=null?detail.seasonIndex:0;
+    }
     private Repo.Season followingSeason(String id,Repo.Detail detail)throws Exception {
         if(detail==null || !detail.multiSeason)return null;
+        List<Repo.Season> seasons=Repo.seasons(id,detail.relatedAlbumId);
+        int current=currentSeasonNumber(id,detail,seasons);
+        if(current<=0)return null;
         Repo.Season found=null;
-        for(Repo.Season season:Repo.seasons(id,detail.relatedAlbumId))
-            if(season.number>detail.seasonIndex && season.episodes>0 && (found==null || season.number<found.number))found=season;
+        for(Repo.Season season:seasons)
+            if(season.number>current && season.episodes>0 && !season.id.equals(id) && (found==null || season.number<found.number))found=season;
         return found;
     }
     private void scheduleWarmup(final int seq){
@@ -1433,9 +1443,12 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     /** 已公布但未上线（0 集）的下一季：季号比当前大、最近的那一个。 */
     private Repo.Season upcomingSeason(String id,Repo.Detail detail)throws Exception{
         if(detail==null || !detail.multiSeason)return null;
+        List<Repo.Season> seasons=Repo.seasons(id,detail.relatedAlbumId);
+        int current=currentSeasonNumber(id,detail,seasons);
+        if(current<=0)return null;
         Repo.Season found=null;
-        for(Repo.Season season:Repo.seasons(id,detail.relatedAlbumId))
-            if(season.number>detail.seasonIndex && season.episodes<=0 && (found==null || season.number<found.number))found=season;
+        for(Repo.Season season:seasons)
+            if(season.number>current && season.episodes<=0 && !season.id.equals(id) && (found==null || season.number<found.number))found=season;
         return found;
     }
     private void finishPlayback(boolean complete){
@@ -3184,6 +3197,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         List<String> labels=new ArrayList<>(Arrays.asList(
                 "弹幕\t"+(on?"开启":"关闭"),
                 "弹幕密度\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.DENSITY_LABELS[ink.pengfei.lvguo.ui.widget.DanmakuView.densityIndex()],
+                "显示区域\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.AREA_LABELS[ink.pengfei.lvguo.ui.widget.DanmakuView.areaIndex()],
                 "滚动速度\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.SPEED_LABELS[ink.pengfei.lvguo.ui.widget.DanmakuView.speedIndex()],
                 "文字大小\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.SIZE_LABELS[ink.pengfei.lvguo.ui.widget.DanmakuView.sizeIndex()],
                 "不透明度\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.ALPHAS[ink.pengfei.lvguo.ui.widget.DanmakuView.alphaIndex()]+"%"));
@@ -3193,10 +3207,11 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 if(k==0){bulletVid=null;if(episodes!=null)loadDanmaku(sequence,episodes.get(index));}
                 afterDanmakuChange(0);});
             else if(n==1)options("弹幕密度",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.DENSITY_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.densityIndex(),k->{prefs.edit().putInt("dm_density",k).apply();afterDanmakuChange(1);});
-            else if(n==2)options("滚动速度",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.SPEED_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.speedIndex(),k->{prefs.edit().putInt("dm_speed",k).apply();afterDanmakuChange(2);});
-            else if(n==3)options("文字大小",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.SIZE_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.sizeIndex(),k->{prefs.edit().putInt("dm_size",k).apply();afterDanmakuChange(3);});
+            else if(n==2)options("显示区域",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.AREA_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.areaIndex(),k->{prefs.edit().putInt("dm_area",k).apply();afterDanmakuChange(2);});
+            else if(n==3)options("滚动速度",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.SPEED_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.speedIndex(),k->{prefs.edit().putInt("dm_speed",k).apply();afterDanmakuChange(3);});
+            else if(n==4)options("文字大小",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.SIZE_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.sizeIndex(),k->{prefs.edit().putInt("dm_size",k).apply();afterDanmakuChange(4);});
             else{List<String> a=new ArrayList<>();for(int x:ink.pengfei.lvguo.ui.widget.DanmakuView.ALPHAS)a.add(x+"%");
-                options("不透明度",a,ink.pengfei.lvguo.ui.widget.DanmakuView.alphaIndex(),k->{prefs.edit().putInt("dm_alpha",k).apply();afterDanmakuChange(4);});}
+                options("不透明度",a,ink.pengfei.lvguo.ui.widget.DanmakuView.alphaIndex(),k->{prefs.edit().putInt("dm_alpha",k).apply();afterDanmakuChange(5);});}
         });
     }
     /** 手机上改了弹幕设置：立即作用到正在播放的画面（不重开菜单）。 */

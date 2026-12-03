@@ -26,6 +26,8 @@ public class DanmakuView extends View {
     public static final String[] SIZE_LABELS = {"小", "中", "大"};
     public static final int[] ALPHAS = {25, 50, 75, 100};
     public static final String[] DENSITY_LABELS = {"少", "正常", "多", "不限"};
+    public static final float[] AREAS = {0.25f, 0.50f, 0.75f, 1.0f};
+    public static final String[] AREA_LABELS = {"1/4 屏", "半屏", "3/4 屏", "全屏"};
     private static final int[] DENSITY_CAPS = {12, 32, 64, 180};
     private static final long[] DENSITY_COOLDOWN_MS = {520L, 170L, 65L, 0L};
 
@@ -71,6 +73,7 @@ public class DanmakuView extends View {
     public static int sizeIndex() { return clamp(App.prefs().getInt("dm_size", 1), SIZES.length); }
     public static int alphaIndex() { return clamp(App.prefs().getInt("dm_alpha", 2), ALPHAS.length); }
     public static int densityIndex() { return clamp(App.prefs().getInt("dm_density", 1), DENSITY_LABELS.length); }
+    public static int areaIndex() { return clamp(App.prefs().getInt("dm_area", 1), AREAS.length); }
     private static int clamp(int v, int n) { return Math.max(0, Math.min(n - 1, v)); }
 
     public void applySettings() {
@@ -81,6 +84,13 @@ public class DanmakuView extends View {
         setAlpha(ALPHAS[alphaIndex()] / 100f);
         setVisibility(enabled() ? VISIBLE : GONE);
         if (!enabled()) clear();
+        else if (getHeight() > 0) {
+            int maxLanes = lanes();
+            for (Iterator<Item> i = items.iterator(); i.hasNext(); ) {
+                if (i.next().lane >= maxLanes) i.remove();
+            }
+            laneCursor = laneCursor % maxLanes;
+        }
         invalidate();
     }
 
@@ -91,7 +101,10 @@ public class DanmakuView extends View {
     public int active() { return items.size(); }
 
     private float lineHeight() { return fill.getTextSize() * 1.55f; }
-    private int lanes() { return Math.max(1, (int) (getHeight() * 0.42f / lineHeight())); }
+    private int lanes() {
+        float usable = Math.max(0f, getHeight() - Ui.dp(getContext(), 28));
+        return Math.max(1, (int) (usable * AREAS[areaIndex()] / lineHeight()));
+    }
 
     /** 发一条弹幕。支持站内表情并尽量避免与同轨道弹幕重叠；轨道占满时进入等待队列。 */
     public boolean add(String text, long likes, boolean mine) {
