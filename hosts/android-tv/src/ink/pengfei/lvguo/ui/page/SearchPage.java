@@ -140,6 +140,12 @@ public class SearchPage extends Page {
         LinearLayout searchRow = Ui.row(ctx);
         searchRow.setGravity(Gravity.CENTER_VERTICAL);
         searchRow.addView(box, Ui.lp(0, -2, 1f));
+        TextView fastKb = Ui.action(ctx, "快搜键盘", IconView.KEYBOARD, false);
+        fastKb.setId(View.generateViewId());
+        fastKb.setOnClickListener(v -> switchToFastKeyboard());
+        LinearLayout.LayoutParams fastLp = Ui.lp(-2, Ui.dp(ctx, 50));
+        fastLp.leftMargin = Ui.dp(ctx, 14);
+        searchRow.addView(fastKb, fastLp);
         TextView phone = Ui.action(ctx, "用手机输入", IconView.PHONE, false);
         phone.setId(View.generateViewId());
         phone.setOnClickListener(v -> ink.pengfei.lvguo.remote.Pairing.showSearch(host));
@@ -152,8 +158,10 @@ public class SearchPage extends Page {
         // 显式水平焦点连线，确保遥控器左右键可随时离开输入框
         mInput.setNextFocusRightId(go.getId());
         go.setNextFocusLeftId(mInput.getId());
-        go.setNextFocusRightId(phone.getId());
-        phone.setNextFocusLeftId(go.getId());
+        go.setNextFocusRightId(fastKb.getId());
+        fastKb.setNextFocusLeftId(go.getId());
+        fastKb.setNextFocusRightId(phone.getId());
+        phone.setNextFocusLeftId(fastKb.getId());
 
         mInput.setOnFocusChangeListener((v, has) -> {
             Ui.focus(v);
@@ -672,6 +680,13 @@ public class SearchPage extends Page {
     }
 
     // ------------------------------------------------------------ 生命周期
+
+    /** 页内切到快搜键盘：写偏好 → 标记搜索页待重建 → 强制重进搜索 tab（复用现有 API）。 */
+    private void switchToFastKeyboard() {
+        App.prefs().edit().putInt("search_page", 1).apply();
+        host.invalidateSearchPage();
+        host.switchTab(ink.pengfei.lvguo.ui.RootActivity.TAB_SEARCH, true);
+    }
 
     @Override
     public void onShow() {

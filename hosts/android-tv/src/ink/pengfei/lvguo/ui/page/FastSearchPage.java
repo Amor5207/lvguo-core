@@ -92,7 +92,9 @@ public class FastSearchPage extends Page {
         LinearLayout box = Ui.row(ctx);
         box.setGravity(Gravity.CENTER_VERTICAL);
         box.setBackground(Ui.roundStroke(ctx, Ui.SURFACE, 14, Ui.SEPARATOR, 1f));
-        box.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 12), Ui.dp(ctx, 20), Ui.dp(ctx, 12));
+        // 内边距与系统搜索页保持一致；右侧用同尺寸的隐形占位块顶出同样高度，
+        // 让两个页面的搜索框形状、按钮位置完全对齐（快搜页不需要「搜索」按钮）
+        box.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 9), Ui.dp(ctx, 10), Ui.dp(ctx, 9));
         IconView mag = new IconView(ctx, IconView.SEARCH, 20);
         mag.setColor(Ui.TEXT_3);
         box.addView(mag);
@@ -101,10 +103,19 @@ public class FastSearchPage extends Page {
         LinearLayout.LayoutParams queryLp = Ui.lp(0, -2, 1f);
         queryLp.leftMargin = Ui.dp(ctx, 14);
         box.addView(mQueryView, queryLp);
+        TextView boxFiller = Ui.text(ctx, "搜索", 15, Ui.TEXT, false);
+        boxFiller.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 8), Ui.dp(ctx, 20), Ui.dp(ctx, 8));
+        boxFiller.setVisibility(View.INVISIBLE);
+        box.addView(boxFiller);
 
         LinearLayout searchRow = Ui.row(ctx);
         searchRow.setGravity(Gravity.CENTER_VERTICAL);
         searchRow.addView(box, Ui.lp(0, -2, 1f));
+        TextView sysKb = Ui.action(ctx, "系统键盘", IconView.KEYBOARD, false);
+        sysKb.setOnClickListener(v -> switchToSystemKeyboard());
+        LinearLayout.LayoutParams sysLp = Ui.lp(-2, Ui.dp(ctx, 50));
+        sysLp.leftMargin = Ui.dp(ctx, 14);
+        searchRow.addView(sysKb, sysLp);
         TextView phone = Ui.action(ctx, "用手机输入", IconView.PHONE, false);
         phone.setOnClickListener(v -> ink.pengfei.lvguo.remote.Pairing.showSearch(host));
         LinearLayout.LayoutParams phoneLp = Ui.lp(-2, Ui.dp(ctx, 50));
@@ -188,6 +199,7 @@ public class FastSearchPage extends Page {
         });
 
         reloadHistory();
+        syncQueryView();
         applyResultsWidth();
         renderHot(null);
         return root;
@@ -457,6 +469,13 @@ public class FastSearchPage extends Page {
     private void syncLeftExit() {
         int left = mKeyboard.letterM() == null ? mNavId : mKeyboard.letterM().getId();
         if (mGrid != null) mGrid.setLeftNavId(left);
+    }
+
+    /** 页内切回系统键盘：写偏好 → 标记搜索页待重建 → 强制重进搜索 tab（复用现有 API）。 */
+    private void switchToSystemKeyboard() {
+        App.prefs().edit().putInt("search_page", 0).apply();
+        host.invalidateSearchPage();
+        host.switchTab(ink.pengfei.lvguo.ui.RootActivity.TAB_SEARCH, true);
     }
 
     @Override
