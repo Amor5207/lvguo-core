@@ -6,7 +6,7 @@
 #endif
 
 #ifndef AppVersion
-  #define AppVersion "3.1.13"
+  #define AppVersion "3.1.14"
 #endif
 
 #ifndef SourceDir
