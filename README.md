@@ -373,7 +373,7 @@ cargo build --workspace --release
 ```bash
 python3 hosts/android-tv/build_apk.py \
   --version-name 3.1.14 \
-  --version-code 3017 \
+  --version-code 3024 \
   --out dist/LvguoTV-3.1.14.apk
 ```
 
@@ -385,6 +385,7 @@ python3 hosts/android-tv/build_apk.py \
 - 感谢开源项目 [N3urda/hongguoTV](https://github.com/N3urda/hongguoTV) 提供的播放 V5 签名实现参考。
 - 感谢 [@useveil](https://github.com/useveil) 在 V5 安全请求头、动态设备令牌持久化与跨版本更新机制上的联合贡献。
 - 感谢开源项目 [beilunyang/openhongguo](https://github.com/beilunyang/openhongguo) 提供的弹幕接口与协议实现参考。
+- 感谢 [@smapie](https://github.com/smapie) 持续深度使用并积极反馈、协助复现大量体验与稳定性问题，为项目的持续打磨与完善做出了重要贡献。
 
 ---
 
