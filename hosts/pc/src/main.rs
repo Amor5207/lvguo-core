@@ -401,15 +401,22 @@ fn launch_installer(installer_path: &Path) {
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-const STOP_WEBVIEW_MEDIA_JS: &str = "try{document.querySelectorAll('video,audio').forEach(function(m){try{m.pause();m.removeAttribute('src');m.load();}catch(e){}});}catch(e){}";
+const STOP_WEBVIEW_MEDIA_JS: &str = "try{if(window.__lvFlushPlayer)window.__lvFlushPlayer();document.querySelectorAll('video,audio').forEach(function(m){try{m.pause();m.removeAttribute('src');m.load();}catch(e){}});}catch(e){}";
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-fn fast_close_player(player_slot: &mut Option<(tao::window::Window, wry::WebView)>) {
+const NOTIFY_PLAYER_CLOSED_JS: &str = "try{window.dispatchEvent(new CustomEvent('lv:player-closed'));}catch(e){}";
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn fast_close_player(
+    player_slot: &mut Option<(tao::window::Window, wry::WebView)>,
+    main_wv: &wry::WebView,
+) {
     if let Some((p_win, p_wv)) = player_slot.take() {
-        p_win.set_visible(false);
         let _ = p_wv.evaluate_script(STOP_WEBVIEW_MEDIA_JS);
+        p_win.set_visible(false);
         drop(p_wv);
         drop(p_win);
+        let _ = main_wv.evaluate_script(NOTIFY_PLAYER_CLOSED_JS);
     }
 }
 
@@ -576,7 +583,7 @@ fn run_native_window(
                 }
             }
             Event::UserEvent(PcEvent::ClosePlayer) => {
-                fast_close_player(&mut player_slot);
+                fast_close_player(&mut player_slot, &main_wv);
             }
             Event::UserEvent(PcEvent::InstallUpdate { path }) => {
                 let updates_dir = data_dir.join("updates");
@@ -599,7 +606,7 @@ fn run_native_window(
             Event::UserEvent(PcEvent::WindowAction { is_player, action }) => {
                 if action == "close" {
                     if is_player {
-                        fast_close_player(&mut player_slot);
+                        fast_close_player(&mut player_slot, &main_wv);
                     } else {
                         fast_exit_app(&main_win, &main_wv, &mut player_slot, &mut core_slot);
                     }
@@ -614,7 +621,9 @@ fn run_native_window(
                             "minimize" => win.set_minimized(true),
                             "maximize" => win.set_maximized(!win.is_maximized()),
                             "drag" => {
-                                let _ = win.drag_window();
+                                if win.fullscreen().is_none() {
+                                    let _ = win.drag_window();
+                                }
                             }
                             "fullscreen" => {
                                 if win.fullscreen().is_some() {
@@ -634,7 +643,7 @@ fn run_native_window(
                 ..
             } => {
                 if player_slot.as_ref().is_some_and(|(w, _)| w.id() == window_id) {
-                    fast_close_player(&mut player_slot);
+                    fast_close_player(&mut player_slot, &main_wv);
                 } else if window_id == main_win.id() {
                     fast_exit_app(&main_win, &main_wv, &mut player_slot, &mut core_slot);
                 }

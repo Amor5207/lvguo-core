@@ -30,9 +30,15 @@
       });
     } catch (e) {}
   }
-  window.addEventListener('pagehide', releaseAllMediaElements);
+  window.addEventListener('pagehide', function () {
+    if (typeof window.__lvFlushPlayer === 'function') { try { window.__lvFlushPlayer(); } catch (e) {} }
+    releaseAllMediaElements();
+  });
   function sendWinAction(action) {
-    if (action === 'close') releaseAllMediaElements();
+    if (action === 'close') {
+      if (typeof window.__lvFlushPlayer === 'function') { try { window.__lvFlushPlayer(); } catch (e) {} }
+      releaseAllMediaElements();
+    }
     if (hasNativeIpc()) {
       try { window.ipc.postMessage(JSON.stringify({ type: 'win', action: action })); return true; } catch (e) { return false; }
     }
@@ -449,6 +455,33 @@
   function saveCachedHist() {
     persist('hist', hist.slice(0, 24), 7 * 86400e3);
   }
+  function syncProgressFromStorage() {
+    var cached = persist('hist', undefined, 7 * 86400e3);
+    if (!Array.isArray(cached) || !cached.length) return;
+    var prevById = new Map();
+    hist.forEach(function (x) { if (x && x.seriesId) prevById.set(x.seriesId, x); });
+    cached.forEach(function (x) {
+      if (!x || !x.seriesId) return;
+      var old = prevById.get(x.seriesId);
+      if (!old || (x.time || 0) > (old.time || 0) || (x.episodeIndex || 0) !== (old.episodeIndex || 0)) {
+        recentPlayback.set(x.seriesId, x);
+        window.dispatchEvent(new CustomEvent('lv:progress', { detail: x }));
+      }
+    });
+    hist = mergeRecentHistory(cached.concat(hist));
+    historyLoaded = true;
+    window.dispatchEvent(new CustomEvent('lv:history', { detail: hist }));
+  }
+  window.addEventListener('storage', function (e) {
+    if (e && e.key === 'lvguo.c.hist' && !isStandalonePlay()) syncProgressFromStorage();
+  });
+  var playerClosedSyncTimer = 0;
+  window.addEventListener('lv:player-closed', function () {
+    if (isStandalonePlay()) return;
+    syncProgressFromStorage();
+    clearTimeout(playerClosedSyncTimer);
+    playerClosedSyncTimer = setTimeout(function () { loadHistory(true); }, 260);
+  });
   function mergeRecentHistory(cloud) {
     var by = new Map(); (cloud || []).forEach(function (e) { if (e && e.seriesId && (!by.has(e.seriesId) || (e.time || 0) >= (by.get(e.seriesId).time || 0))) by.set(e.seriesId, e); });
     recentPlayback.forEach(function (e, id) {
@@ -1406,8 +1439,22 @@
       api('/api/favorite', { body: { id: id, add: want } }).then(function () { fav = want; a.classList.toggle('faved', fav); a.innerHTML = ic(fav ? 'heartfill' : 'heart') + '<span>' + (fav ? '已收藏' : '收藏') + '</span>'; LV.toast(fav ? '已加入收藏' : '已取消收藏'); }, function (e2) { LV.toast(e2.message); }).then(function () { a.disabled = false; });
     });
     var G = epGroups(n), gi = cur > 0 && G.length > 1 ? Math.floor(cur / 100) : 0, sec = $('.dsec', root);
-    function progressChanged(e) { if (!e.detail || e.detail.seriesId !== id) return; prog = e.detail; cur = prog.episodeIndex; gi = cur > 0 && G.length > 1 ? Math.floor(cur / 100) : 0; var button = $('[data-act=play]', root); if (button) button.innerHTML = ic('play2') + '继续观看 第 ' + (cur + 1) + ' 集'; drawEps(false); }
-    window.addEventListener('lv:progress', progressChanged); cleanups.push(function () { window.removeEventListener('lv:progress', progressChanged); });
+    function applyDetailProgress(nextProg) {
+      if (!nextProg || nextProg.seriesId !== id) return;
+      if (prog && (nextProg.time || 0) < (prog.time || 0) && nextProg.episodeIndex === prog.episodeIndex) return;
+      prog = nextProg; cur = prog.episodeIndex; gi = cur > 0 && G.length > 1 ? Math.floor(cur / 100) : 0;
+      var button = $('[data-act=play]', root);
+      if (button) button.innerHTML = ic('play2') + '继续观看 第 ' + (cur + 1) + ' 集';
+      drawEps(false);
+    }
+    function progressChanged(e) { applyDetailProgress(e && e.detail); }
+    function historyChanged() { applyDetailProgress(progressOf(id)); }
+    window.addEventListener('lv:progress', progressChanged);
+    window.addEventListener('lv:history', historyChanged);
+    cleanups.push(function () {
+      window.removeEventListener('lv:progress', progressChanged);
+      window.removeEventListener('lv:history', historyChanged);
+    });
     function drawEps(anim) {
       sec.innerHTML = '<div class="sh2"><h2>选集</h2><span>共 ' + n + ' 集' + (prog ? ' · 上次看到第 ' + (cur + 1) + ' 集' : '') + '</span>' + epTabs(G, gi, 'data-gi') + '</div>' +
         '<div class="epg' + (anim ? ' swap' : '') + '">' + d.episodes.slice(G[gi][0] - 1, G[gi][1]).map(function (e, k) { var i = G[gi][0] - 1 + k; return epNum(e, i, i === cur, i < cur, false); }).join('') + '</div>';
@@ -2585,7 +2632,7 @@
     var standaloneTitlebar = !!LV.caps.customTitlebar && !feed;
     el.innerHTML = '<div class="amb"><i style="background-image:url(\'' + esc(LV.sized(d.cover, 200)) + '\')"></i><b></b></div>' +
       '<div class="stage">' + (feed ? '<div class="fd-cover"></div>' : '') + '</div><div class="dml"></div><div class="flash"></div><div class="pload"><i></i><span>正在加载</span></div><div class="ab-pill" hidden></div><div class="fps-hud" hidden></div><div class="epload" hidden><div class="epl-bg"></div><div class="epl-body"><small>正在加载</small><b class="epl-ep"></b><span class="epl-title"></span><i class="epl-spin"></i></div></div>' +
-      (standaloneTitlebar ? '<div class="win-ctrls win-ctrls-player"><button class="win-btn" type="button" data-win="minimize" title="最小化" aria-label="最小化"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button><button class="win-btn" type="button" data-win="maximize" title="最大化 / 还原" aria-label="最大化"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg></button><button class="win-btn win-close" type="button" data-win="close" title="关闭" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>' : '') +
+      (standaloneTitlebar ? '<div class="win-drag-bar"></div><div class="win-ctrls win-ctrls-player"><button class="win-btn" type="button" data-win="minimize" title="最小化" aria-label="最小化"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button><button class="win-btn" type="button" data-win="maximize" title="最大化 / 还原" aria-label="最大化"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg></button><button class="win-btn win-close" type="button" data-win="close" title="关闭" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>' : '') +
       '<div class="ui"><div class="shade t"></div><div class="shade b"></div>' +
       '<div class="ptop">' + ((standaloneTitlebar || feed) ? '' : '<button class="cbtn" data-a="close" title="返回 (Esc)" aria-label="返回">' + ic('back') + '</button>') + '<div class="title"><b class="tt"></b><small class="ee"></small></div>' +
       (feed ? '<span class="fd-hint">上下滑动 / ↑ ↓ 切换剧集</span>' : '') + '</div>' +
@@ -3323,6 +3370,13 @@
       if (S.i >= 1 || !!progressOf(d.id)) { S.feedHistoryEligible = true; return true; }
       return false;
     }
+    var playerProgressFlushed = false;
+    window.__lvFlushPlayer = function () {
+      if (playerProgressFlushed || PL !== S) return;
+      playerProgressFlushed = true;
+      persistSeriesProgress();
+      try { if (rep && rep.stop) rep.stop(); } catch (e) {}
+    };
     function persistSeriesProgress() {
       if (!(S.reportStarted && feedCanRecordHistory() && v && d.episodes[S.i])) return null;
       var saved = Object.assign({}, progressOf(d.id) || {}, { seriesId: d.id, title: d.title, cover: d.cover,
@@ -3811,6 +3865,7 @@
         var vv = v; S.report = function () {
           if (tk !== S.token || !feedCanRecordHistory()) return;
           S.report = null; S.reportStarted = true;
+          persistSeriesProgress();
           rep.start(d.id, ep.vid, i, function () { return vv.currentTime; }, {title:d.title,cover:d.cover,episodeCount:d.episodes.length});
         };
         S.loadComments = null; if (S.cmOpen) { S.cmItems = []; loadComments(true); }
@@ -4457,15 +4512,28 @@
       return null;
     }
     var ac = new AbortController(), sig = { signal: ac.signal };
+    function isPlayerDragTarget(e) {
+      if (!LV.caps.customTitlebar || feed) return false;
+      if (hitIn(e, 'button,input,textarea,a,[data-win],[data-a]')) return false;
+      return !!(hitIn(e, '.win-drag-bar,.ptop,.dock .dh,.cmp .dh') || e.clientY <= 54);
+    }
     el.addEventListener('pointerdown', function (e) {
       if (PL !== S) return;
       if (hitIn(e, '.pbot,.ptop,.pmenu,.dock,.cmp,.fd-nav')) showUI();
-      if (e.button === 0 && LV.caps.customTitlebar && !feed && (hitIn(e, '.ptop,.dock .dh,.cmp .dh') || (e.clientY <= 48 && hitIn(e, '.dock,.cmp'))) && !hitIn(e, 'button,[data-win],[data-a]')) {
+    }, sig);
+    el.addEventListener('mousedown', function (e) {
+      if (PL !== S || e.button !== 0 || e.detail !== 1) return;
+      if (isPlayerDragTarget(e)) {
+        e.preventDefault();
         sendWinAction('drag');
       }
     }, sig);
+    el.addEventListener('dragstart', function (e) {
+      if (PL === S && isPlayerDragTarget(e)) e.preventDefault();
+    }, sig);
     el.addEventListener('dblclick', function (e) {
-      if (PL === S && LV.caps.customTitlebar && !feed && (hitIn(e, '.ptop,.dock .dh,.cmp .dh') || (e.clientY <= 48 && hitIn(e, '.dock,.cmp'))) && !hitIn(e, 'button,[data-win],[data-a]')) {
+      if (PL === S && isPlayerDragTarget(e)) {
+        e.preventDefault();
         e.stopPropagation();
         sendWinAction('maximize');
       }
@@ -4476,7 +4544,7 @@
       if (hitIn(e, '.pbot,.ptop,.pmenu,.dock,.cmp,.fd-nav')) showUI();
       var wb = hitIn(e, '[data-win]'); if (wb) { e.stopPropagation(); return sendWinAction(wb.dataset.win); }
       var b = hitIn(e, '[data-a]'); if (b) { e.stopPropagation(); return act(b.dataset.a); }
-      if (hitIn(e, '.dock,.cmp,.pbot,.ptop,.pmenu,.upnext,.perr,.mid,.fd-nav')) { if (!hitIn(e, '.pmenu')) closePm(); return; }
+      if (hitIn(e, '.win-drag-bar,.dock,.cmp,.pbot,.ptop,.pmenu,.upnext,.perr,.mid,.fd-nav')) { if (!hitIn(e, '.pmenu')) closePm(); return; }
       if ($('.pmenu', el)) return closePm();
       // 触屏：点画面只呼出 / 收起控件（播放暂停用中间按钮），和手机视频 App 一致
       if (TOUCH) { if (el.classList.contains('dock-on')) return; if (el.classList.contains('idle') || (v && v.paused)) showUI(); else { clearTimeout(S.idle); el.classList.add('idle'); } return; }
@@ -4559,6 +4627,7 @@
     window.addEventListener('popstate', onPop, sig);
     function closePlayer(fromPop) {
       if (PL !== S) return; var cur = S; PL = null; ac.abort();
+      window.__lvFlushPlayer = null;
       cancelAnimationFrame(cur.raf); clearTimeout(cur.idle); clearTimeout(cur.nextT); clearTimeout(cur.ck); clearInterval(cur.dropT);
       clearTimeout(cur.slideTimer);
       document.removeEventListener('keydown', key); document.removeEventListener('fullscreenchange', onFs); window.removeEventListener('resize', closePm); window.removeEventListener('popstate', onPop);
