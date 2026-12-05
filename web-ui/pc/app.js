@@ -4534,15 +4534,17 @@
     el.addEventListener('dblclick', function (e) {
       if (PL === S && isPlayerDragTarget(e)) {
         e.preventDefault();
-        e.stopPropagation();
-        sendWinAction('maximize');
+        e.stopImmediatePropagation();
+        clearTimeout(S.ck);
+        if (isFull()) exitFull();
+        else sendWinAction('maximize');
       }
     }, sig);
     el.addEventListener('click', function (e) {
       if (PL !== S) return;
       if (dmEmojiPop && !dmEmojiPop.hidden && !hitIn(e, '.dm-send')) { dmEmojiPop.hidden = true; if (dmEmojiBtn) dmEmojiBtn.classList.remove('on'); }
       if (hitIn(e, '.pbot,.ptop,.pmenu,.dock,.cmp,.fd-nav')) showUI();
-      var wb = hitIn(e, '[data-win]'); if (wb) { e.stopPropagation(); return sendWinAction(wb.dataset.win); }
+      var wb = hitIn(e, '[data-win]'); if (wb) { e.stopPropagation(); if (wb.dataset.win === 'maximize' && isFull()) return exitFull(); return sendWinAction(wb.dataset.win); }
       var b = hitIn(e, '[data-a]'); if (b) { e.stopPropagation(); return act(b.dataset.a); }
       if (hitIn(e, '.win-drag-bar,.dock,.cmp,.pbot,.ptop,.pmenu,.upnext,.perr,.mid,.fd-nav')) { if (!hitIn(e, '.pmenu')) closePm(); return; }
       if ($('.pmenu', el)) return closePm();
@@ -4561,7 +4563,7 @@
       clearTimeout(S.ck);
       if (feed) feedStep(dy < 0 ? 1 : -1); else step(dy < 0 ? 1 : -1);
     }, { passive: true, signal: ac.signal });
-    el.addEventListener('dblclick', function (e) { if (PL === S && !hitIn(e, '.dock,.cmp,.pbot,.ptop,.pmenu,.mid,.fd-nav')) { clearTimeout(S.ck); act('full'); } }, sig);
+    el.addEventListener('dblclick', function (e) { if (PL === S && !isPlayerDragTarget(e) && !hitIn(e, '.win-drag-bar,.win-ctrls-player,.dock,.cmp,.pbot,.ptop,.pmenu,.mid,.fd-nav')) { clearTimeout(S.ck); act('full'); } }, sig);
     var lastPointerX = null, lastPointerY = null;
     el.addEventListener('pointermove', function (e) {
       if (PL !== S || e.pointerType !== 'mouse' || (e.clientX === lastPointerX && e.clientY === lastPointerY)) return;

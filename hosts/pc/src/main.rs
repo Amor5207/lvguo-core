@@ -619,16 +619,34 @@ fn run_native_window(
                     if let Some(win) = win_ref {
                         match action.as_str() {
                             "minimize" => win.set_minimized(true),
-                            "maximize" => win.set_maximized(!win.is_maximized()),
+                            "maximize" => {
+                                if win.fullscreen().is_some() {
+                                    win.set_fullscreen(None);
+                                    if win.is_maximized() {
+                                        win.set_maximized(false);
+                                    }
+                                } else {
+                                    win.set_maximized(!win.is_maximized());
+                                }
+                            }
                             "drag" => {
                                 if win.fullscreen().is_none() {
+                                    if win.is_maximized() {
+                                        win.set_maximized(false);
+                                    }
                                     let _ = win.drag_window();
                                 }
                             }
                             "fullscreen" => {
                                 if win.fullscreen().is_some() {
                                     win.set_fullscreen(None);
+                                    if win.is_maximized() {
+                                        win.set_maximized(false);
+                                    }
                                 } else {
+                                    if win.is_maximized() {
+                                        win.set_maximized(false);
+                                    }
                                     win.set_fullscreen(Some(Fullscreen::Borderless(None)));
                                 }
                             }
