@@ -16,7 +16,7 @@
 [![Arch](https://img.shields.io/badge/arch-ARMv7%20%7C%20ARM64%20%7C%20x86%20%7C%20x86__64-0d9488?style=flat-square)](#下载与安装)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
 
-[下载 v3.1.14](https://github.com/Amor5207/lvguo-core/releases/tag/v3.1.14) · [Core 与 SDK 发布](https://github.com/Amor5207/lvguo-core/releases) · [功能特性](#功能特性) · [幕间 AI 演示](#ai-项目演示幕间-mujian) · [界面预览](#界面预览) · [架构设计](#架构设计) · [SDK 接入与 AI 构建](#sdk-接入与-ai-协同开发) · [构建项目](#构建项目) · [致谢](#致谢)
+[下载 v3.1.14](https://github.com/Amor5207/lvguo-core/releases/tag/v3.1.14) · [Core 与 SDK 发布](https://github.com/Amor5207/lvguo-core/releases) · [功能特性](#功能特性) · [幕间 AI 演示](#ai-项目演示幕间-mujian) · [果冻小程序](#衍生作品果冻-guodong微信小程序) · [界面预览](#界面预览) · [架构设计](#架构设计) · [SDK 接入与 AI 构建](#sdk-接入与-ai-协同开发) · [构建项目](#构建项目) · [致谢](#致谢)
 
 <br>
 
@@ -78,6 +78,29 @@
     <td width="50%"><img src="https://raw.githubusercontent.com/Amor5207/mujian/main/docs/screenshots/rank.png" alt="幕间榜单"></td>
   </tr>
   <tr><td align="center"><sub>幕间首页与影院舞台</sub></td><td align="center"><sub>榜单与剧集浏览</sub></td></tr>
+</table>
+
+---
+
+## 衍生作品：果冻 GUODONG（微信小程序）
+
+[果冻 GUODONG](https://github.com/Amor5207/guodong) 是基于 **lvguo-core** 与 **`lvguo-web` 服务端** 构建的短剧微信小程序客户端。[项目源码与部署说明](https://github.com/Amor5207/guodong)
+
+项目采用原生微信小程序框架开发，支持浅色 / 深色双主题与液态玻璃质感界面，提供首页推荐与继续观看、沉浸式竖屏刷剧流、三容器预载滑切、原生横屏全屏播放、全功能弹幕与评论互动，以及扫码 / 短信登录与跨端观看进度云同步。
+
+果冻为纯前端小程序客户端，部署自建 `lvguo-web` 服务端并在 `utils/api.js` 中配置后端域名即可运行，完整配置与反向代理参考见 [果冻 README](https://github.com/Amor5207/guodong#readme)。
+
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="https://raw.githubusercontent.com/Amor5207/guodong/main/docs/screenshots/home.webp" width="240" alt="果冻首页"></td>
+    <td align="center" width="33%"><img src="https://raw.githubusercontent.com/Amor5207/guodong/main/docs/screenshots/feed.webp" width="240" alt="果冻沉浸式竖屏刷剧"></td>
+    <td align="center" width="33%"><img src="https://raw.githubusercontent.com/Amor5207/guodong/main/docs/screenshots/me.webp" width="240" alt="果冻个人中心"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>首页推荐与继续观看</sub></td>
+    <td align="center"><sub>沉浸式竖屏刷剧流</sub></td>
+    <td align="center"><sub>个人中心与云端同步</sub></td>
+  </tr>
 </table>
 
 ---
