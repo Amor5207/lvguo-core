@@ -140,6 +140,62 @@ fn hevc_level_idc_for(width: u64, height: u64) -> u8 {
 /// SPS 为 1 字节层信息 + profile_tier_level，等级在第 12 字节。
 /// 扫描时需跳过防竞争字节 0x000003。VPS 与 SPS 的 profile_tier_level 必须一致，
 /// 只改 SPS 会让严格校验的解码器在 configure 阶段直接拒绝初始化。
+/// 对单个 HEVC NAL 单元原地修正 RBSP `general_level_idc`（跳过 0x000003 防竞争字节）。
+/// 目标等级均 >= 30，替换单字节既不会触发防竞争转义也不会改变 NAL/Sample 长度。
+fn patch_nal_rbsp_level(nal: &mut [u8], target: usize, level: u8) {
+    if nal.len() <= 2 {
+        return;
+    }
+    let mut i = 2usize;
+    let mut rbsp = 0usize;
+    while i < nal.len() {
+        if rbsp == target {
+            nal[i] = level;
+            return;
+        }
+        if i + 2 < nal.len() && nal[i] == 0 && nal[i + 1] == 0 && nal[i + 2] == 3 {
+            i += 3;
+            rbsp += 2;
+            continue;
+        }
+        i += 1;
+        rbsp += 1;
+    }
+}
+
+/// 扫描解密后的 HEVC 样本头部，原地同步修正带内（in-band）VPS/SPS 参数集等级，
+/// 确保 `moov/hvcC` 与 `mdat` 码流内参数集等级在所有平台上完全一致。
+fn patch_inband_hevc_sample(sample: &mut [u8], nal_len_size: usize, level: u8) {
+    if !(1..=4).contains(&nal_len_size) {
+        return;
+    }
+    let mut pos = 0usize;
+    while pos + nal_len_size <= sample.len() {
+        let mut nal_len = 0usize;
+        for &b in &sample[pos..pos + nal_len_size] {
+            nal_len = (nal_len << 8) | (b as usize);
+        }
+        let nal_start = pos + nal_len_size;
+        if nal_len == 0 || nal_len > sample.len() - nal_start {
+            break;
+        }
+        let nal_end = nal_start + nal_len;
+        if nal_len > 2 {
+            let nal_type = (sample[nal_start] >> 1) & 0x3F;
+            if nal_type < 32 {
+                // 参数集始终位于 VCL 图像切片 NAL 之前；遇到首条视频切片即可停止扫描。
+                break;
+            }
+            match nal_type {
+                32 => patch_nal_rbsp_level(&mut sample[nal_start..nal_end], 15, level),
+                33 => patch_nal_rbsp_level(&mut sample[nal_start..nal_end], 12, level),
+                _ => {}
+            }
+        }
+        pos = nal_end;
+    }
+}
+
 fn patch_parameter_set_level(d: &mut [u8], hvcc: BoxRef, level: u8) {
     let p = hvcc.pay_start;
     if p + 23 > hvcc.end {
@@ -168,33 +224,16 @@ fn patch_parameter_set_level(d: &mut [u8], hvcc: BoxRef, level: u8) {
                 return;
             }
             if let Some(target) = target {
-                if len > 2 {
-                    let mut i = at + 2;
-                    let mut rbsp = 0usize;
-                    while i < at + len {
-                        if rbsp == target {
-                            d[i] = level;
-                            break;
-                        }
-                        if i + 2 < at + len && d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 3 {
-                            i += 3;
-                            rbsp += 2;
-                            continue;
-                        }
-                        i += 1;
-                        rbsp += 1;
-                    }
-                }
+                patch_nal_rbsp_level(&mut d[at..at + len], target, level);
             }
             at += len;
         }
     }
 }
 
-fn patch_hevc_level(d: &mut [u8]) {
-    let Some(top) = find_box(d, 0, d.len(), T_MOOV) else {
-        return;
-    };
+fn patch_hevc_level(d: &mut [u8]) -> Option<(usize, u8)> {
+    let top = find_box(d, 0, d.len(), T_MOOV)?;
+    let mut patched: Option<(usize, u8)> = None;
     for trak in boxes(d, top.pay_start, top.end) {
         if trak.typ != T_TRAK {
             continue;
@@ -237,8 +276,11 @@ fn patch_hevc_level(d: &mut [u8]) {
             }
             d[hvcc.pay_start + 12] = target;
             patch_parameter_set_level(d, hvcc, target);
+            let nal_len_size = ((d[hvcc.pay_start + 21] & 0x03) as usize) + 1;
+            patched = Some((nal_len_size, target));
         }
     }
+    patched
 }
 
 struct Trak {
@@ -248,6 +290,7 @@ struct Trak {
     ivs: Vec<Vec<u8>>,
     subs: Vec<Vec<usize>>,
     stbl: BoxRef,
+    has_hvcc: bool,
 }
 
 impl Trak {
@@ -282,6 +325,15 @@ fn parse_trak(d: &[u8], tr: BoxRef) -> Option<Trak> {
     let mdia = find_box(d, tr.pay_start, tr.end, T_MDIA)?;
     let minf = find_box(d, mdia.pay_start, mdia.end, T_MINF)?;
     let stbl = find_box(d, minf.pay_start, minf.end, T_STBL)?;
+    let has_hvcc = find_box(d, stbl.pay_start, stbl.end, T_STSD)
+        .map(|stsd| {
+            boxes(d, stsd.pay_start.saturating_add(8), stsd.end).into_iter().any(|e| {
+                is_visual(e.typ)
+                    && e.pay_start + 78 <= e.end
+                    && find_box(d, e.pay_start + 78, e.end, T_HVCC).is_some()
+            })
+        })
+        .unwrap_or(false);
     let stsz = find_box(d, stbl.pay_start, stbl.end, T_STSZ)?;
     if stsz.pay_start + 12 > stsz.end {
         return None;
@@ -391,6 +443,7 @@ fn parse_trak(d: &[u8], tr: BoxRef) -> Option<Trak> {
         ivs,
         subs,
         stbl,
+        has_hvcc,
     })
 }
 
@@ -517,7 +570,23 @@ pub fn decrypt_mp4(data: &mut [u8], key: &[u8; 16]) -> Result<(), String> {
     for t in &traks {
         patch_stbl(data, t.stbl);
     }
-    patch_hevc_level(data);
+    if let Some((nal_len_size, level)) = patch_hevc_level(data) {
+        for t in &traks {
+            if !t.has_hvcc {
+                continue;
+            }
+            let offs = t.sample_offsets();
+            let n = offs.len().min(t.sizes.len());
+            for k in 0..n {
+                let off = offs[k];
+                let size = t.sizes[k];
+                if off >= 0 && (off as usize) + size <= data.len() {
+                    let s = off as usize;
+                    patch_inband_hevc_sample(&mut data[s..s + size], nal_len_size, level);
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -527,6 +596,7 @@ struct Sample {
     size: usize,
     iv: Vec<u8>,
     subs: Vec<usize>,
+    is_hevc: bool,
 }
 
 pub struct CencIndex {
@@ -534,6 +604,7 @@ pub struct CencIndex {
     offset: i64,
     key: [u8; 16],
     samples: Vec<Sample>,
+    hevc_patch: Option<(usize, u8)>,
 }
 
 impl CencIndex {
@@ -567,6 +638,7 @@ impl CencIndex {
                     size: t.sizes[i],
                     iv: iv.clone(),
                     subs,
+                    is_hevc: t.has_hvcc,
                 });
             }
             stbls.push(t.stbl);
@@ -578,13 +650,14 @@ impl CencIndex {
         for stbl in stbls {
             patch_stbl(&mut data, stbl);
         }
-        patch_hevc_level(&mut data);
+        let hevc_patch = patch_hevc_level(&mut data);
         samples.sort_by_key(|s| s.off);
         Ok(Self {
             moov: data,
             offset,
             key: *key,
             samples,
+            hevc_patch,
         })
     }
 
@@ -615,6 +688,15 @@ impl CencIndex {
                     self.crypt(data, offset, s, pos, encrypted);
                     pos += encrypted;
                     j += 2;
+                }
+            }
+            if let Some((nal_len_size, level)) = self.hevc_patch {
+                if s.is_hevc && s.off >= offset {
+                    let rel_start = (s.off - offset) as usize;
+                    let rel_end = ((s.off + s.size as i64).min(end) - offset) as usize;
+                    if rel_start < rel_end && rel_end <= data.len() {
+                        patch_inband_hevc_sample(&mut data[rel_start..rel_end], nal_len_size, level);
+                    }
                 }
             }
             at += 1;
@@ -731,5 +813,68 @@ mod tests {
             .unwrap();
         assert_eq!(moov[vps_at + 2 + 15], 123);
         assert_eq!(moov[moov.len() - 1], 123);
+    }
+
+    #[test]
+    fn patches_hvcc_and_inband_sps_consistently() {
+        let sps_init = vec![
+            0x42, 0x01, 0x01, 0x01, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xBA,
+        ];
+        let vps_init = vec![
+            0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xBA,
+        ];
+        let mut hvcc_payload = vec![0u8; 23];
+        hvcc_payload[0] = 1;
+        hvcc_payload[1] = 1;
+        hvcc_payload[12] = 0xBA;
+        hvcc_payload[21] = 0x03; // lengthSizeMinusOne = 3 -> 4-byte NAL length prefix
+        hvcc_payload[22] = 2;
+        hvcc_payload.push(0x20);
+        hvcc_payload.extend_from_slice(&(1u16).to_be_bytes());
+        hvcc_payload.extend_from_slice(&(vps_init.len() as u16).to_be_bytes());
+        hvcc_payload.extend_from_slice(&vps_init);
+        hvcc_payload.push(0x21);
+        hvcc_payload.extend_from_slice(&(1u16).to_be_bytes());
+        hvcc_payload.extend_from_slice(&(sps_init.len() as u16).to_be_bytes());
+        hvcc_payload.extend_from_slice(&sps_init);
+        let hvcc = bx(b"hvcC", &hvcc_payload);
+
+        let mut entry_payload = vec![0u8; 78];
+        entry_payload[24..26].copy_from_slice(&1920u16.to_be_bytes());
+        entry_payload[26..28].copy_from_slice(&1080u16.to_be_bytes());
+        entry_payload.extend_from_slice(&hvcc);
+        let entry = bx(b"hvc1", &entry_payload);
+
+        let mut stsd_payload = vec![0u8; 8];
+        stsd_payload[7] = 1;
+        stsd_payload.extend_from_slice(&entry);
+        let stsd = bx(b"stsd", &stsd_payload);
+        let stbl = bx(b"stbl", &stsd);
+        let minf = bx(b"minf", &stbl);
+        let mdia = bx(b"mdia", &minf);
+        let trak = bx(b"trak", &mdia);
+        let mut moov = bx(b"moov", &trak);
+
+        let (nal_len_size, level) = patch_hevc_level(&mut moov).expect("should patch");
+        assert_eq!(nal_len_size, 4);
+        assert_eq!(level, 123);
+
+        // Construct an in-band mdat sample: length-prefixed VPS + SPS + IDR VCL NAL
+        let mut sample = Vec::new();
+        sample.extend_from_slice(&(vps_init.len() as u32).to_be_bytes());
+        sample.extend_from_slice(&vps_init);
+        sample.extend_from_slice(&(sps_init.len() as u32).to_be_bytes());
+        sample.extend_from_slice(&sps_init);
+        let vcl = vec![0x26, 0x01, 0xAA, 0xBB]; // nal_type = 19 (IDR_W_RADL)
+        sample.extend_from_slice(&(vcl.len() as u32).to_be_bytes());
+        sample.extend_from_slice(&vcl);
+        let orig_len = sample.len();
+
+        patch_inband_hevc_sample(&mut sample, nal_len_size, level);
+        assert_eq!(sample.len(), orig_len);
+        // Check in-band VPS & SPS level bytes match moov/hvcC (123) and VCL payload untouched
+        assert_eq!(sample[4 + vps_init.len() - 1], 123);
+        assert_eq!(sample[4 + vps_init.len() + 4 + sps_init.len() - 1], 123);
+        assert_eq!(&sample[sample.len() - 4..], &vcl[..]);
     }
 }

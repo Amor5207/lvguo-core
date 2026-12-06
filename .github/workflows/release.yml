@@ -46,7 +46,7 @@ jobs:
             EFFECTIVE_TAG="${{ inputs.release_tag }}"
           fi
 
-          VER="$(python3 -c 'import re,pathlib; m=re.search(r"version-name.*default=\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.1.8")')"
+          VER="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_NAME\",\s*\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.2.0")')"
           CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3018")')"
           CORE_VER="$(python3 -c 'import re,pathlib; m=re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", pathlib.Path("core/Cargo.toml").read_text()); print(m.group(1) if m else "1.1.6")')"
 
@@ -446,6 +446,32 @@ jobs:
           path: out/core/lvguo-core-macos-x86_64.dylib
           archive: false
 
+  build-ios:
+    name: iOS XCFramework (真机 + 模拟器)
+    needs: test
+    if: needs.test.outputs.kind != 'ui'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-xcframework
+      - name: 编译并打包 LvguoCore.xcframework
+        env:
+          LVGUO_CORE_VERSION: ${{ needs.test.outputs.kind == 'core' && needs.test.outputs.core_version || '' }}
+        run: |
+          chmod +x packaging/ios/build_xcframework.sh
+          ./packaging/ios/build_xcframework.sh
+          mkdir -p out/core
+          (cd out/ios && zip -9 -y -r -q "$GITHUB_WORKSPACE/out/core/lvguo-core-ios-xcframework.zip" "LvguoCore.xcframework")
+      - uses: actions/upload-artifact@v7
+        with:
+          path: out/core/lvguo-core-ios-xcframework.zip
+          archive: false
+
   build-android:
     name: Android / TV 通用 APK (64/32 位全架构兼容)
     needs: test
@@ -536,7 +562,7 @@ jobs:
 
   summary:
     name: 输出构建产物与用途清单
-    needs: [test, build-linux, build-windows, build-macos, build-android]
+    needs: [test, build-linux, build-windows, build-macos, build-ios, build-android]
     if: always() && needs.test.result == 'success'
     runs-on: ubuntu-24.04
     steps:
@@ -577,14 +603,15 @@ jobs:
               echo "| \`lvguo-core-windows-x86_64.dll\` / \`windows-x86.dll\` | Windows 64/32 位 | PC/Web 单文件热更新与 SDK 集成库 |"
               echo "| \`lvguo-core-linux-{x86_64,x86,aarch64,armv7}.so\` | Linux 全架构 | Linux 端单文件热更新与 SDK 集成库 |"
               echo "| \`lvguo-core-macos-{aarch64,x86_64}.dylib\` | macOS 双架构 | macOS 端单文件热更新与 SDK 集成库 |"
+              echo "| \`lvguo-core-ios-xcframework.zip\` | iOS 15+ (真机 arm64 + 模拟器) | LvguoCore.xcframework 静态库与头文件包 |"
               echo "| \`lvguo_core.h\` | 全部宿主语言 | C-ABI 集成头文件（见仓库 \`sdk/\` 文档） |"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
   publish-release:
     name: 发布 GitHub Release（按 Tag 类型独立发布 UI 或 Core）
-    if: always() && (needs.test.outputs.kind == 'core' || needs.test.outputs.kind == 'ui') && (needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success' || needs.build-android.result == 'success')
-    needs: [test, build-linux, build-windows, build-macos, build-android]
+    if: always() && (needs.test.outputs.kind == 'core' || needs.test.outputs.kind == 'ui') && (needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success' || needs.build-ios.result == 'success' || needs.build-android.result == 'success')
+    needs: [test, build-linux, build-windows, build-macos, build-ios, build-android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -615,23 +642,25 @@ jobs:
             cat > release-notes.md <<EOF
           ## 绿果 ${VER}
 
-          全端正式版本（内置 Core `${CORE_VER}` / ABI v1），覆盖 Android TV、Windows、macOS、Linux 与 Web。
+          全端正式版本（内置 Core \`${CORE_VER}\` / ABI v1），覆盖 Android TV、Windows、macOS、Linux 与 Web。
 
           ### 本次更新
 
-          - **PC 桌面端播放器拖动稳定性修复（#17）**：独立播放器顶部新增 `54px` 常驻拖拽热区（空闲隐藏控制栏后仍可直接拖动），拖拽改用 `mousedown` 并阻止文字选区/原生拖拽抢占；修复顶部双击同时触发还原与全屏冲突以及 Windows 无边框窗口在最大化与全屏切换后残留最大化样式导致拖动与还原失效的问题。
-          - **PC / Web 播放器关闭后历史、收藏与选集进度实时同步（#17）**：开播与关闭独立播放器窗口时主动落盘并上报最新集数与进度，同时通知主窗口实时同步本地缓存并刷新历史记录；详情页同步更新「继续观看」集数与选集已看灰显状态，避免再次点击仍从旧集数播放。
-          - **包含 3.1.13 全部优化**：Android TV 跨季自动连播修复与弹幕显示区域设置（#16），以及内置 Core `1.1.10` 全链路真签名与统一 `7.4.3.32` 设备画像。
+          - **创作者主页与官方主创团队**：详情页接入官方主创与演职名单（兼容真人短剧 \`Celebrity\` 与漫剧/新剧 \`UgcUserInfoGroup\` 分组主创，展示头像、角色与出品方），分离「原著作者」与「改编自……」备注；新增纯 ID 路由 \`/creator/:id\` 创作者主页，展示头像、简介、共创团队与参演作品，支持完整骨架屏、滚动自动加载与列表边界防闪烁提示。
+          - **新一代 Canvas/Bitmap 弹幕渲染引擎与交互升级**：升级 Web / PC / Android TV 弹幕渲染管线并重构播放器底栏与双端图标；支持弹幕悬停暂停、主题色描边高亮、内联点赞、轨道均匀对齐、关键词过滤、同 ID 去重以及弹幕与评论双向隔离。
+          - **播放器与评论体验打磨**：统一主播放页、刷剧流与弹幕/评论面板内的弹窗与登录框定位；优化播放器顶部收藏按钮布局（移至标题右侧间距排版，磨砂圆底、悬停红色描边心、已收藏红色填充心）；完善评论图片上传元数据探测与格式归一化，精简设置页 GPU 画质增强状态条，并新增 Android TV 播放焦点样式设置。
+          - **多季剧集关联与跨端稳定性**：修复上游多季元数据关联与季号排序规则；完整集成 PC 播放器顶部拖动热区与关闭实时同步进度/历史/收藏（#17）、Android TV 跨季自动连播与弹幕显示区域设置（#16）及搜索页键盘就地切换（#15）。
+          - **内置 Core \`${CORE_VER}\`**：集成并发 DNS 测速优选与 CDN 节点健康调度、HEVC VPS/SPS/hvcC 参数集同步修正、多设备弹幕优选合并、分享链接解析与整剧合并下载。
 
           ### 附件说明
 
-          - **Android / TV（64 / 32 位全架构）**：`LvguoTV-${VER}.zip`
-          - **Windows（64 / 32 位通用）**：`LvguoPC-${VER}-win.zip`（含安装向导） / `lvguo-web-${VER}-windows-*.zip`
-          - **macOS（Apple Silicon + Intel 通用）**：`LvguoPC-${VER}-macOS.zip` / `lvguo-web-${VER}-macos.tar.gz`
-          - **Linux（x86_64 / x86 / arm64 / armv7）**：`LvguoPC-${VER}-linux-*.tar.gz` / `lvguo-web-${VER}-linux-*.tar.gz`
+          - **Android / TV（64 / 32 位全架构）**：\`LvguoTV-${VER}.zip\`
+          - **Windows（64 / 32 位通用）**：\`LvguoPC-${VER}-win.zip\`（含安装向导） / \`lvguo-web-${VER}-windows-*.zip\`
+          - **macOS（Apple Silicon + Intel 通用）**：\`LvguoPC-${VER}-macOS.zip\` / \`lvguo-web-${VER}-macos.tar.gz\`
+          - **Linux（x86_64 / x86 / arm64 / armv7）**：\`LvguoPC-${VER}-linux-*.tar.gz\` / \`lvguo-web-${VER}-linux-*.tar.gz\`
           EOF
           elif [[ "$KIND" == "core" ]]; then
-            find artifacts -maxdepth 2 -type f -name "lvguo_core.h" -exec cp -f {} release-assets/ \;
+            find artifacts -maxdepth 2 -type f \( -name "lvguo_core.h" -o -name "lvguo-core-ios-xcframework.zip" \) -exec cp -f {} release-assets/ \;
             python3 - <<'PY'
           import hashlib, json, os, shutil
           from pathlib import Path
@@ -677,14 +706,17 @@ jobs:
 
           ### 本次更新
 
-          - **修复播放取源空响应问题**：清零 \`x-medusa\` 与 \`x-gorgon\` 中的设备风险标记位并对齐 v5 SDK 版本码，恢复 \`videotab\`、\`single\`、\`dynamic\` 与 \`legacy\` 全部 4 条播放线路。
-          - **统一设备画像与签名链路**：设备注册、v5 请求参数、User-Agent 与 \`x-argus\` 共用同一份内置设备画像，消除参数不一致引发的风控隐患，并同步清理 \`sign_v3\` 与 \`passport\` 中的残留风险位。
-          - **无外置配置依赖**：保持单文件核心库零外部配置独立运行，所有端均可通过单文件 Core 热更新直接获得本次修复。
+          - **弹幕引擎与多设备池优选合并**：新增多设备池并发拉取与优选合并策略（降低单设备限流与漏弹幕问题）；统一弹幕时间窗排序、游标续拉、颜色规范化与严格同 ID 去重（保留不同 ID 的同文本弹幕），支持弹幕发送与点赞接口，并彻底隔离弹幕与评论两条数据链路。
+          - **官方主创名单与创作者主页接口**：接入主创名单（\`/reading/user/celebrity/list/v1/\`）、创作者主页（\`/reading/user/celebrity/homepage/v1/\`）与作品分页（\`/reading/user/celebrity/works/v1/\`）；兼容 \`Celebrity\` 与 \`UgcUserInfoGroup\` 分组主创、\`UgcUserInfo\` 嵌套资料与 \`actor_schema\` 解析，并将上游 \`.heic\` 头像统一规范化为浏览器可直接解码的 \`.jpeg\` 链接。
+          - **并发 DNS 测速优选与 CDN 节点健康调度**：新增 \`fast_dns\` 国内多上游并发 DNS 测速优选与本地缓存；重构 \`media_server\` CDN 健康度评分、TTFB 优选与故障节点自动降权策略，显著降低首帧起播延迟与断流率。
+          - **全端 HEVC 硬解兼容与签名基线升级**：统一修正 HEVC VPS / SPS / \`hvcC\` 级别参数以提升 Apple / Android / 桌面端硬件解码兼容性；完善 \`sign_v3\` 真 Argus/Ladon 签名、\`medusa\` 设备绑定参数与统一 \`7.4.3.32\` 设备画像。
+          - **评论、多季、分享与下载增强**：新增评论图片元数据探测（PNG/JPEG/GIF 宽高与格式识别）及上传格式归一化（含 12MB 体积上限校验）；修复上游多季元数据关联与季号排序；新增分享链接解析（防内网 SSRF 校验）与整剧并发下载合并。
 
-          ### 附件
+          ### 附件说明
 
-          - 包含全平台单文件核心库：Android (\`arm64-v8a\` / \`armeabi-v7a\`)、Windows (\`x86_64\` / \`x86\`)、macOS (\`aarch64\` / \`x86_64\`)、Linux (\`x86_64\` / \`x86\` / \`aarch64\` / \`armv7\`)
-          - 附带 C-ABI 头文件 \`lvguo_core.h\` 与热更清单 \`core-manifest.json\`
+          - **全平台热更新动态库**：Android（\`arm64-v8a\` / \`armeabi-v7a\`）、Windows（\`x86_64\` / \`x86\`）、macOS（\`aarch64\` / \`x86_64\`）、Linux（\`x86_64\` / \`x86\` / \`aarch64\` / \`armv7\`），附带 \`lvguo_core.h\` 与热更清单 \`core-manifest.json\`。
+          - **iOS 预编译包**：\`lvguo-core-ios-xcframework.zip\`（内含 \`LvguoCore.xcframework\`，支持 iOS 15+ 真机 \`arm64\` 与模拟器，配套 \`sdk/ios/\` Swift/ModuleMap 封装）。
+          - **HarmonyOS NEXT（鸿蒙原生）**：由于 GitHub Actions 官方构建环境未预装 OpenHarmony Native NDK，Release 暂不附带预编译 OHOS \`.so\`；仓库已完整内置 ArkTS NAPI C++ 桥接源码（\`sdk/harmony/\`）与交叉编译脚本（\`packaging/harmony/build_ohos.sh\`），配置 \`OHOS_NDK_HOME\` 后即可一键产出 \`arm64-v8a\` / \`x86_64\` 动态库。
           EOF
           fi
       - uses: softprops/action-gh-release@v3

@@ -162,6 +162,7 @@ impl DownloadManager {
             .ok();
         let limiter = Arc::new(RateLimiter::new(settings.speed_limit_kbps));
         let client = Client::builder()
+            .dns_resolver(crate::fast_dns::resolver())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(60))
             .pool_max_idle_per_host(32)
@@ -962,6 +963,109 @@ impl DownloadManager {
         Ok(())
     }
 
+    /// 将同一剧集已完成的离线分集 MP4 无损拼接为单一 MP4（依赖系统 `ffmpeg`）。
+    pub fn merge_series(
+        &self,
+        series_id: &str,
+        output_name: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        let sid = series_id.trim();
+        if sid.is_empty() {
+            return Err("剧集编号不能为空".into());
+        }
+        let mut completed: Vec<DownloadTask> = {
+            let guard = self.inner.lock().unwrap();
+            guard
+                .tasks
+                .values()
+                .filter(|t| {
+                    t.series_id == sid
+                        && t.status == TaskStatus::Completed
+                        && !t.save_path.trim().is_empty()
+                        && Path::new(&t.save_path).is_file()
+                })
+                .cloned()
+                .collect()
+        };
+        if completed.len() < 2 {
+            return Err(format!(
+                "至少需要 2 个已完成的本地分集文件才能整剧合并（当前仅 {} 个）",
+                completed.len()
+            ));
+        }
+        completed.sort_by_key(|t| (t.episode_index, t.created_at));
+
+        let first_path = Path::new(&completed[0].save_path);
+        let out_dir = first_path
+            .parent()
+            .ok_or_else(|| "无法确定输出目录".to_string())?;
+        let base_title = output_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| completed[0].series_title.trim());
+        let safe_base = sanitize_name(base_title, &format!("series_{sid}"));
+        let final_name = if safe_base.to_ascii_lowercase().ends_with(".mp4") {
+            safe_base
+        } else {
+            format!("{safe_base}_全集.mp4")
+        };
+        let final_path = out_dir.join(&final_name);
+        let tmp_path = out_dir.join(format!(".merge_{sid}_{}.tmp.mp4", Uuid::new_v4().simple()));
+        let list_path = out_dir.join(format!(".concat_{sid}_{}.txt", Uuid::new_v4().simple()));
+
+        let mut list_content = String::new();
+        for task in &completed {
+            list_content.push_str("file '");
+            list_content.push_str(&escape_ffmpeg_concat_path(Path::new(&task.save_path)));
+            list_content.push_str("'\n");
+        }
+        std::fs::write(&list_path, list_content.as_bytes())
+            .map_err(|e| format!("写入拼接清单失败: {e}"))?;
+
+        let run = std::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+            ])
+            .arg(&list_path)
+            .args(["-c", "copy", "-movflags", "+faststart"])
+            .arg(&tmp_path)
+            .output();
+        let _ = std::fs::remove_file(&list_path);
+
+        let output = match run {
+            Ok(out) => out,
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp_path);
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    return Err("未检测到 ffmpeg，无法执行整剧无损合并".into());
+                }
+                return Err(format!("启动 ffmpeg 失败: {e}"));
+            }
+        };
+        if !output.status.success() {
+            let _ = std::fs::remove_file(&tmp_path);
+            let tail = String::from_utf8_lossy(&output.stderr);
+            let snippet: String = tail.chars().rev().take(240).collect::<String>().chars().rev().collect();
+            return Err(format!("ffmpeg 无损合并失败: {snippet}"));
+        }
+        std::fs::rename(&tmp_path, &final_path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_path);
+            format!("保存合并文件失败: {e}")
+        })?;
+        let total_bytes = std::fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0);
+        Ok(serde_json::json!({
+            "seriesId": sid,
+            "count": completed.len(),
+            "outputPath": final_path.to_string_lossy(),
+            "bytes": total_bytes,
+        }))
+    }
+
     pub fn open_location(&self, id: &str) -> Result<(), String> {
         let (target, dl_dir) = {
             let guard = self.inner.lock().unwrap();
@@ -1740,6 +1844,23 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = PathBuf::from(format!("{}.tmp", path.to_string_lossy()));
     std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+fn escape_ffmpeg_concat_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .replace('\'', "'\\''")
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    #[test]
+    fn escapes_single_quotes_for_ffmpeg_concat() {
+        let p = Path::new(r"/tmp\It's Drama\ep1.mp4");
+        assert_eq!(escape_ffmpeg_concat_path(p), "/tmp/It'\\''s Drama/ep1.mp4");
+    }
 }
 
 #[cfg(test)]

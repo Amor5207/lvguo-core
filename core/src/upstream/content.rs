@@ -1,13 +1,15 @@
-use crate::config::{default_playback_config, DeviceProfile, PlaybackConfig};
+use crate::config::{default_device_profile, default_playback_config, DeviceProfile, PlaybackConfig};
 use crate::sign::passport::protocol_random;
 use crate::sign::v5::PlaybackSigner;
 use crate::sign::{encode_params, set_param, Params};
 use crate::upstream::account::{check_ok, Account};
 use crate::upstream::device::{
     build_http_client, do_request, first_str, img_url, is_digits, jnum, jstr, now_ms, nz,
-    passport_tt_decrypt, passport_tt_encrypt, DeviceStore, APP_HOST, CONTENT_HOST, CONTENT_HOST2,
-    CONTENT_UA,
+    passport_tt_decrypt, passport_tt_encrypt, Device, DeviceStore, APP_HOST, CONTENT_HOST,
+    CONTENT_HOST2,
 };
+use futures_util::future::join_all;
+use rand::Rng;
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
 use aes::Aes128;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
@@ -35,7 +37,12 @@ const FEED_PLAN_ID: &str = "7294257258253254693";
 const PATH_CELL_CHANGE: &str = "/reading/bookapi/bookmall/cell/change/v1/";
 const PATH_BOOKMALL: &str = "/reading/bookapi/bookmall/tab/v1/";
 const WEB_SEARCH_BASE: &str = "https://hongguoduanju.com";
-const MINI_REEL_SINGLE_DEVICE_BASE: &str = "https://log5-applog-lq.fqnovel.com";
+/// 设备注册按机房分多个域名；某个机房拒发新设备时（返回 device_id=0）自动切换下一个。
+const MINI_REEL_SINGLE_DEVICE_BASES: [&str; 3] = [
+    "https://log5-applog-lq.fqnovel.com",
+    "https://log5-applog-lf.fqnovel.com",
+    "https://log5-applog-hl.fqnovel.com",
+];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +79,22 @@ pub struct Episode {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CastMember {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub role: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub avatar: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub encrypted_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub intro: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Detail {
     pub id: String,
     pub title: String,
@@ -86,6 +109,16 @@ pub struct Detail {
     pub tag: String,
     pub plays: i64,
     pub actors: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub original_book: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub book_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cast: Vec<CastMember>,
     pub episodes: Vec<Episode>,
     #[serde(default)]
     pub multi_season: bool,
@@ -242,7 +275,7 @@ impl Gear {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 struct MiniReelDevice {
     device_id: String,
     install_id: String,
@@ -250,6 +283,8 @@ struct MiniReelDevice {
     #[allow(dead_code)]
     openudid: String,
     egdi: String,
+    #[serde(default)]
+    profile_version: String,
 }
 
 struct CacheItem {
@@ -265,6 +300,8 @@ enum CacheVal {
     Detail(Box<Detail>),
     Seasons(Vec<Season>),
     Gears(Vec<Gear>),
+    Cast(Vec<CastMember>),
+    Json(Value),
 }
 
 pub struct Content {
@@ -276,20 +313,28 @@ pub struct Content {
     playback_identity: tokio::sync::Mutex<Option<(MiniReelDevice, Instant)>>,
     last_route: Mutex<Option<(String, Instant)>>,
     suggest_cache: Mutex<HashMap<String, (Instant, SuggestResult)>>,
+    danmaku_cache: Mutex<HashMap<String, (Instant, DanmakuPage)>>,
+    danmaku_pool: tokio::sync::Mutex<Option<Vec<Device>>>,
 }
 
 impl Content {
     /// 创建内容通道实例；播放与接口路由直接采用 Core 内置基线配置，零外置配置依赖。
     pub fn new(http: Client, devices: Arc<DeviceStore>) -> Arc<Self> {
+        Self::new_with_config(http, devices, default_playback_config())
+    }
+
+    pub fn new_with_config(http: Client, devices: Arc<DeviceStore>, cfg: PlaybackConfig) -> Arc<Self> {
         Arc::new(Self {
             http,
             devices,
-            cfg: default_playback_config(),
+            cfg,
             cache: Mutex::new(HashMap::new()),
             selector: Mutex::new(None),
             playback_identity: tokio::sync::Mutex::new(None),
             last_route: Mutex::new(None),
             suggest_cache: Mutex::new(HashMap::new()),
+            danmaku_cache: Mutex::new(HashMap::new()),
+            danmaku_pool: tokio::sync::Mutex::new(None),
         })
     }
 
@@ -334,16 +379,20 @@ impl Content {
         for attempt in 0..2 {
             let host = if attempt == 0 { CONTENT_HOST } else { CONTENT_HOST2 };
             let dev = self.devices.get().await?;
+            let profile = &self.cfg.device_profile;
             let mut q = vec![
                 ("aid".into(), "8662".into()), ("app_id".into(), "8662".into()),
                 ("device_platform".into(), "android".into()), ("platform".into(), "android".into()),
-                ("version_code".into(), "74332".into()), ("update_version_code".into(), "74332".into()),
-                ("manifest_version_code".into(), "74332".into()), ("version_name".into(), "7.4.3.32".into()),
-                ("device_type".into(), "PGT-AN10".into()), ("device_brand".into(), "HONOR".into()),
+                ("channel".into(), profile.channel.clone()),
+                ("version_code".into(), profile.version_code.clone()), ("update_version_code".into(), profile.version_code.clone()),
+                ("manifest_version_code".into(), profile.version_code.clone()), ("version_name".into(), profile.version_name.clone()),
+                ("device_type".into(), profile.device_type.clone()), ("device_brand".into(), profile.device_brand.clone()),
+                ("resolution".into(), profile.resolution.clone()), ("dpi".into(), profile.dpi.clone()),
+                ("rom_version".into(), profile.rom_version.clone()),
                 ("cdid".into(), dev.cdid), ("openudid".into(), dev.openudid),
                 ("clientudid".into(), dev.clientudid), ("device_id".into(), dev.id), ("iid".into(), dev.iid),
-                ("os".into(), "android".into()), ("os_version".into(), "16".into()),
-                ("os_api".into(), "36".into()), ("language".into(), "zh".into()),
+                ("os".into(), "android".into()), ("os_version".into(), profile.os_version.clone()),
+                ("os_api".into(), profile.os_api.clone()), ("language".into(), "zh".into()),
                 ("ac".into(), "wifi".into()), ("ssmix".into(), "a".into()),
             ];
             for (k, v) in extra {
@@ -355,7 +404,7 @@ impl Content {
             let data = body.map(|b| serde_json::to_vec(b).unwrap_or_default());
             let method = if data.is_some() { "POST" } else { "GET" };
             let mut h = vec![
-                ("User-Agent".into(), CONTENT_UA.into()),
+                ("User-Agent".into(), profile.ua.clone()),
                 ("X-Xs-From-Web".into(), "0".into()),
                 ("x-ss-req-ticket".into(), now),
                 ("sdk-version".into(), "2".into()),
@@ -407,6 +456,30 @@ impl Content {
         extra_query: &[(String, String)],
         extra_body: Option<&Value>,
     ) -> Result<Value, String> {
+        let dev = self.devices.get().await?;
+        self.call_dynamic_api_with_device(
+            &dev,
+            cookie,
+            name,
+            path_override,
+            extra_headers,
+            extra_query,
+            extra_body,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn call_dynamic_api_with_device(
+        &self,
+        dev: &Device,
+        cookie: &str,
+        name: &str,
+        path_override: Option<&str>,
+        extra_headers: &[(&str, &str)],
+        extra_query: &[(String, String)],
+        extra_body: Option<&Value>,
+    ) -> Result<Value, String> {
         let cfg = self
             .cfg
             .apis
@@ -432,7 +505,6 @@ impl Content {
                 .await;
         }
 
-        let dev = self.devices.get().await?;
         let profile = &self.cfg.device_profile;
         let signer = PlaybackSigner::new(&dev.id, &profile.version_name)?;
         let raw = if method == "POST" {
@@ -978,14 +1050,94 @@ impl Content {
             }
         }
         let mut actors = Vec::new();
-        if let Some(arr) = vd["celebrities"].as_array() {
-            for ce in arr {
-                let n = jstr(&ce["nickname"]);
-                if !n.is_empty() && actors.len() < 8 {
-                    actors.push(n);
+        let mut cast = Vec::new();
+        let mut seen_cast = HashSet::new();
+        {
+            let mut push_member = |member: CastMember| {
+                if actors.len() >= 12 {
+                    return;
+                }
+                let key = if !member.id.is_empty() {
+                    member.id.clone()
+                } else {
+                    member.name.clone()
+                };
+                if seen_cast.insert(key) {
+                    actors.push(member.name.clone());
+                    cast.push(member);
+                }
+            };
+            for arr_val in [&vd["celebrities"], &vd["main_creator_users"], &data["main_creator_users"]] {
+                if let Some(arr) = arr_val.as_array() {
+                    for ce in arr {
+                        if let Some(member) = parse_celebrity_obj(ce, "") {
+                            push_member(member);
+                        }
+                    }
                 }
             }
         }
+        if cast.is_empty() {
+            let actor_str = jstr(&vd["actor"]);
+            if !actor_str.trim().is_empty() {
+                for tok in actor_str.split([',', '，', '、', '/', ';', '；']) {
+                    let name = tok.trim();
+                    if !name.is_empty() && actors.len() < 12 && seen_cast.insert(name.to_string()) {
+                        actors.push(name.to_string());
+                        cast.push(CastMember {
+                            name: name.to_string(),
+                            role: "主演".to_string(),
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+        }
+        let author = [
+            jstr(&vd["record_info"]["original_book_record_info"]["author_name"]),
+            jstr(&vd["author_nickname"]),
+            jstr(&vd["author"]),
+            jstr(&vd["author_name"]),
+            jstr(&vd["record_info"]["original_book_record_info"]["author"]),
+            jstr(&vd["record_info"]["author_name"]),
+            jstr(&vd["record_info"]["author"]),
+            jstr(&data["video_relate_book"]["book_info"]["author_name"]),
+            jstr(&data["video_relate_book"]["book_info"]["author"]),
+            jstr(&data["video_relate_book"]["author"]),
+            jstr(&vd["video_relate_book"]["author"]),
+        ]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .unwrap_or_default();
+        let author_id = [
+            jstr(&vd["record_info"]["original_book_record_info"]["author_id"]),
+            jstr(&vd["author_id"]),
+            jstr(&data["video_relate_book"]["book_info"]["author_id"]),
+            jstr(&data["video_relate_book"]["author_id"]),
+        ]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .unwrap_or_default();
+        let original_book = [
+            jstr(&vd["record_info"]["original_book_record_info"]["record_info"]),
+            jstr(&vd["record_info"]["original_book_record_info"]["book_name"]),
+            jstr(&data["video_relate_book"]["book_info"]["book_name"]),
+            jstr(&data["video_relate_book"]["book_name"]),
+            jstr(&vd["video_relate_book"]["book_name"]),
+        ]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .unwrap_or_default();
+        let book_id = [
+            jstr(&vd["related_novel_book_id"]),
+            jstr(&data["video_relate_book"]["book_info"]["book_id"]),
+            jstr(&vd["record_info"]["original_book_record_info"]["book_id"]),
+            jstr(&data["video_relate_book"]["book_id"]),
+            jstr(&vd["video_relate_book"]["book_id"]),
+        ]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .unwrap_or_default();
         let mut episodes = Vec::new();
         if let Some(arr) = vd["video_list"].as_array() {
             for (i, eo) in arr.iter().enumerate() {
@@ -1020,13 +1172,162 @@ impl Content {
             tag: jstr(&vd["video_tag_info"]["text"]),
             plays: jnum(&vd["series_play_cnt"]) as i64,
             actors,
+            author,
+            author_id,
+            original_book,
+            book_id,
+            cast,
             episodes,
             multi_season: !album_id.is_empty(),
-            season_index: explicit_season_number(&title),
+            season_index: season_number_from_vd(vd, &title),
             album_id,
         };
         self.put_cached(cache_key, CacheVal::Detail(Box::new(d.clone())), Duration::from_secs(600));
         Ok(d)
+    }
+
+    pub async fn celebrity_list(&self, cookie: &str, series_id: &str) -> Result<Vec<CastMember>, String> {
+        if !is_digits(series_id) {
+            return Ok(Vec::new());
+        }
+        let cache_key = format!("celeb_list:{series_id}");
+        if let Some(CacheVal::Cast(list)) = self.get_cached(&cache_key) {
+            return Ok(list);
+        }
+        let q = vec![
+            ("series_id".to_string(), series_id.to_string()),
+            ("list_type".to_string(), "3".to_string()),
+            ("offset".to_string(), "0".to_string()),
+            ("count".to_string(), "30".to_string()),
+        ];
+        let m = self.call_dynamic_api(cookie, "celebrity_list", &q, None).await?;
+        if jnum(&m["code"]) as i64 != 0 {
+            return Err(nz(jstr(&m["message"]), "主创列表不可用".into()));
+        }
+        let data = &m["data"];
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut push_item = |ce: &Value, default_role: &str| {
+            if let Some(member) = parse_celebrity_obj(ce, default_role) {
+                let key = if !member.encrypted_id.is_empty() {
+                    member.encrypted_id.clone()
+                } else if !member.id.is_empty() {
+                    member.id.clone()
+                } else {
+                    member.name.clone()
+                };
+                if seen.insert(key) {
+                    out.push(member);
+                }
+            }
+        };
+        let mut push_arr = |arr: &Value, default_role: &str| {
+            if let Some(items) = arr.as_array() {
+                for ce in items {
+                    if let Some(infos) = ce["ugc_user_infos"].as_array() {
+                        let grp_role = jstr(&ce["group_type"]);
+                        let role_hint = if grp_role.trim().is_empty() {
+                            default_role.to_string()
+                        } else {
+                            grp_role
+                        };
+                        for u in infos {
+                            push_item(u, &role_hint);
+                        }
+                    } else {
+                        push_item(ce, default_role);
+                    }
+                }
+            }
+        };
+        push_arr(&data["main_creator_user_list"], "");
+        push_arr(&data["hot_celebrity_user_list"], "");
+        push_arr(&data["hot_celebrity_list"], "");
+        push_arr(&data["celebrities"], "");
+        push_arr(&data["celebrity_list"], "");
+        if let Some(map_obj) = data["celebrity_map_list"].as_object() {
+            for (k, v) in map_obj {
+                push_arr(v, k);
+            }
+        }
+        self.put_cached(cache_key, CacheVal::Cast(out.clone()), Duration::from_secs(600));
+        Ok(out)
+    }
+
+    pub async fn celebrity_homepage(&self, cookie: &str, enc_id: &str) -> Result<Value, String> {
+        let enc_id = enc_id.trim();
+        if enc_id.is_empty() {
+            return Err("创作者标识为空".into());
+        }
+        let cache_key = format!("celeb_home:{enc_id}");
+        if let Some(CacheVal::Json(v)) = self.get_cached(&cache_key) {
+            return Ok(v);
+        }
+        let q = vec![("encrypted_celebrity_id".to_string(), enc_id.to_string())];
+        let m = self.call_dynamic_api(cookie, "celebrity_homepage", &q, None).await?;
+        if jnum(&m["code"]) as i64 != 0 {
+            return Err(nz(jstr(&m["message"]), "创作者主页不可用".into()));
+        }
+        let info = if m["data"]["celebrity_info"].is_object() {
+            m["data"]["celebrity_info"].clone()
+        } else {
+            m["data"].clone()
+        };
+        self.put_cached(cache_key, CacheVal::Json(info.clone()), Duration::from_secs(600));
+        Ok(info)
+    }
+
+    pub async fn celebrity_works(
+        &self,
+        cookie: &str,
+        enc_id: &str,
+        offset: i64,
+        count: i64,
+    ) -> Result<SearchResult, String> {
+        let enc_id = enc_id.trim();
+        if enc_id.is_empty() {
+            return Err("创作者标识为空".into());
+        }
+        let off = offset.max(0);
+        let cnt = count.clamp(1, 50);
+        let cache_key = format!("celeb_works:{enc_id}:{off}:{cnt}");
+        if let Some(CacheVal::Json(v)) = self.get_cached(&cache_key) {
+            if let Ok(sr) = serde_json::from_value::<SearchResult>(v) {
+                return Ok(sr);
+            }
+        }
+        let q = vec![
+            ("encrypted_celebrity_ids".to_string(), enc_id.to_string()),
+            ("offset".to_string(), off.to_string()),
+            ("count".to_string(), cnt.to_string()),
+            ("req_scene".to_string(), "0".to_string()),
+        ];
+        let m = self.call_dynamic_api(cookie, "celebrity_works", &q, None).await?;
+        if jnum(&m["code"]) as i64 != 0 {
+            return Err(nz(jstr(&m["message"]), "创作者作品不可用".into()));
+        }
+        let d = &m["data"];
+        let mut items = Vec::new();
+        let mut seen = HashSet::new();
+        if d["video_list"].is_array() {
+            collect_series(&d["video_list"], &mut items, &mut seen);
+        } else {
+            collect_series(d, &mut items, &mut seen);
+        }
+        let total = (jnum(&d["total_count"]) as i32).max(items.len() as i32);
+        let has_more = d["has_more"].as_bool().unwrap_or(false)
+            || (!items.is_empty() && (off + items.len() as i64) < total as i64);
+        let page = ((off / cnt) + 1) as i32;
+        let sr = SearchResult {
+            items,
+            total,
+            more: has_more,
+            page,
+        };
+        if let Ok(v) = serde_json::to_value(&sr) {
+            self.put_cached(cache_key, CacheVal::Json(v), Duration::from_secs(300));
+        }
+        Ok(sr)
     }
 
     pub async fn seasons(&self, cookie: &str, series_id: &str, quick: bool) -> Result<Vec<Season>, String> {
@@ -1116,17 +1417,19 @@ impl Content {
                         current: false,
                     });
                 }
-                assign_season_numbers(&mut out);
-                out.sort_by_key(|s| s.number);
-                if out.len() <= 1 {
-                    return Ok(Vec::new());
+                if !out.iter().any(|s| s.number == 0) {
+                    assign_season_numbers(&mut out);
+                    out.sort_by_key(|s| s.number);
+                    if out.len() <= 1 {
+                        return Ok(Vec::new());
+                    }
+                    self.put_cached(
+                        format!("seasons_quick:{}", cur.album_id),
+                        CacheVal::Seasons(out.clone()),
+                        Duration::from_secs(600),
+                    );
+                    return Ok(mark_current_season(out, series_id));
                 }
-                self.put_cached(
-                    format!("seasons_quick:{}", cur.album_id),
-                    CacheVal::Seasons(out.clone()),
-                    Duration::from_secs(600),
-                );
-                return Ok(mark_current_season(out, series_id));
             }
         }
 
@@ -1159,7 +1462,8 @@ impl Content {
                         if !vd.is_object() {
                             continue;
                         }
-                        if jstr(&vd["related_album_id"]) != cur.album_id {
+                        let rel = jstr(&vd["related_album_id"]);
+                        if !rel.is_empty() && rel != cur.album_id {
                             continue;
                         }
                         let title = jstr(&vd["series_title"]);
@@ -1167,7 +1471,7 @@ impl Content {
                             id: id.clone(),
                             title: title.clone(),
                             cover: img_url(&jstr(&vd["series_cover"])),
-                            number: explicit_season_number(&title),
+                            number: season_number_from_vd(vd, &title),
                             episodes: jnum(&vd["episode_cnt"]) as i32,
                             current: false,
                         });
@@ -1293,7 +1597,10 @@ impl Content {
             "text": clean
         });
         if !images.is_empty() {
-            body["image_data"] = Value::Array(images.to_vec());
+            let norm = normalize_comment_images(images);
+            if !norm.is_empty() {
+                body["image_data"] = Value::Array(norm);
+            }
         }
         if emoji_scene > 0 {
             body["business_param"]["emoji_scene_type"] = serde_json::json!(emoji_scene);
@@ -1419,6 +1726,7 @@ impl Content {
         if bytes.len() > 8 * 1024 * 1024 {
             return Err("图片不能超过 8MB".into());
         }
+        let (img_w, img_h, img_fmt) = probe_image_meta(&bytes, mime);
         let boundary = format!("----lvguo{:x}", now_ms());
         let mut body = Vec::new();
         let push = |body: &mut Vec<u8>, s: &str| body.extend_from_slice(s.as_bytes());
@@ -1455,19 +1763,31 @@ impl Content {
                 msg
             });
         }
-        let url = jstr(&m["data"]);
+        let url = {
+            let s = jstr(&m["data"]);
+            if !s.trim().is_empty() {
+                s
+            } else {
+                first_val_str(&[
+                    &m["data"]["web_uri"],
+                    &m["data"]["uri"],
+                    &m["data"]["url"],
+                ])
+            }
+        };
         if url.trim().is_empty() {
             return Err("图片上传未返回地址".into());
         }
         Ok(serde_json::json!({
             "web_uri": url,
             "url": img_url(&url),
-            "width": 0,
-            "height": 0,
-            "format": "",
+            "width": img_w,
+            "height": img_h,
+            "format": img_fmt,
             "image_type": 1
         }))
     }
+
     /// 评论点赞 / 取消（comment_type=4、object_type=8）。
     pub async fn comment_like(&self, cookie: &str, comment_id: &str, liked: bool) -> Result<Value, String> {
         let comment_id = comment_id.trim();
@@ -1589,6 +1909,36 @@ impl Content {
         my_uid: &str,
         owned_ids: &HashSet<String>,
     ) -> Result<DanmakuPage, String> {
+        let dev = self.devices.get().await?;
+        self.danmaku_page_with_device(
+            &dev,
+            cookie,
+            series_id,
+            ep_vid,
+            start_ms,
+            duration_ms,
+            count,
+            cursor,
+            my_uid,
+            owned_ids,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn danmaku_page_with_device(
+        &self,
+        dev: &Device,
+        cookie: &str,
+        series_id: &str,
+        ep_vid: &str,
+        start_ms: i64,
+        duration_ms: i64,
+        count: i32,
+        cursor: &str,
+        my_uid: &str,
+        owned_ids: &HashSet<String>,
+    ) -> Result<DanmakuPage, String> {
         let series_id = series_id.trim();
         let ep_vid = ep_vid.trim();
         if !is_digits(series_id) || !is_digits(ep_vid) {
@@ -1642,7 +1992,8 @@ impl Content {
             .unwrap_or("/novel/commentapi/comment/list/{ep}/v1/");
         let path = path_tpl.replace("{ep}", ep_vid);
         let m = self
-            .call_dynamic_api_ext(
+            .call_dynamic_api_with_device(
+                dev,
                 cookie,
                 "danmaku_list",
                 Some(&path),
@@ -1680,10 +2031,10 @@ impl Content {
         Ok(out)
     }
 
-    /// 自动翻页拉取单集全部时间轴弹幕（按 offsetMs 排序并去重）。
     #[allow(clippy::too_many_arguments)]
-    pub async fn danmaku_all(
+    async fn danmaku_all_for_device(
         &self,
+        dev: &Device,
         cookie: &str,
         series_id: &str,
         ep_vid: &str,
@@ -1694,7 +2045,6 @@ impl Content {
     ) -> Result<DanmakuPage, String> {
         let mut cursor = String::new();
         let mut all_items: Vec<DanmakuItem> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
         let mut total: i64 = 0;
         let mut first_start: Option<i64> = None;
         let mut last_end: i64 = 0;
@@ -1702,7 +2052,8 @@ impl Content {
 
         for page_idx in 0..DANMAKU_MAX_PAGES {
             let page = self
-                .danmaku_page(
+                .danmaku_page_with_device(
+                    dev,
                     cookie,
                     series_id,
                     ep_vid,
@@ -1727,10 +2078,8 @@ impl Content {
                 empty_streak += 1;
             } else {
                 empty_streak = 0;
+                // 单设备内保留官方返回的全部条目，不做内容或 ID 去重
                 for it in page.items {
-                    if !it.id.is_empty() && !seen.insert(it.id.clone()) {
-                        continue;
-                    }
                     all_items.push(it);
                     if all_items.len() >= DANMAKU_MAX_ITEMS {
                         break;
@@ -1745,7 +2094,7 @@ impl Content {
                 break;
             }
             cursor = page.cursor;
-            tokio::time::sleep(Duration::from_millis(80)).await;
+            tokio::time::sleep(Duration::from_millis(60)).await;
         }
         all_items.sort_by_key(|x| x.offset_ms);
         Ok(DanmakuPage {
@@ -1757,6 +2106,279 @@ impl Content {
             cursor: String::new(),
             next_ms: 0,
         })
+    }
+
+    async fn probe_danmaku_candidates(
+        &self,
+        base_dev: &Device,
+        series_id: &str,
+        ep_vid: &str,
+        duration_ms: i64,
+        candidate_count: usize,
+    ) -> (Vec<Device>, bool) {
+        let mut candidates = Vec::with_capacity(candidate_count);
+        for _ in 0..candidate_count {
+            candidates.push(make_candidate_danmaku_device(base_dev));
+        }
+        let empty_ids = HashSet::new();
+        let futs = candidates.iter().map(|cand| {
+            self.danmaku_page_with_device(
+                cand,
+                "",
+                series_id,
+                ep_vid,
+                0,
+                duration_ms,
+                200,
+                "",
+                "",
+                &empty_ids,
+            )
+        });
+        let results = join_all(futs).await;
+        let mut scored: Vec<(usize, Device)> = candidates
+            .into_iter()
+            .zip(results)
+            .map(|(cand, res)| {
+                let n = res.map(|p| p.items.len()).unwrap_or(0);
+                (n, cand)
+            })
+            .collect();
+        scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+        let any_non_empty = scored.first().is_some_and(|(n, _)| *n > 0);
+        let top = scored
+            .into_iter()
+            .take(DANMAKU_POOL_SIZE)
+            .map(|(_, d)| d)
+            .collect();
+        (top, any_non_empty)
+    }
+
+    async fn ensure_danmaku_pool(
+        &self,
+        base_dev: &Device,
+        series_id: &str,
+        ep_vid: &str,
+        duration_ms: i64,
+    ) -> Vec<Device> {
+        {
+            let guard = self.danmaku_pool.lock().await;
+            if let Some(pool) = guard.as_ref() {
+                if !pool.is_empty() {
+                    return pool.clone();
+                }
+            }
+        }
+        let (top, any_non_empty) = self
+            .probe_danmaku_candidates(
+                base_dev,
+                series_id,
+                ep_vid,
+                duration_ms,
+                DANMAKU_PROBE_CANDIDATES,
+            )
+            .await;
+        if any_non_empty {
+            let mut guard = self.danmaku_pool.lock().await;
+            *guard = Some(top.clone());
+        }
+        top
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn fetch_pooled_danmaku_all(
+        &self,
+        primary_dev: &Device,
+        pool: &[Device],
+        cookie: &str,
+        series_id: &str,
+        ep_vid: &str,
+        start_ms: i64,
+        duration_ms: i64,
+        my_uid: &str,
+        owned_ids: &HashSet<String>,
+    ) -> Result<DanmakuPage, String> {
+        let has_cookie = !cookie.trim().is_empty();
+        let empty_ids = HashSet::new();
+        let mut pages = Vec::new();
+        let mut last_err = None;
+
+        if has_cookie {
+            let extra_pool: Vec<&Device> = pool
+                .iter()
+                .filter(|d| d.id != primary_dev.id)
+                .take(DANMAKU_POOL_SIZE.saturating_sub(1))
+                .collect();
+            let primary_fut = self.danmaku_all_for_device(
+                primary_dev,
+                cookie,
+                series_id,
+                ep_vid,
+                start_ms,
+                duration_ms,
+                my_uid,
+                owned_ids,
+            );
+            let pool_futs = join_all(extra_pool.into_iter().map(|d| {
+                self.danmaku_all_for_device(
+                    d,
+                    "",
+                    series_id,
+                    ep_vid,
+                    start_ms,
+                    duration_ms,
+                    "",
+                    &empty_ids,
+                )
+            }));
+            let (primary_res, pool_res) = tokio::join!(primary_fut, pool_futs);
+            match primary_res {
+                Ok(p) => pages.push(p),
+                Err(e) => last_err = Some(e),
+            }
+            for r in pool_res {
+                match r {
+                    Ok(p) => pages.push(p),
+                    Err(e) => last_err = Some(e),
+                }
+            }
+        } else {
+            let results = join_all(pool.iter().map(|d| {
+                self.danmaku_all_for_device(
+                    d,
+                    "",
+                    series_id,
+                    ep_vid,
+                    start_ms,
+                    duration_ms,
+                    my_uid,
+                    owned_ids,
+                )
+            }))
+            .await;
+            for r in results {
+                match r {
+                    Ok(p) => pages.push(p),
+                    Err(e) => last_err = Some(e),
+                }
+            }
+        }
+
+        if pages.is_empty() {
+            return Err(last_err.unwrap_or_else(|| "弹幕请求未返回有效响应".into()));
+        }
+        Ok(merge_danmaku_pages(pages, start_ms))
+    }
+
+    /// 自动翻页并聚合多高配额设备拉取单集全部时间轴弹幕（不混入评论，按非空 comment_id 合并）。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn danmaku_all(
+        &self,
+        cookie: &str,
+        series_id: &str,
+        ep_vid: &str,
+        start_ms: i64,
+        duration_ms: i64,
+        my_uid: &str,
+        owned_ids: &HashSet<String>,
+    ) -> Result<DanmakuPage, String> {
+        let ep_vid = ep_vid.trim();
+        let series_id = series_id.trim();
+        if start_ms <= 0 {
+            let cache_key = format!("{ep_vid}|{my_uid}");
+            if let Some(hit) = self.get_cached_danmaku(&cache_key) {
+                return Ok(hit);
+            }
+        }
+
+        let primary_dev = self.devices.get().await?;
+        let pool = self
+            .ensure_danmaku_pool(&primary_dev, series_id, ep_vid, duration_ms)
+            .await;
+        let mut merged = self
+            .fetch_pooled_danmaku_all(
+                &primary_dev,
+                &pool,
+                cookie,
+                series_id,
+                ep_vid,
+                start_ms,
+                duration_ms,
+                my_uid,
+                owned_ids,
+            )
+            .await?;
+
+        // 若整集返回 0 条，换一批全新候选设备重测一次，并仅在拿到数据时刷新池
+        if merged.items.is_empty() {
+            let (retry_pool, any_non_empty) = self
+                .probe_danmaku_candidates(
+                    &primary_dev,
+                    series_id,
+                    ep_vid,
+                    duration_ms,
+                    DANMAKU_RETRY_CANDIDATES,
+                )
+                .await;
+            if any_non_empty {
+                if let Ok(retried) = self
+                    .fetch_pooled_danmaku_all(
+                        &primary_dev,
+                        &retry_pool,
+                        cookie,
+                        series_id,
+                        ep_vid,
+                        start_ms,
+                        duration_ms,
+                        my_uid,
+                        owned_ids,
+                    )
+                    .await
+                {
+                    if !retried.items.is_empty() {
+                        *self.danmaku_pool.lock().await = Some(retry_pool);
+                        merged = retried;
+                    }
+                }
+            }
+        }
+
+        if start_ms <= 0 && !merged.items.is_empty() {
+            self.put_cached_danmaku(format!("{ep_vid}|{my_uid}"), merged.clone());
+        }
+        Ok(merged)
+    }
+
+    fn get_cached_danmaku(&self, key: &str) -> Option<DanmakuPage> {
+        let mut g = self.danmaku_cache.lock().unwrap();
+        if let Some((at, page)) = g.get(key) {
+            if at.elapsed() <= DANMAKU_CACHE_TTL {
+                return Some(page.clone());
+            }
+        }
+        g.remove(key);
+        None
+    }
+
+    fn put_cached_danmaku(&self, key: String, page: DanmakuPage) {
+        let mut g = self.danmaku_cache.lock().unwrap();
+        if g.len() > 256 {
+            g.retain(|_, (at, _)| at.elapsed() <= DANMAKU_CACHE_TTL);
+            if g.len() > 256 {
+                g.clear();
+            }
+        }
+        g.insert(key, (Instant::now(), page));
+    }
+
+    fn invalidate_danmaku_cache(&self, ep_vid: Option<&str>) {
+        let mut g = self.danmaku_cache.lock().unwrap();
+        if let Some(ep) = ep_vid {
+            let prefix = format!("{ep}|");
+            g.retain(|k, _| !k.starts_with(&prefix));
+        } else {
+            g.clear();
+        }
     }
 
     /// 弹幕点赞 / 取消点赞（需要登录态 Cookie）。
@@ -1802,6 +2424,7 @@ impl Content {
                 msg
             });
         }
+        self.invalidate_danmaku_cache(None);
         Ok(serde_json::json!({
             "ok": true,
             "id": comment_id,
@@ -1901,6 +2524,7 @@ impl Content {
             let ts = jnum(&c["common"]["create_timestamp"]) as i64;
             if ts > 0 { ts } else { now_ms() / 1000 }
         };
+        self.invalidate_danmaku_cache(Some(ep_vid));
         Ok(DanmakuItem {
             id,
             text: clean_text,
@@ -2032,13 +2656,14 @@ impl Content {
 
     async fn app_search(&self, acct: &Account, query: &str, page: i32) -> Result<SearchResult, String> {
         let login = if acct.user.logged_in() { "1" } else { "0" };
+        let profile = acct.devices.profile();
         let offset = (page.max(1) - 1) * 15;
         let q = vec![
-            ("version_code".into(), "73532".into()),
-            ("version_name".into(), "7.3.5.32".into()),
-            ("manifest_version_code".into(), "73532".into()),
-            ("update_version_code".into(), "73532".into()),
-            ("pv_player".into(), "73532".into()),
+            ("version_code".into(), profile.version_code.clone()),
+            ("version_name".into(), profile.version_name.clone()),
+            ("manifest_version_code".into(), profile.version_code.clone()),
+            ("update_version_code".into(), profile.version_code.clone()),
+            ("pv_player".into(), profile.version_code.clone()),
             ("query".into(), query.into()),
             ("count".into(), "0".into()),
             ("tab_type".into(), "11".into()),
@@ -2284,12 +2909,13 @@ impl Content {
     async fn app_suggest(&self, acct: &Account, query: &str) -> SuggestResult {
         let mut out = SuggestResult::default();
         let login = if acct.user.logged_in() { "1" } else { "0" };
+        let profile = acct.devices.profile();
         let q = vec![
-            ("version_code".into(), "74332".into()),
-            ("version_name".into(), "7.4.3.32".into()),
-            ("manifest_version_code".into(), "74332".into()),
-            ("update_version_code".into(), "74332".into()),
-            ("pv_player".into(), "72232".into()),
+            ("version_code".into(), profile.version_code.clone()),
+            ("version_name".into(), profile.version_name.clone()),
+            ("manifest_version_code".into(), profile.version_code.clone()),
+            ("update_version_code".into(), profile.version_code.clone()),
+            ("pv_player".into(), profile.version_code.clone()),
             ("q".into(), query.into()),
             ("count".into(), "0".into()),
             ("tab_type".into(), "11".into()),
@@ -2360,7 +2986,11 @@ impl Content {
         out
     }
 
+    /// 播放用匿名设备身份：落盘复用（有效期 2 小时），进程重启不重新注册——
+    /// 同一出口短时间反复注册新设备易触发上游风控导致取播返回空。
     async fn get_playback_identity(&self, force_refresh: bool) -> Result<MiniReelDevice, String> {
+        const TTL_MS: i64 = 7_200_000;
+        let path = self.devices.dir().join("playback_identity.json");
         let mut g = self.playback_identity.lock().await;
         if !force_refresh {
             if let Some((dev, exp)) = &*g {
@@ -2368,9 +2998,30 @@ impl Content {
                     return Ok(dev.clone());
                 }
             }
+            if let Some((dev, at)) = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<(MiniReelDevice, i64)>(&raw).ok())
+            {
+                let left = TTL_MS - (now_ms() - at);
+                if left > 60_000
+                    && left <= TTL_MS
+                    && !dev.device_id.is_empty()
+                    && !dev.install_id.is_empty()
+                    && dev.profile_version == self.cfg.device_profile.version_code
+                {
+                    *g = Some((dev.clone(), Instant::now() + Duration::from_millis(left as u64)));
+                    return Ok(dev);
+                }
+            }
         }
         let dev = register_mini_reel_device(&self.http, &self.cfg.device_profile).await?;
-        *g = Some((dev.clone(), Instant::now() + Duration::from_secs(7200)));
+        *g = Some((dev.clone(), Instant::now() + Duration::from_millis(TTL_MS as u64)));
+        if let Ok(json) = serde_json::to_string(&(&dev, now_ms())) {
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
         Ok(dev)
     }
 
@@ -2677,6 +3328,25 @@ fn mini_reel_v5_query(d: &MiniReelDevice, profile: &DeviceProfile) -> Params {
 }
 
 async fn register_mini_reel_device(http: &Client, profile: &DeviceProfile) -> Result<MiniReelDevice, String> {
+    let mut last = String::new();
+    for base in MINI_REEL_SINGLE_DEVICE_BASES {
+        match register_mini_reel_device_at(http, profile, base).await {
+            Ok(dev) => return Ok(dev),
+            Err(e) => last = e,
+        }
+    }
+    Err(if last.is_empty() {
+        "播放设备注册失败".into()
+    } else {
+        last
+    })
+}
+
+async fn register_mini_reel_device_at(
+    http: &Client,
+    profile: &DeviceProfile,
+    base: &str,
+) -> Result<MiniReelDevice, String> {
     let cdid = Uuid::new_v4().to_string();
     let clientudid = Uuid::new_v4().to_string();
     let openudid = Uuid::new_v4().simple().to_string()[..16].to_string();
@@ -2752,7 +3422,7 @@ async fn register_mini_reel_device(http: &Client, profile: &DeviceProfile) -> Re
         ("X-SS-STUB".into(), stub),
         ("X-Gorgon".into(), crate::sign::passport::passport_gorgon(&query_enc, &body, ts, nonce)),
     ];
-    let u = format!("{MINI_REEL_SINGLE_DEVICE_BASE}/service/2/device_register/?{query_enc}");
+    let u = format!("{base}/service/2/device_register/?{query_enc}");
     let r = do_request(http, "POST", &u, &h, Some(&body)).await?;
     if r.status != 200 {
         return Err(format!("播放设备注册返回 HTTP {}", r.status));
@@ -2770,7 +3440,7 @@ async fn register_mini_reel_device(http: &Client, profile: &DeviceProfile) -> Re
     }
     let egdi = first_str(&p, &["klink_egdi", "egdi"]);
     let act_u = format!(
-        "https://log5-applog-lf.fqnovel.com/service/2/app_alert_check/?aid=8662&app_name=novelread&channel={}&device_id={did}&iid={iid}&device_platform=android&os=android&version_code={}&version_name={}&_rticket={}",
+        "{base}/service/2/app_alert_check/?aid=8662&app_name=novelread&channel={}&device_id={did}&iid={iid}&device_platform=android&os=android&version_code={}&version_name={}&_rticket={}",
         profile.channel,
         profile.version_code,
         profile.version_name,
@@ -2783,7 +3453,280 @@ async fn register_mini_reel_device(http: &Client, profile: &DeviceProfile) -> Re
         cdid,
         openudid,
         egdi,
+        profile_version: profile.version_code.clone(),
     })
+}
+
+fn clean_id_candidate(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if (10..=30).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit()) {
+        Some(s.to_string())
+    } else {
+        None
+    }
+}
+
+/// 从 URL 查询参数、`schemeParams` 或路径（`/player/<book_id>/<item_id>`、`/drama/<id>` 等）解析剧集/分集 ID。
+pub(crate) fn extract_share_ids_from_url(url: &url::Url) -> (Option<String>, Option<String>) {
+    let mut book_id: Option<String> = None;
+    let mut item_id: Option<String> = None;
+
+    for (k, v) in url.query_pairs() {
+        match k.as_ref() {
+            "video_series_id" | "series_id" | "book_id" => {
+                if book_id.is_none() {
+                    book_id = clean_id_candidate(v.as_ref());
+                }
+            }
+            "item_id" | "video_id" | "vid" => {
+                if item_id.is_none() {
+                    item_id = clean_id_candidate(v.as_ref());
+                }
+            }
+            "schemeParams" => {
+                let decoded = url::form_urlencoded::parse(v.as_bytes())
+                    .map(|(dk, dv)| if dv.is_empty() { dk.into_owned() } else { format!("{dk}={dv}") })
+                    .collect::<Vec<_>>()
+                    .join("&");
+                let text = if decoded.is_empty() { v.as_ref() } else { decoded.as_str() };
+                let (b, i) = extract_share_ids_from_text(text);
+                if book_id.is_none() {
+                    book_id = b;
+                }
+                if item_id.is_none() {
+                    item_id = i;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let segs: Vec<&str> = url
+        .path_segments()
+        .map(|s| s.filter(|x| !x.is_empty()).collect())
+        .unwrap_or_default();
+    if segs.len() >= 2 && matches!(segs[0], "player" | "page" | "drama" | "detail") {
+        if book_id.is_none() {
+            book_id = clean_id_candidate(segs[1]);
+        }
+        if segs.len() >= 3 && item_id.is_none() {
+            item_id = clean_id_candidate(segs[2]);
+        }
+    }
+
+    if (book_id.is_none() || item_id.is_none()) && url.fragment().is_some() {
+        let frag = url.fragment().unwrap_or_default();
+        let (fb, fi) = extract_share_ids_from_text(frag);
+        if book_id.is_none() {
+            book_id = fb;
+        }
+        if item_id.is_none() {
+            item_id = fi;
+        }
+    }
+
+    (book_id, item_id)
+}
+
+fn is_safe_share_ipv4(v4: std::net::Ipv4Addr) -> bool {
+    !v4.is_private()
+        && !v4.is_loopback()
+        && !v4.is_link_local()
+        && !v4.is_multicast()
+        && !v4.is_broadcast()
+        && !v4.is_documentation()
+        && !v4.is_unspecified()
+}
+
+pub(crate) fn is_safe_share_url(url: &url::Url) -> bool {
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if lower.is_empty()
+        || lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+    {
+        return false;
+    }
+    match url.host() {
+        Some(url::Host::Ipv4(v4)) => is_safe_share_ipv4(v4),
+        Some(url::Host::Ipv6(v6)) => {
+            if v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+            {
+                return false;
+            }
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_safe_share_ipv4(mapped);
+            }
+            true
+        }
+        Some(url::Host::Domain(_)) => true,
+        None => false,
+    }
+}
+
+pub(crate) fn extract_share_ids_from_text(text: &str) -> (Option<String>, Option<String>) {
+    static RE_BOOK: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static RE_ITEM: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re_book = RE_BOOK.get_or_init(|| {
+        Regex::new(r#"(?:video_series_id|series_id|book_id)["'=:\s]+(\d{10,30})"#).unwrap()
+    });
+    let re_item = RE_ITEM.get_or_init(|| {
+        Regex::new(r#"(?:video_id|item_id)["'=:\s]+(\d{10,30})"#).unwrap()
+    });
+    let book_id = re_book
+        .captures(text)
+        .and_then(|c| c.get(1))
+        .and_then(|m| clean_id_candidate(m.as_str()));
+    let item_id = re_item
+        .captures(text)
+        .and_then(|c| c.get(1))
+        .and_then(|m| clean_id_candidate(m.as_str()));
+    (book_id, item_id)
+}
+
+impl Content {
+    /// 解析红果分享口令、短链或网页链接，提取剧集 `bookId` 与可选单集 `itemId`。
+    pub async fn resolve_share(&self, raw: &str) -> Result<Value, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err("分享内容不能为空".into());
+        }
+        if let Some(id) = clean_id_candidate(trimmed) {
+            return Ok(serde_json::json!({
+                "bookId": id,
+                "itemId": "",
+                "resolvedUrl": "",
+            }));
+        }
+
+        static RE_URL: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let re_url = RE_URL
+            .get_or_init(|| Regex::new(r#"https?://[^\s<>"'，。）)]+"#).unwrap());
+        let first_url = re_url
+            .find(trimmed)
+            .map(|m| m.as_str().trim_end_matches(&['.', ',', ';', '!', '?', ')', ']', '}'][..]))
+            .ok_or_else(|| "未在文本中找到有效的分享链接或剧集编号".to_string())?;
+
+        let mut cur = url::Url::parse(first_url).map_err(|e| format!("分享链接格式无效: {e}"))?;
+        let mut last_item_id: Option<String> = None;
+
+        for _ in 0..5 {
+            let (book_id, item_id) = extract_share_ids_from_url(&cur);
+            if last_item_id.is_none() {
+                last_item_id = item_id.clone();
+            }
+            if let Some(bid) = book_id {
+                return Ok(serde_json::json!({
+                    "bookId": bid,
+                    "itemId": last_item_id.unwrap_or_default(),
+                    "resolvedUrl": cur.as_str(),
+                }));
+            }
+            if !is_safe_share_url(&cur) {
+                return Err("不支持解析内网或本地地址的分享链接".into());
+            }
+
+            let resp = do_request(
+                &self.http,
+                "GET",
+                cur.as_str(),
+                &[("User-Agent".into(), self.cfg.device_profile.ua.clone())],
+                None,
+            )
+            .await?;
+
+            if !resp.location.trim().is_empty() {
+                if let Ok(next_url) = cur.join(resp.location.trim()) {
+                    cur = next_url;
+                    continue;
+                }
+            }
+
+            let body_txt = String::from_utf8_lossy(&resp.body);
+            let (body_book, body_item) = extract_share_ids_from_text(&body_txt);
+            if last_item_id.is_none() {
+                last_item_id = body_item;
+            }
+            if let Some(bid) = body_book {
+                return Ok(serde_json::json!({
+                    "bookId": bid,
+                    "itemId": last_item_id.unwrap_or_default(),
+                    "resolvedUrl": cur.as_str(),
+                }));
+            }
+            break;
+        }
+
+        Err("无法从该分享链接中识别红果剧集编号".into())
+    }
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::*;
+
+    #[test]
+    fn extracts_ids_from_player_and_query_urls() {
+        let u1 = url::Url::parse("https://hongguoduanju.com/player/7703596559572667454/7703596567181151256").unwrap();
+        assert_eq!(
+            extract_share_ids_from_url(&u1),
+            (
+                Some("7703596559572667454".into()),
+                Some("7703596567181151256".into())
+            )
+        );
+
+        let u2 = url::Url::parse("https://hongguoduanju.com/player/_/7703596567181151256?video_series_id=7703596559572667454").unwrap();
+        assert_eq!(
+            extract_share_ids_from_url(&u2),
+            (
+                Some("7703596559572667454".into()),
+                Some("7703596567181151256".into())
+            )
+        );
+
+        let u3 = url::Url::parse(r#"https://example.com/share?schemeParams=%7B%22series_id%22%3A%227703596559572667454%22%2C%22video_id%22%3A%227703596567181151256%22%7D"#).unwrap();
+        assert_eq!(
+            extract_share_ids_from_url(&u3),
+            (
+                Some("7703596559572667454".into()),
+                Some("7703596567181151256".into())
+            )
+        );
+    }
+
+    #[test]
+    fn share_url_blocks_private_and_loopback_hosts() {
+        for bad in [
+            "http://127.0.0.1:8780/test",
+            "http://localhost/admin",
+            "http://192.168.1.1/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::1]:8080/",
+            "file:///etc/passwd",
+        ] {
+            let u = url::Url::parse(bad).unwrap();
+            assert!(!is_safe_share_url(&u), "expected blocked URL: {bad}");
+        }
+        for good in [
+            "https://v.douyin.com/abcdefg/",
+            "https://hongguoduanju.com/player/7703596559572667454",
+        ] {
+            let u = url::Url::parse(good).unwrap();
+            assert!(is_safe_share_url(&u), "expected allowed URL: {good}");
+        }
+    }
 }
 
 // Do not propagate arbitrary upstream strings into client-visible diagnostics.
@@ -3113,7 +4056,7 @@ async fn fetch_play_fallback(http: &Client, raw: &str) -> Result<(Value, Vec<u8>
         http,
         "GET",
         u.as_str(),
-        &[("User-Agent".into(), CONTENT_UA.into()), ("Accept".into(), "application/json".into())],
+        &[("User-Agent".into(), default_device_profile().ua), ("Accept".into(), "application/json".into())],
         None,
     )
     .await?;
@@ -3427,6 +4370,20 @@ fn explicit_season_number(title: &str) -> i32 {
     n
 }
 
+fn season_number_from_vd(vd: &Value, title: &str) -> i32 {
+    if let Some(arr) = vd["secondary_infos"].as_array() {
+        for info in arr {
+            if jnum(&info["data_type"]) as i64 == 43 {
+                let n = explicit_season_number(&jstr(&info["content"]));
+                if n > 0 {
+                    return n;
+                }
+            }
+        }
+    }
+    explicit_season_number(title)
+}
+
 fn assign_season_numbers(out: &mut [Season]) {
     let mut used = HashSet::new();
     let mut fixed = vec![false; out.len()];
@@ -3516,8 +4473,72 @@ fn _unused_content_keep() {
 const DANMAKU_FALLBACK_DURATION_MS: i64 = 60 * 60 * 1000;
 const DANMAKU_MAX_DURATION_MS: i64 = 24 * 60 * 60 * 1000;
 const DANMAKU_MAX_PAGES: usize = 40;
-const DANMAKU_MAX_ITEMS: usize = 3000;
+const DANMAKU_MAX_ITEMS: usize = 10_000;
 const DANMAKU_MAX_EMPTY_PAGES: usize = 5;
+const DANMAKU_POOL_SIZE: usize = 3;
+const DANMAKU_PROBE_CANDIDATES: usize = 6;
+const DANMAKU_RETRY_CANDIDATES: usize = 4;
+const DANMAKU_CACHE_TTL: Duration = Duration::from_secs(600);
+
+fn make_candidate_danmaku_device(base: &Device) -> Device {
+    let mut rng = rand::thread_rng();
+    let tail_id: u64 = rng.gen_range(10_000_000_000_000_000..99_999_999_999_999_999);
+    let tail_iid: u64 = rng.gen_range(10_000_000_000_000_000..99_999_999_999_999_999);
+    let openudid: u64 = rng.gen();
+    Device {
+        id: format!("75{tail_id:017}"),
+        iid: format!("75{tail_iid:017}"),
+        cdid: Uuid::new_v4().to_string(),
+        openudid: format!("{openudid:016x}"),
+        clientudid: Uuid::new_v4().to_string(),
+        region: base.region.clone(),
+        egdi: base.egdi.clone(),
+        last_config_time: base.last_config_time,
+    }
+}
+
+/// 合并多设备全集弹幕：跨设备仅按非空 `comment_id` 去重（保留首次出现的条目，主设备优先）；绝不按文本去重，无 ID 条目全部保留。
+fn merge_danmaku_pages(pages: Vec<DanmakuPage>, fallback_start_ms: i64) -> DanmakuPage {
+    let mut all_items: Vec<DanmakuItem> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut total: i64 = 0;
+    let mut first_start: Option<i64> = None;
+    let mut last_end: i64 = 0;
+
+    for page in pages {
+        if first_start.is_none() {
+            first_start = Some(page.start_ms);
+        }
+        if page.end_ms > last_end {
+            last_end = page.end_ms;
+        }
+        if page.total > total {
+            total = page.total;
+        }
+        for it in page.items {
+            if !it.id.is_empty() && !seen_ids.insert(it.id.clone()) {
+                continue;
+            }
+            all_items.push(it);
+            if all_items.len() >= DANMAKU_MAX_ITEMS {
+                break;
+            }
+        }
+        if all_items.len() >= DANMAKU_MAX_ITEMS {
+            break;
+        }
+    }
+    all_items.sort_by_key(|x| x.offset_ms);
+    DanmakuPage {
+        items: all_items,
+        start_ms: first_start.unwrap_or(fallback_start_ms.max(0)),
+        end_ms: last_end,
+        total,
+        has_more: false,
+        cursor: String::new(),
+        next_ms: 0,
+    }
+}
 const DANMAKU_HEADERS: &[(&str, &str)] = &[
     ("Comment-Source", "601"),
     ("Server-Channel", "1000"),
@@ -4152,6 +5173,56 @@ mod danmaku_tests {
         assert_eq!(normalize_danmaku_color_str("16711680"), "#FF0000");
         assert_eq!(normalize_danmaku_color_str(""), "#FFFFFF");
     }
+
+    #[test]
+    fn merge_danmaku_keeps_same_text_different_ids_and_dedups_by_id_only() {
+        let mk = |id: &str, text: &str, offset_ms: i64, liked: bool| DanmakuItem {
+            id: id.to_string(),
+            text: text.to_string(),
+            offset_ms,
+            likes: 1,
+            plus_ones: 0,
+            liked,
+            is_mine: liked,
+            color: "#FFFFFF".to_string(),
+            mode: "scroll".to_string(),
+            created_at: 0,
+        };
+        let p_primary = DanmakuPage {
+            items: vec![
+                mk("1001", "前方高能", 2000, true),
+                mk("1002", "前方高能", 5000, false),
+                mk("", "无编号1", 3000, false),
+            ],
+            start_ms: 0,
+            end_ms: 60000,
+            total: 4000,
+            has_more: false,
+            cursor: String::new(),
+            next_ms: 0,
+        };
+        let p_pool = DanmakuPage {
+            items: vec![
+                mk("1001", "前方高能", 2000, false),
+                mk("1003", "前方高能", 1000, false),
+                mk("", "无编号1", 3000, false),
+            ],
+            start_ms: 0,
+            end_ms: 90000,
+            total: 4300,
+            has_more: false,
+            cursor: String::new(),
+            next_ms: 0,
+        };
+        let merged = merge_danmaku_pages(vec![p_primary, p_pool], 0);
+        // 1001(primary), 1002, 1003, plus both empty-id entries => 5 items
+        assert_eq!(merged.items.len(), 5);
+        assert_eq!(merged.items[0].id, "1003");
+        assert_eq!(merged.items[1].id, "1001");
+        assert!(merged.items[1].liked);
+        assert_eq!(merged.total, 4300);
+        assert_eq!(merged.end_ms, 90000);
+    }
 }
 
 #[cfg(test)]
@@ -4164,8 +5235,13 @@ mod live_playback_tests {
         let dir = std::env::temp_dir().join(format!("lvguo-live-test-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("create temp dir");
         let http = build_http_client(15);
-        let devices = Arc::new(DeviceStore::new(&dir, http.clone()));
-        let content = Content::new(http.clone(), devices);
+        let config = default_playback_config();
+        let devices = Arc::new(DeviceStore::new_with_profile(
+            &dir,
+            http.clone(),
+            config.device_profile.clone(),
+        ));
+        let content = Content::new_with_config(http.clone(), devices, config);
         let vid = "7711774195520130072";
 
         let route_results = vec![
@@ -4217,4 +5293,516 @@ mod live_playback_tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    #[ignore = "requires live upstream network and LVGUO_DANMAKU_DEVICE_DIR"]
+    async fn live_danmaku_count_repeats() {
+        let dir = std::env::var("LVGUO_DANMAKU_DEVICE_DIR")
+            .expect("set LVGUO_DANMAKU_DEVICE_DIR to a temporary directory containing device.json");
+        let config = default_playback_config();
+        let http = build_http_client(30);
+        let devices = Arc::new(DeviceStore::new_with_profile(
+            std::path::Path::new(&dir),
+            http.clone(),
+            config.device_profile.clone(),
+        ));
+        let content = Content::new_with_config(http, devices, config);
+
+        let requested_series_id = std::env::var("LVGUO_DANMAKU_SERIES_ID").unwrap_or_default();
+        let requested_episode_vid = std::env::var("LVGUO_DANMAKU_EPISODE_VID").unwrap_or_default();
+        assert!(
+            requested_series_id.is_empty() || requested_series_id.chars().all(|c| c.is_ascii_digit()),
+            "LVGUO_DANMAKU_SERIES_ID must contain digits only"
+        );
+        assert!(
+            requested_episode_vid.is_empty() || requested_episode_vid.chars().all(|c| c.is_ascii_digit()),
+            "LVGUO_DANMAKU_EPISODE_VID must contain digits only"
+        );
+
+        let (series_id, episode_vid, duration_ms) =
+            if !requested_series_id.is_empty() && !requested_episode_vid.is_empty() {
+                let duration_ms = std::env::var("LVGUO_DANMAKU_DURATION_MS")
+                    .ok()
+                    .and_then(|value| value.parse::<i64>().ok())
+                    .unwrap_or(0)
+                    .max(0);
+                (requested_series_id, requested_episode_vid, duration_ms)
+            } else {
+                let series_id = if requested_series_id.is_empty() {
+                    content
+                        .rank("", BOARD_HOT, 0, "")
+                        .await
+                        .unwrap_or_else(|_| {
+                            panic!("live hot-ranking request failed (details redacted)")
+                        })
+                        .items
+                        .into_iter()
+                        .find(|series| !series.id.is_empty())
+                        .map(|series| series.id)
+                        .expect("hot ranking returned no series")
+                } else {
+                    requested_series_id
+                };
+                let detail = content.detail("", &series_id).await.unwrap_or_else(|_| {
+                    panic!("live series-detail request failed (details redacted)")
+                });
+                let episode = if requested_episode_vid.is_empty() {
+                    detail.episodes.first()
+                } else {
+                    detail
+                        .episodes
+                        .iter()
+                        .find(|ep| ep.vid == requested_episode_vid)
+                }
+                .expect("selected series has no matching episode");
+                (
+                    series_id,
+                    episode.vid.clone(),
+                    i64::from(episode.duration.max(0)) * 1000,
+                )
+            };
+        let owned_ids = HashSet::new();
+
+        for run in 1..=2 {
+            let result = content
+                .danmaku_all("", &series_id, &episode_vid, 0, duration_ms, "", &owned_ids)
+                .await
+                .unwrap_or_else(|_| panic!("live danmaku request failed (details redacted)"));
+            eprintln!(
+                "live_danmaku_run_{run}: items={} total={} start_ms={} end_ms={}",
+                result.items.len(),
+                result.total,
+                result.start_ms,
+                result.end_ms
+            );
+        }
+    }
+
+    #[test]
+    fn season_number_prefers_upstream_secondary_info_over_title() {
+        let vd_s17 = serde_json::json!({
+            "series_title": "万妖图录传之云州异客",
+            "secondary_infos": [
+                { "data_type": 43, "content": "第17季" },
+                { "data_type": 3, "content": "奇幻" }
+            ]
+        });
+        assert_eq!(season_number_from_vd(&vd_s17, "万妖图录传之云州异客"), 17);
+
+        let mut list = vec![
+            Season {
+                id: "s15".into(),
+                title: "万妖图录传第十五季".into(),
+                cover: String::new(),
+                number: 15,
+                episodes: 187,
+                current: false,
+            },
+            Season {
+                id: "s16".into(),
+                title: "万妖图录传第十六季".into(),
+                cover: String::new(),
+                number: 16,
+                episodes: 0,
+                current: false,
+            },
+            Season {
+                id: "s17".into(),
+                title: "万妖图录传之云州异客".into(),
+                cover: String::new(),
+                number: season_number_from_vd(&vd_s17, "万妖图录传之云州异客"),
+                episodes: 84,
+                current: false,
+            },
+        ];
+        assign_season_numbers(&mut list);
+        list.sort_by_key(|s| s.number);
+        assert_eq!(list[0].number, 15);
+        assert_eq!(list[1].number, 16);
+        assert_eq!(list[1].episodes, 0);
+        assert_eq!(list[2].number, 17);
+        assert_eq!(list[2].title, "万妖图录传之云州异客");
+    }
+
+    #[test]
+    fn detail_serializes_creator_fields_and_skips_when_empty() {
+        let bare = Detail {
+            id: "1".into(),
+            title: "测试".into(),
+            ..Default::default()
+        };
+        let bare_json = serde_json::to_value(&bare).unwrap();
+        assert!(bare_json.get("author").is_none());
+        assert!(bare_json.get("authorId").is_none());
+        assert!(bare_json.get("originalBook").is_none());
+        assert!(bare_json.get("bookId").is_none());
+        assert!(bare_json.get("cast").is_none());
+
+        let rich = Detail {
+            id: "2".into(),
+            title: "万妖图录传".into(),
+            actors: vec!["张三".into()],
+            author: "佚名".into(),
+            author_id: "u123".into(),
+            original_book: "改编自番茄小说《万妖图录传》".into(),
+            book_id: "7544766518324644889".into(),
+            cast: vec![CastMember {
+                name: "张三".into(),
+                role: "主角".into(),
+                avatar: "https://example.com/a.jpg".into(),
+                id: "99".into(),
+                encrypted_id: "enc99".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let rich_json = serde_json::to_value(&rich).unwrap();
+        assert_eq!(rich_json["author"], "佚名");
+        assert_eq!(rich_json["authorId"], "u123");
+        assert_eq!(rich_json["originalBook"], "改编自番茄小说《万妖图录传》");
+        assert_eq!(rich_json["bookId"], "7544766518324644889");
+        assert_eq!(rich_json["cast"][0]["name"], "张三");
+        assert_eq!(rich_json["cast"][0]["role"], "主角");
+        assert_eq!(rich_json["cast"][0]["id"], "99");
+        assert_eq!(rich_json["cast"][0]["encryptedId"], "enc99");
+    }
+
+    #[test]
+    fn probe_image_meta_parses_png_gif_and_jpeg() {
+        // Minimal 32x48 PNG signature + IHDR chunk
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&32u32.to_be_bytes());
+        png.extend_from_slice(&48u32.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0]);
+        assert_eq!(probe_image_meta(&png, "image/png"), (32, 48, "png"));
+
+        // Minimal 120x80 GIF89a header
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&120u16.to_le_bytes());
+        gif.extend_from_slice(&80u16.to_le_bytes());
+        assert_eq!(probe_image_meta(&gif, "image/gif"), (120, 80, "gif"));
+
+        // Minimal JPEG with SOF0 frame (64x96, 3 components, seg_len=17)
+        let jpeg = [
+            0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x60, 0x00, 0x40, 0x03, 0x01, 0x22,
+            0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xFF, 0xD9,
+        ];
+        assert_eq!(probe_image_meta(&jpeg, "image/jpeg"), (64, 96, "jpeg"));
+    }
+
+    #[test]
+    fn normalize_comment_images_strips_extra_fields_and_fills_defaults() {
+        let raw = vec![serde_json::json!({
+            "web_uri": "tos-cn-i-foo/bar",
+            "url": "https://p3-novel.byteimg.com/tos-cn-i-foo/bar",
+            "width": 0,
+            "height": 0,
+            "format": "",
+            "image_type": 1
+        })];
+        let norm = normalize_comment_images(&raw);
+        assert_eq!(norm.len(), 1);
+        assert_eq!(norm[0]["web_uri"], "tos-cn-i-foo/bar");
+        assert!(norm[0].get("url").is_none());
+        assert_eq!(norm[0]["width"], 1);
+        assert_eq!(norm[0]["height"], 1);
+        assert_eq!(norm[0]["format"], "jpeg");
+        assert_eq!(norm[0]["image_type"], 1);
+    }
+
+    #[test]
+    fn parse_celebrity_obj_handles_ugc_user_info_and_groups() {
+        let ugc = serde_json::json!({
+            "user_id": "1001",
+            "base_info": {
+                "user_name": "百花宗主",
+                "user_avatar": "https://p6-novel-sign.byteimg.com/novel-pic/704b27826fcf801bcbd8be8ef2d81fae~tplv-resize:200:0.heic?x=1",
+                "actor_id": 0,
+                "actor_id_str": "75999",
+                "encode_user_id": "enc_u_1001",
+                "description": "主创简介"
+            },
+            "user_expand": {
+                "sub_title_list": [{"text": "主演 · 百花宗主"}],
+                "actor_schema": "sslocal://celebrity?encrypted_celebrity_id=enc_from_schema"
+            }
+        });
+        let m = parse_celebrity_obj(&ugc, "特邀").unwrap();
+        assert_eq!(m.name, "百花宗主");
+        assert_eq!(m.role, "主演 · 百花宗主");
+        assert_eq!(
+            m.avatar,
+            "https://p3-novel.byteimg.com/img/novel-pic/704b27826fcf801bcbd8be8ef2d81fae~tplv-noop.jpeg"
+        );
+        assert_eq!(m.id, "75999");
+        assert_eq!(m.encrypted_id, "enc_u_1001");
+        assert_eq!(m.intro, "主创简介");
+
+        let fallback_enc = serde_json::json!({
+            "base_info": {
+                "user_name": "将月初",
+                "actor_id": 0,
+                "user_id": "2002"
+            },
+            "user_expand": {
+                "actor_schema": "dragonread://actor?sec_uid=sec_9988"
+            }
+        });
+        let m2 = parse_celebrity_obj(&fallback_enc, "导演").unwrap();
+        assert_eq!(m2.name, "将月初");
+        assert_eq!(m2.role, "导演");
+        assert_eq!(m2.id, "2002");
+        assert_eq!(m2.encrypted_id, "sec_9988");
+    }
+}
+
+fn first_nonzero_val_str(vals: &[&Value]) -> String {
+    for v in vals {
+        let s = jstr(v);
+        let t = s.trim();
+        if !t.is_empty() && t != "0" {
+            return t.to_string();
+        }
+    }
+    String::new()
+}
+
+fn extract_encrypted_id_from_schema(schema: &str) -> String {
+    let s = schema.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    if let Ok(u) = url::Url::parse(s) {
+        for (k, v) in u.query_pairs() {
+            if matches!(
+                k.as_ref(),
+                "encrypted_celebrity_id" | "sec_uid" | "sec_user_id" | "encode_user_id"
+            ) && !v.trim().is_empty()
+            {
+                return v.trim().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn parse_celebrity_obj(raw: &Value, default_role: &str) -> Option<CastMember> {
+    let ce = if raw["celebrity_info"].is_object() {
+        &raw["celebrity_info"]
+    } else if raw["user_info"].is_object() {
+        &raw["user_info"]
+    } else {
+        raw
+    };
+    let base = &ce["base_info"];
+    let exp = &ce["user_expand"];
+    let extra = &ce["expand_extra"];
+
+    let name = first_val_str(&[
+        &ce["nickname"],
+        &ce["name"],
+        &ce["user_name"],
+        &base["user_name"],
+        &exp["real_name"],
+        &exp["pen_name"],
+        &raw["nickname"],
+        &raw["name"],
+    ]);
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+
+    let first_sub = exp["sub_title_list"]
+        .as_array()
+        .and_then(|arr| arr.first())
+        .map(|it| {
+            first_val_str(&[&it["text"], &it["title"], &it["name"], &it["desc"], it])
+        })
+        .unwrap_or_default();
+
+    let mut role = first_val_str(&[
+        &ce["role_name"],
+        &ce["character_name"],
+        &ce["role"],
+        &exp["sub_title_info"],
+        &Value::String(first_sub),
+        &extra["role_name"],
+        &extra["character_name"],
+        &extra["role"],
+        &ce["desc"],
+        &raw["role_name"],
+        &raw["character_name"],
+        &raw["role"],
+    ]);
+    if role.trim().is_empty() {
+        role = default_role.trim().to_string();
+    }
+
+    let raw_avatar = first_val_str(&[
+        &ce["avatar_url"],
+        &ce["avatar"],
+        &base["user_avatar"],
+        &base["expand_user_avatar"],
+        &raw["avatar_url"],
+        &raw["avatar"],
+    ]);
+    let avatar = if raw_avatar.trim().is_empty() {
+        String::new()
+    } else {
+        img_url(&raw_avatar)
+    };
+
+    let id = first_nonzero_val_str(&[
+        &ce["celebrity_id"],
+        &base["actor_id_str"],
+        &base["actor_id"],
+        &exp["comic_celebrity_id"],
+        &ce["user_id"],
+        &base["user_id"],
+        &base["biz_user_id"],
+        &ce["id"],
+        &raw["celebrity_id"],
+        &raw["user_id"],
+    ]);
+
+    let mut encrypted_id = first_val_str(&[
+        &ce["encrypted_celebrity_id"],
+        &ce["sec_user_id"],
+        &ce["encrypted_id"],
+        &base["encode_user_id"],
+        &base["douyin_sec_uid"],
+        &raw["encrypted_celebrity_id"],
+    ]);
+    if encrypted_id.trim().is_empty() {
+        let schema = first_val_str(&[&exp["actor_schema"], &ce["actor_schema"], &raw["actor_schema"]]);
+        encrypted_id = extract_encrypted_id_from_schema(&schema);
+    }
+
+    let intro = first_val_str(&[&ce["intro"], &ce["description"], &base["description"], &raw["intro"]]);
+    Some(CastMember {
+        name,
+        role: role.trim().to_string(),
+        avatar,
+        id: id.trim().to_string(),
+        encrypted_id: encrypted_id.trim().to_string(),
+        intro: intro.trim().to_string(),
+    })
+}
+
+fn normalize_comment_images(images: &[Value]) -> Vec<Value> {
+    images
+        .iter()
+        .filter_map(|it| {
+            let web_uri = first_val_str(&[&it["web_uri"], &it["uri"], &it["url"]]);
+            if web_uri.trim().is_empty() {
+                return None;
+            }
+            let w = (jnum(&it["width"]) as i64).max(1);
+            let h = (jnum(&it["height"]) as i64).max(1);
+            let fmt = {
+                let f = jstr(&it["format"]);
+                if f.trim().is_empty() {
+                    "jpeg".to_string()
+                } else {
+                    f.trim().to_ascii_lowercase()
+                }
+            };
+            let itype = {
+                let t = jnum(&it["image_type"]) as i64;
+                if t > 0 { t } else { 1 }
+            };
+            Some(serde_json::json!({
+                "web_uri": web_uri,
+                "width": w,
+                "height": h,
+                "format": fmt,
+                "image_type": itype,
+            }))
+        })
+        .collect()
+}
+
+fn probe_image_meta(bytes: &[u8], mime: &str) -> (i64, i64, &'static str) {
+    if bytes.len() >= 24
+        && bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+        && &bytes[12..16] == b"IHDR"
+    {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]) as i64;
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]) as i64;
+        return (w, h, "png");
+    }
+    if bytes.len() >= 10 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        let w = u16::from_le_bytes([bytes[6], bytes[7]]) as i64;
+        let h = u16::from_le_bytes([bytes[8], bytes[9]]) as i64;
+        return (w, h, "gif");
+    }
+    if bytes.len() >= 30 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        if &bytes[12..16] == b"VP8X" {
+            let w = (u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]) + 1) as i64;
+            let h = (u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]) + 1) as i64;
+            return (w, h, "webp");
+        }
+        if &bytes[12..16] == b"VP8L" && bytes.len() >= 25 {
+            let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+            let w = ((bits & 0x3FFF) + 1) as i64;
+            let h = (((bits >> 14) & 0x3FFF) + 1) as i64;
+            return (w, h, "webp");
+        }
+        if &bytes[12..16] == b"VP8 " {
+            let w = (u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF) as i64;
+            let h = (u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF) as i64;
+            return (w, h, "webp");
+        }
+        return (0, 0, "webp");
+    }
+    if bytes.len() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        let mut i = 2usize;
+        while i + 3 < bytes.len() {
+            if bytes[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            while i < bytes.len() && bytes[i] == 0xFF {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let marker = bytes[i];
+            i += 1;
+            if marker == 0xD8 || marker == 0xD9 || marker == 0x00 || (0xD0..=0xD7).contains(&marker) {
+                continue;
+            }
+            if marker == 0xDA || i + 1 >= bytes.len() {
+                break;
+            }
+            let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+            if seg_len < 2 || i + seg_len > bytes.len() {
+                break;
+            }
+            if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF)
+                && seg_len >= 7
+            {
+                let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as i64;
+                let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as i64;
+                return (w, h, "jpeg");
+            }
+            i += seg_len;
+        }
+        return (0, 0, "jpeg");
+    }
+    let m = mime.to_ascii_lowercase();
+    let fmt = if m.contains("png") {
+        "png"
+    } else if m.contains("webp") {
+        "webp"
+    } else if m.contains("gif") {
+        "gif"
+    } else {
+        "jpeg"
+    };
+    (0, 0, fmt)
 }

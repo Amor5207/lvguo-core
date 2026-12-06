@@ -1,0 +1,4 @@
+module LvguoCore {
+    header "lvguo_core.h"
+    export *
+}

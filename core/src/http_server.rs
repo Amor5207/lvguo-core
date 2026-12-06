@@ -148,7 +148,7 @@ async fn read_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>, Str
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim().to_string();
             if key == "content-length" {
-                content_len = val.parse::<usize>().unwrap_or(0).min(8 * 1024 * 1024);
+                content_len = val.parse::<usize>().unwrap_or(0).min(12 * 1024 * 1024);
             }
             headers.insert(key, val);
         }
@@ -307,6 +307,8 @@ fn is_spa_route(p: &str) -> bool {
         || p == "/mine"
         || p.starts_with("/mine/")
         || p.starts_with("/detail/")
+        || p == "/creator"
+        || p.starts_with("/creator/")
         || p == "/play"
         || p == "/settings"
         || p == "/search"
@@ -461,6 +463,39 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
             .await
             .map_err(map_err)?,
         )),
+        ("GET", "/api/creator/works") => Ok((
+            200,
+            core.dispatch_session(
+                sid,
+                "creator.works",
+                json!({
+                    "id": qstr("id"),
+                    "encryptedId": qstr("encryptedId"),
+                    "name": qstr("name"),
+                    "kind": qstr("kind"),
+                    "page": qstr("page").parse::<i64>().unwrap_or(1),
+                }),
+            )
+            .await
+            .map_err(map_err)?,
+        )),
+        ("GET", "/api/creator/profile") => Ok((
+            200,
+            core.dispatch_session(
+                sid,
+                "creator.profile",
+                json!({
+                    "id": qstr("id"),
+                    "encryptedId": qstr("encryptedId"),
+                    "name": qstr("name"),
+                    "kind": qstr("kind"),
+                    "role": qstr("role"),
+                    "avatar": qstr("avatar"),
+                }),
+            )
+            .await
+            .map_err(map_err)?,
+        )),
         ("GET", "/api/seasons") => {
             let res = core
                 .dispatch_session(
@@ -565,7 +600,13 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
                     }
                 }
             };
-            let all_flag = matches!(qstr("all").as_str(), "1" | "true");
+            let cursor = qstr("cursor");
+            let all_raw = qstr("all");
+            let all_flag = if all_raw.is_empty() {
+                cursor.trim().is_empty()
+            } else {
+                !matches!(all_raw.as_str(), "0" | "false")
+            };
             let raw = core
                 .dispatch_session(
                     sid,
@@ -576,7 +617,7 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
                         "startMs": start_ms,
                         "durationMs": duration_ms,
                         "count": qint("count"),
-                        "cursor": qstr("cursor"),
+                        "cursor": cursor,
                         "all": all_flag,
                     }),
                 )
@@ -768,6 +809,42 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
             200,
             core.dispatch_session(sid, "download.open", body_json(req)).await.map_err(map_err)?,
         )),
+        ("POST", "/api/download/merge") | ("POST", "/api/downloads/merge") => Ok((
+            200,
+            core.dispatch_session(sid, "download.merge", body_json(req)).await.map_err(map_err)?,
+        )),
+        ("GET", "/api/share/resolve") => {
+            let q = {
+                let raw = qstr("q");
+                if raw.is_empty() { qstr("url") } else { raw }
+            };
+            let res = core
+                .dispatch_session(sid, "share.resolve", json!({ "q": q }))
+                .await
+                .map_err(map_err)?;
+            Ok((200, res))
+        }
+        ("GET", "/api/dns/probe") => {
+            let res = core
+                .dispatch_session(sid, "dns.probe", json!({ "host": qstr("host") }))
+                .await
+                .map_err(map_err)?;
+            Ok((200, res))
+        }
+        ("GET", "/api/dns/config") => {
+            let res = core
+                .dispatch_session(sid, "dns.config", json!({}))
+                .await
+                .map_err(map_err)?;
+            Ok((200, res))
+        }
+        ("POST", "/api/dns/config") => {
+            let res = core
+                .dispatch_session(sid, "dns.config", body_json(req))
+                .await
+                .map_err(map_err)?;
+            Ok((200, res))
+        }
         ("GET", "/api/core/update") => Ok((
             200,
             core.dispatch_session(sid, "core.update.status", json!({})).await.map_err(map_err)?,

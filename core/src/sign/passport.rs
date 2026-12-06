@@ -281,6 +281,21 @@ fn passport_proto_version(
     f13: &[u8],
     version: &str,
 ) -> Vec<u8> {
+    let query_values: HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes())
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    let value = |key: &str, fallback: &str| -> String {
+        query_values
+            .get(key)
+            .filter(|value| !value.is_empty())
+            .cloned()
+            .unwrap_or_else(|| fallback.to_string())
+    };
+    let device_type = value("device_type", "25053RT47C");
+    let device_brand = value("device_brand", "Redmi");
+    let manufacturer = value("device_manufacturer", "Xiaomi");
+    let os_version = value("os_version", "16");
+    let os_api = value("os_api", "36").parse::<i64>().unwrap_or(36);
     let mut device = Proto::new();
     device.sint(1, 1);
     device.sint(2, 2);
@@ -309,9 +324,9 @@ fn passport_proto_version(
     {
         device.float(i as i32 + 16, *x);
     }
-    device.text(22, "16");
+    device.text(22, &os_version);
     device.sint(23, 41);
-    device.sint(24, 36);
+    device.sint(24, os_api);
     for i in 25..=28 {
         let mut n = 1728388016635i64;
         if i == 28 {
@@ -320,19 +335,16 @@ fn passport_proto_version(
         device.sint(i, n);
     }
     device.sint(29, -1);
-    for (i, x) in [
-        "25053RT47C",
-        "Redmi",
-        "25053RT47C",
-        "25053RT47C",
-        "Redmi",
-        "Redmi",
-        "Redmi",
-    ]
-    .iter()
-    .enumerate()
-    {
-        device.text(i as i32 + 30, x);
+    for (field, value) in [
+        (30, &device_type),
+        (31, &device_brand),
+        (32, &device_type),
+        (33, &device_type),
+        (34, &manufacturer),
+        (35, &device_brand),
+        (36, &device_brand),
+    ] {
+        device.text(field, value);
     }
     device.sint(38, 31);
 

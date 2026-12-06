@@ -1,8 +1,8 @@
 use crate::sign::passport::{protocol_random, sign_passport_request_version};
-use crate::sign::{encode_params, md5_bytes, rand_f64, set_param, sign_v3, Params, APP_UA};
+use crate::sign::{encode_params, md5_bytes, rand_f64, set_param, sign_v3, Params};
 use crate::upstream::device::{
     do_request, img_url, is_digits, jnum, jstr, now_ms, nz, DeviceStore, HttpResp, UserJar,
-    APP_HOST, VERSION_NAME,
+    APP_HOST,
 };
 use chrono::{Datelike, FixedOffset, TimeZone, Timelike};
 use reqwest::Client;
@@ -12,8 +12,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub const SUBSCRIBE_HOST: &str = "https://reading.snssdk.com";
-const APP_VERSION_CODE: &str = "74332";
-const MINI_REEL_SINGLE_UA: &str = "com.phoenix.read/73932 (Linux; U; Android 14; zh_CN; 23127PN0CC; Build/UKQ1.230804.001; Cronet/TTNetVersion:8d40f833 2026-03-03 QuicVersion:21ac1950 2025-11-18)";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -115,25 +113,28 @@ impl Account {
 
     pub async fn params(&self) -> Result<Params, String> {
         let dev = self.devices.get().await?;
+        let profile = self.devices.profile();
         let mut p = vec![
             ("aid".into(), "8662".into()),
             ("app_name".into(), "novelread".into()),
             ("device_platform".into(), "android".into()),
-            ("device_type".into(), "PGT-AN10".into()),
-            ("device_brand".into(), "HONOR".into()),
-            ("channel".into(), "update_64".into()),
-            ("version_code".into(), "74332".into()),
-            ("version_name".into(), VERSION_NAME.into()),
-            ("manifest_version_code".into(), "74332".into()),
-            ("update_version_code".into(), "74332".into()),
-            ("pv_player".into(), "74332".into()),
+            ("device_type".into(), profile.device_type.clone()),
+            ("device_brand".into(), profile.device_brand.clone()),
+            ("device_manufacturer".into(), profile.device_manufacturer.clone()),
+            ("channel".into(), profile.channel.clone()),
+            ("version_code".into(), profile.version_code.clone()),
+            ("version_name".into(), profile.version_name.clone()),
+            ("manifest_version_code".into(), profile.version_code.clone()),
+            ("update_version_code".into(), profile.version_code.clone()),
+            ("pv_player".into(), profile.version_code.clone()),
             ("os".into(), "android".into()),
-            ("os_version".into(), "14".into()),
-            ("os_api".into(), "34".into()),
+            ("os_version".into(), profile.os_version.clone()),
+            ("os_api".into(), profile.os_api.clone()),
             ("ac".into(), "wifi".into()),
             ("language".into(), "zh".into()),
-            ("resolution".into(), "1280*2772".into()),
-            ("dpi".into(), "520".into()),
+            ("resolution".into(), profile.resolution.clone()),
+            ("dpi".into(), profile.dpi.clone()),
+            ("rom_version".into(), profile.rom_version.clone()),
             ("host_abi".into(), "arm64-v8a".into()),
             ("ssmix".into(), "a".into()),
             ("dragon_device_type".into(), "phone".into()),
@@ -158,7 +159,7 @@ impl Account {
 
     fn headers(&self) -> Vec<(String, String)> {
         vec![
-            ("User-Agent".into(), APP_UA.into()),
+            ("User-Agent".into(), self.devices.profile().ua.clone()),
             ("Accept".into(), "application/json; charset=utf-8".into()),
             ("Cookie".into(), self.user.cookie_string()),
         ]
@@ -228,11 +229,12 @@ impl Account {
             None => None,
         };
         let dev = self.devices.get().await?;
+        let profile = self.devices.profile();
         let version = q
             .iter()
             .find(|(k, _)| k == "version_name")
             .map(|(_, v)| v.as_str())
-            .unwrap_or(VERSION_NAME)
+            .unwrap_or(&profile.version_name)
             .to_string();
 
         let base_url = format!("{host}{path}");
@@ -249,9 +251,7 @@ impl Account {
 
         for (k, v) in &mut s.headers {
             if k.eq_ignore_ascii_case("User-Agent") {
-                *v = v
-                    .replacen("/72232 ", &format!("/{APP_VERSION_CODE} "), 1)
-                    .replacen("/71332 ", &format!("/{APP_VERSION_CODE} "), 1);
+                *v = profile.ua.clone();
             }
         }
         let ck = self.user.cookie_string();
@@ -298,12 +298,9 @@ impl Account {
     pub async fn logout_remote(&self) {
         if let Ok(q) = self.params().await {
             let body = b"{}";
-            let h = vec![
-                ("User-Agent".into(), APP_UA.into()),
-                ("Cookie".into(), self.user.cookie_string()),
-                ("Content-Type".into(), "application/json; charset=UTF-8".into()),
-                ("x-ss-stub".into(), hex::encode_upper(md5_bytes(body))),
-            ];
+            let mut h = self.headers();
+            h.push(("Content-Type".into(), "application/json; charset=UTF-8".into()));
+            h.push(("x-ss-stub".into(), hex::encode_upper(md5_bytes(body))));
             let u = format!("{APP_HOST}/passport/user/logout/?{}", encode_params(&q));
             let _ = do_request(&self.http, "POST", &u, &h, Some(body)).await;
         }
@@ -738,28 +735,31 @@ impl Account {
         body: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
         let dev = self.devices.get().await?;
+        let profile = self.devices.profile();
         let raw = serde_json::to_vec(body).map_err(|e| e.to_string())?;
         let mut q = vec![
             ("ac".into(), "wifi".into()),
             ("aid".into(), "8662".into()),
             ("app_name".into(), "novelread".into()),
-            ("channel".into(), "update_64".into()),
-            ("device_brand".into(), "HONOR".into()),
+            ("channel".into(), profile.channel.clone()),
+            ("device_brand".into(), profile.device_brand.clone()),
             ("device_id".into(), dev.id.clone()),
             ("device_platform".into(), "android".into()),
-            ("device_type".into(), "PGT-AN10".into()),
-            ("dpi".into(), "520".into()),
+            ("device_manufacturer".into(), profile.device_manufacturer.clone()),
+            ("device_type".into(), profile.device_type.clone()),
+            ("dpi".into(), profile.dpi.clone()),
             ("iid".into(), dev.iid.clone()),
             ("language".into(), "zh".into()),
-            ("manifest_version_code".into(), "74332".into()),
+            ("manifest_version_code".into(), profile.version_code.clone()),
             ("os".into(), "android".into()),
-            ("os_api".into(), "34".into()),
-            ("os_version".into(), "14".into()),
-            ("resolution".into(), "1280*2772".into()),
+            ("os_api".into(), profile.os_api.clone()),
+            ("os_version".into(), profile.os_version.clone()),
+            ("resolution".into(), profile.resolution.clone()),
+            ("rom_version".into(), profile.rom_version.clone()),
             ("ssmix".into(), "a".into()),
-            ("update_version_code".into(), "74332".into()),
-            ("version_code".into(), "74332".into()),
-            ("version_name".into(), "7.4.3.32".into()),
+            ("update_version_code".into(), profile.version_code.clone()),
+            ("version_code".into(), profile.version_code.clone()),
+            ("version_name".into(), profile.version_name.clone()),
         ];
         if !dev.cdid.is_empty() {
             q.push(("cdid".into(), dev.cdid.clone()));
@@ -769,9 +769,9 @@ impl Account {
         }
         let stamp = now_ms();
         let (query, signed_hdrs) =
-            sign_passport_request_version(&mut q, &raw, stamp, &dev.id, "7.3.5.32")?;
+            sign_passport_request_version(&mut q, &raw, stamp, &dev.id, &profile.version_name)?;
         let mut h: Vec<(String, String)> = signed_hdrs.into_iter().collect();
-        h.push(("User-Agent".into(), MINI_REEL_SINGLE_UA.into()));
+        h.push(("User-Agent".into(), profile.ua.clone()));
         h.push(("Content-Type".into(), "application/json; charset=UTF-8".into()));
         h.push(("Accept".into(), "application/json; charset=utf-8".into()));
         h.push(("Passport-Sdk-Version".into(), "50561".into()));

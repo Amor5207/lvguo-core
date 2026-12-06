@@ -20,6 +20,50 @@ public final class Browse {
 
     private static volatile JSONArray cachedFilterGroups = new JSONArray();
     private static volatile List<String[]> cachedChannels = new ArrayList<>();
+    private static final long DM_CACHE_TTL_MS = 300_000L;
+    private static final long CM_CACHE_TTL_MS = 120_000L;
+    private static final int ENGAGEMENT_CACHE_CAP = 24;
+
+    private static final class CachedJson {
+        final JSONObject data;
+        final long atMs;
+        CachedJson(JSONObject data, long atMs) { this.data = data; this.atMs = atMs; }
+    }
+
+    private static final java.util.Map<String, CachedJson> engagementCache =
+            new java.util.LinkedHashMap<String, CachedJson>(ENGAGEMENT_CACHE_CAP, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, CachedJson> eldest) {
+                    return size() > ENGAGEMENT_CACHE_CAP;
+                }
+            };
+
+    private static JSONObject getEngagementCached(String key, long ttlMs) {
+        synchronized (engagementCache) {
+            CachedJson hit = engagementCache.get(key);
+            if (hit != null && System.currentTimeMillis() - hit.atMs < ttlMs) {
+                return hit.data;
+            }
+            if (hit != null) engagementCache.remove(key);
+            return null;
+        }
+    }
+
+    private static void putEngagementCached(String key, JSONObject data) {
+        if (data == null) return;
+        synchronized (engagementCache) {
+            engagementCache.put(key, new CachedJson(data, System.currentTimeMillis()));
+        }
+    }
+
+    /** 预热指定剧集的弹幕（仅开启弹幕时）与首屏评论（严格独立缓存，绝不混入弹幕）。 */
+    public static void preloadEngagement(String id, String episodeId, int durationSec, boolean includeDanmaku) {
+        if (id == null || id.isEmpty() || episodeId == null || episodeId.isEmpty()) return;
+        if (includeDanmaku) {
+            try { danmaku(id, episodeId, durationSec); } catch (Exception ignored) {}
+        }
+        try { comments(id, episodeId, 0); } catch (Exception ignored) {}
+    }
 
     public static final class Result {
         public final List<Series> items = new ArrayList<>();
@@ -131,12 +175,17 @@ public final class Browse {
 
     /** 拉取分集原生时间轴弹幕（TV 端只读，返回 items 含 text/offsetMs/likes）。 */
     public static JSONObject danmaku(String id, String episodeId, int durationSec) throws Exception {
+        String key = "dm|" + (id == null ? "" : id) + "|" + (episodeId == null ? "" : episodeId);
+        JSONObject hit = getEngagementCached(key, DM_CACHE_TTL_MS);
+        if (hit != null) return hit;
         JSONObject p = new JSONObject()
                 .put("id", id == null ? "" : id)
                 .put("vid", episodeId == null ? "" : episodeId)
                 .put("durationMs", durationSec > 0 ? (long) durationSec * 1000L : 0L)
                 .put("all", true);
-        return CoreBridge.call("danmaku", p);
+        JSONObject res = CoreBridge.call("danmaku", p);
+        if (res != null) putEngagementCached(key, res);
+        return res;
     }
 
     public static JSONObject comments(String id, int offset) throws Exception {
@@ -144,10 +193,16 @@ public final class Browse {
     }
 
     public static JSONObject comments(String id, String episodeId, int offset) throws Exception {
+        int off = Math.max(0, offset);
+        String key = off == 0 ? ("cm|" + (id == null ? "" : id) + "|" + (episodeId == null ? "" : episodeId)) : null;
+        if (key != null) {
+            JSONObject hit = getEngagementCached(key, CM_CACHE_TTL_MS);
+            if (hit != null) return hit;
+        }
         JSONObject p = new JSONObject()
                 .put("id", id == null ? "" : id)
                 .put("vid", episodeId == null ? "" : episodeId)
-                .put("offset", Math.max(0, offset));
+                .put("offset", off);
         JSONObject res = CoreBridge.call("comments", p);
         JSONArray src = res.optJSONArray("items");
         JSONArray mapped = new JSONArray();
@@ -174,6 +229,7 @@ public final class Browse {
         int next = res.optInt("next_offset", offset + mapped.length());
         out.put("next_offset", next);
         out.put("has_more", res.optBoolean("has_more", false));
+        if (key != null) putEngagementCached(key, out);
         return out;
     }
 

@@ -474,6 +474,45 @@ pub fn default_api_configs() -> HashMap<String, ApiEndpointConfig> {
         },
     );
 
+    m.insert(
+        "celebrity_list".into(),
+        ApiEndpointConfig {
+            method: "GET".into(),
+            host: primary.clone(),
+            backup_host: backup.clone(),
+            path: "/reading/user/celebrity/list/v1/".into(),
+            sign: "v5".into(),
+            query: HashMap::new(),
+            body: None,
+        },
+    );
+
+    m.insert(
+        "celebrity_homepage".into(),
+        ApiEndpointConfig {
+            method: "GET".into(),
+            host: primary.clone(),
+            backup_host: backup.clone(),
+            path: "/reading/user/celebrity/homepage/v1/".into(),
+            sign: "v5".into(),
+            query: HashMap::new(),
+            body: None,
+        },
+    );
+
+    m.insert(
+        "celebrity_works".into(),
+        ApiEndpointConfig {
+            method: "GET".into(),
+            host: primary.clone(),
+            backup_host: backup.clone(),
+            path: "/reading/user/celebrity/works/v1/".into(),
+            sign: "v5".into(),
+            query: HashMap::new(),
+            body: None,
+        },
+    );
+
     m
 }
 
@@ -529,6 +568,26 @@ pub fn current_target_id() -> &'static str {
     {
         "android-armeabi-v7a"
     }
+    #[cfg(all(target_env = "ohos", target_arch = "aarch64"))]
+    {
+        "ohos-arm64-v8a"
+    }
+    #[cfg(all(target_env = "ohos", target_arch = "x86_64"))]
+    {
+        "ohos-x86_64"
+    }
+    #[cfg(all(target_os = "ios", target_arch = "aarch64", not(target_abi = "sim")))]
+    {
+        "ios-aarch64"
+    }
+    #[cfg(all(target_os = "ios", target_arch = "aarch64", target_abi = "sim"))]
+    {
+        "ios-aarch64-sim"
+    }
+    #[cfg(all(target_os = "ios", target_arch = "x86_64"))]
+    {
+        "ios-x86_64-sim"
+    }
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
         "windows-x86_64"
@@ -545,40 +604,44 @@ pub fn current_target_id() -> &'static str {
     {
         "macos-x86_64"
     }
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos"), target_arch = "x86_64"))]
     {
         "linux-x86_64"
     }
-    #[cfg(all(target_os = "linux", target_arch = "x86"))]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos"), target_arch = "x86"))]
     {
         "linux-x86"
     }
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos"), target_arch = "aarch64"))]
     {
         "linux-aarch64"
     }
-    #[cfg(all(target_os = "linux", target_arch = "arm"))]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos"), target_arch = "arm"))]
     {
         "linux-armv7"
     }
     #[cfg(not(any(
         all(target_os = "android", target_arch = "aarch64"),
         all(target_os = "android", target_arch = "arm"),
+        all(target_env = "ohos", target_arch = "aarch64"),
+        all(target_env = "ohos", target_arch = "x86_64"),
+        all(target_os = "ios", target_arch = "aarch64"),
+        all(target_os = "ios", target_arch = "x86_64"),
         all(target_os = "windows", target_arch = "x86_64"),
         all(target_os = "windows", target_arch = "x86"),
         all(target_os = "macos", target_arch = "aarch64"),
         all(target_os = "macos", target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "x86"),
-        all(target_os = "linux", target_arch = "aarch64"),
-        all(target_os = "linux", target_arch = "arm"),
+        all(target_os = "linux", not(target_env = "ohos"), target_arch = "x86_64"),
+        all(target_os = "linux", not(target_env = "ohos"), target_arch = "x86"),
+        all(target_os = "linux", not(target_env = "ohos"), target_arch = "aarch64"),
+        all(target_os = "linux", not(target_env = "ohos"), target_arch = "arm"),
     )))]
     {
         "unknown"
     }
 }
 
-/// 当前平台对应的单文件动态库标准文件名。
+/// 当前平台对应的单文件动态库（或 iOS 静态库）标准文件名。
 pub fn core_library_filename() -> &'static str {
     #[cfg(target_os = "windows")]
     {
@@ -588,7 +651,11 @@ pub fn core_library_filename() -> &'static str {
     {
         "liblvguo_core.dylib"
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "ios")]
+    {
+        "liblvguo_core.a"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "ios")))]
     {
         "liblvguo_core.so"
     }

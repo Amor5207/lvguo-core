@@ -717,7 +717,20 @@ pub fn sm3(data: &[u8]) -> [u8; 32] {
 }
 
 #[allow(clippy::excessive_precision)]
-fn device_proto(device_id: &str) -> Vec<u8> {
+fn device_proto(device_id: &str, values: &[(String, String)]) -> Vec<u8> {
+    let value = |key: &str, fallback: &str| -> String {
+        let value = get_param(values, key);
+        if value.is_empty() {
+            fallback.to_string()
+        } else {
+            value.to_string()
+        }
+    };
+    let device_type = value("device_type", "25053RT47C");
+    let device_brand = value("device_brand", "Redmi");
+    let manufacturer = value("device_manufacturer", "Xiaomi");
+    let os_version = value("os_version", "16");
+    let os_api = value("os_api", "36").parse::<i64>().unwrap_or(36);
     let mut p = ProtoBuf::new();
     p.sint(1, 1)
         .sint(2, 2)
@@ -739,21 +752,21 @@ fn device_proto(device_id: &str) -> Vec<u8> {
         .flt(19, 3.467449188232422)
         .flt(20, 255.1754913330078)
         .flt(21, 42.17544174194336)
-        .str(22, "16")
+        .str(22, &os_version)
         .sint(23, 41)
-        .sint(24, 36)
+        .sint(24, os_api)
         .sint(25, 1728388016635)
         .sint(26, 1728388016635)
         .sint(27, 1728388016635)
         .sint(28, 1728388016637)
         .sint(29, -1)
-        .str(30, "25053RT47C")
-        .str(31, "Redmi")
-        .str(32, "25053RT47C")
-        .str(33, "25053RT47C")
-        .str(34, "Xiaomi")
-        .str(35, "Redmi")
-        .str(36, "Redmi")
+        .str(30, &device_type)
+        .str(31, &device_brand)
+        .str(32, &device_type)
+        .str(33, &device_type)
+        .str(34, &manufacturer)
+        .str(35, &device_brand)
+        .str(36, &device_brand)
         .sint(38, 31);
     p.into_bytes()
 }
@@ -767,11 +780,13 @@ pub fn u32rand(random: &mut dyn FnMut() -> f64) -> u32 {
     ((random() * 4294967296.0) as u64 & 0xFFFFFFFF) as u32
 }
 
+#[allow(clippy::too_many_arguments)]
 fn medusa(
     raw_url: &str,
     body: Option<&[u8]>,
     ts: u32,
     device_id: &str,
+    values: &[(String, String)],
     version: &str,
     clock_ms: i64,
     random: &mut dyn FnMut() -> f64,
@@ -805,7 +820,7 @@ fn medusa(
         .sint(5, 7)
         .str(6, "v04.06.04.03-bugfix")
         .sint(7, env_pid)
-        .bytes(12, &device_proto(device_id))
+        .bytes(12, &device_proto(device_id, values))
         .bytes(13, &sub13_b)
         .str(14, version);
     let env_b = env.into_bytes();
@@ -913,7 +928,7 @@ pub fn sign_v3(
         }
         let u = format!("{base}?{query}");
         let rnd = (random() * 65536.0) as u32;
-        let med = medusa(&u, body, ts, device_id, version, now_ms, random)?;
+        let med = medusa(&u, body, ts, device_id, &merged, version, now_ms, random)?;
         let aid = {
             let a = get_param(&merged, "aid");
             if a.is_empty() { "8662" } else { a }

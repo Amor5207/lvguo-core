@@ -1,3 +1,4 @@
+use crate::config::{default_device_profile, DeviceProfile};
 use crate::sign::passport::{protocol_random, sign_passport_request_version};
 use crate::sign::{b64_decode, encode_params, set_param, Params};
 use crate::upstream::device::{
@@ -14,7 +15,6 @@ const QR_BASE: &str = "https://hongguoduanju.com";
 const WEB_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
 const PASSPORT_API: &str = "https://api5-normal-lq.fqnovel.com";
 const PASSPORT_DEVICE_API: &str = "https://log.snssdk.com";
-const DEFAULT_HONGGUO_UA: &str = "com.phoenix.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -218,6 +218,7 @@ pub struct PhoneMfa {
 pub struct PhoneLogin {
     http: Client,
     device: Device,
+    profile: DeviceProfile,
     cookies: HashMap<String, String>,
     token: String,
     phone: String,
@@ -242,28 +243,29 @@ fn xor5(s: &str) -> String {
     hex::encode(b)
 }
 
-fn passport_query(dev: &Device) -> Params {
+fn passport_query(dev: &Device, profile: &DeviceProfile) -> Params {
     let mut q = vec![
         ("ac".into(), "wifi".into()),
         ("aid".into(), "8662".into()),
         ("app_name".into(), "novelread".into()),
-        ("channel".into(), "update_64".into()),
-        ("device_brand".into(), "Redmi".into()),
+        ("channel".into(), profile.channel.clone()),
+        ("device_brand".into(), profile.device_brand.clone()),
+        ("device_manufacturer".into(), profile.device_manufacturer.clone()),
         ("device_id".into(), dev.id.clone()),
         ("device_platform".into(), "android".into()),
-        ("device_type".into(), "25053RT47C".into()),
-        ("dpi".into(), "520".into()),
+        ("device_type".into(), profile.device_type.clone()),
+        ("dpi".into(), profile.dpi.clone()),
         ("iid".into(), dev.iid.clone()),
         ("language".into(), "zh".into()),
-        ("manifest_version_code".into(), "73532".into()),
+        ("manifest_version_code".into(), profile.version_code.clone()),
         ("os".into(), "android".into()),
-        ("os_api".into(), "36".into()),
-        ("os_version".into(), "16".into()),
-        ("resolution".into(), "1280*2772".into()),
+        ("os_api".into(), profile.os_api.clone()),
+        ("os_version".into(), profile.os_version.clone()),
+        ("resolution".into(), profile.resolution.clone()),
         ("ssmix".into(), "a".into()),
-        ("update_version_code".into(), "73532".into()),
-        ("version_code".into(), "73532".into()),
-        ("version_name".into(), "7.3.5.32".into()),
+        ("update_version_code".into(), profile.version_code.clone()),
+        ("version_code".into(), profile.version_code.clone()),
+        ("version_name".into(), profile.version_name.clone()),
     ];
     if !dev.cdid.is_empty() {
         q.push(("cdid".into(), dev.cdid.clone()));
@@ -319,6 +321,26 @@ fn login_failure(p: &serde_json::Value, fallback: &str) -> String {
 impl PhoneLogin {
     pub async fn new() -> Result<Self, String> {
         let http = build_http_client(25);
+        let profile = default_device_profile();
+        let version_code = profile
+            .version_code
+            .parse::<i64>()
+            .map_err(|_| "设备画像版本号无效".to_string())?;
+        let os_api = profile
+            .os_api
+            .parse::<i64>()
+            .map_err(|_| "设备画像系统 API 版本无效".to_string())?;
+        let density_dpi = profile
+            .dpi
+            .parse::<i64>()
+            .map_err(|_| "设备画像 DPI 无效".to_string())?;
+        let display_density = match density_dpi {
+            0..=180 => "mdpi",
+            181..=260 => "hdpi",
+            261..=360 => "xhdpi",
+            361..=540 => "xxhdpi",
+            _ => "xxxhdpi",
+        };
         let cdid = Uuid::new_v4().to_string();
         let clientudid = Uuid::new_v4().to_string();
         let openudid = Uuid::new_v4().simple().to_string()[..16].to_string();
@@ -327,11 +349,11 @@ impl PhoneLogin {
         let payload = serde_json::to_vec(&serde_json::json!({
             "magic_tag": "ss_app_log",
             "header": {
-                "aid": 8662, "access": "wifi", "app_version": "7.3.5.32", "app_version_minor": "", "channel": "update_64",
-                "device_brand": "Redmi", "device_manufacturer": "Redmi", "device_model": "25053RT47C", "device_category": "phone", "device_platform": "android",
-                "os": "Android", "os_api": 36, "os_version": "16", "density_dpi": 520, "display_density": "xxxhdpi", "resolution": "2772x1280",
+                "aid": 8662, "access": "wifi", "app_version": profile.version_name, "app_version_minor": "", "channel": profile.channel,
+                "device_brand": profile.device_brand, "device_manufacturer": profile.device_manufacturer, "device_model": profile.device_type, "device_category": "phone", "device_platform": "android",
+                "os": "Android", "os_api": os_api, "os_version": profile.os_version, "density_dpi": density_dpi, "display_density": display_density, "resolution": profile.resolution_x(),
                 "language": "zh", "timezone": 8, "tz_name": "Asia/Shanghai", "tz_offset": 28800, "region": "CN", "package": "com.phoenix.read",
-                "version_code": 73532, "manifest_version_code": 73532, "update_version_code": 73532, "apk_first_install_time": created,
+                "version_code": version_code, "manifest_version_code": version_code, "update_version_code": version_code, "apk_first_install_time": created,
                 "cdid": cdid, "clientudid": clientudid, "openudid": openudid, "cpu_abi": "arm64-v8a", "display_name": "红果短剧",
                 "sdk_version": "3.7.2", "sdk_target_version": 29, "sdk_flavor": "china", "guest_mode": 0, "is_system_app": 0, "not_request_sender": 0, "oaid_may_support": true,
                 "ipv6_list": [], "sim_serial_number": [],
@@ -356,7 +378,7 @@ impl PhoneLogin {
             egdi: String::new(),
             last_config_time: 0,
         };
-        let mut q: Params = passport_query(&tmp_dev)
+        let mut q: Params = passport_query(&tmp_dev, &profile)
             .into_iter()
             .filter(|(k, _)| k != "device_id" && k != "iid")
             .collect();
@@ -369,7 +391,7 @@ impl PhoneLogin {
         let nonce = protocol_random() as u16;
         let stub = hex::encode(crate::sign::md5_bytes(&body));
         let headers = vec![
-            ("User-Agent".into(), DEFAULT_HONGGUO_UA.into()),
+            ("User-Agent".into(), profile.ua.clone()),
             ("Content-Type".into(), "application/octet-stream;tt-data=a".into()),
             ("Accept".into(), "application/json; charset=utf-8,application/x-protobuf".into()),
             ("Content-Encoding".into(), "gzip".into()),
@@ -423,6 +445,7 @@ impl PhoneLogin {
         let region = cookies.get("store-region").cloned().unwrap_or_default();
         Ok(Self {
             http,
+            profile,
             device: Device {
                 id: did,
                 iid,
@@ -444,9 +467,9 @@ impl PhoneLogin {
     async fn post(&mut self, path: &str, form: &[(&str, &str)]) -> Result<serde_json::Value, String> {
         let body = encode_form(form).into_bytes();
         let stamp = now_ms();
-        let mut q = passport_query(&self.device);
+        let mut q = passport_query(&self.device, &self.profile);
         let (raw, signed_hdrs) =
-            sign_passport_request_version(&mut q, &body, stamp, &self.device.id, "7.3.5.32")?;
+            sign_passport_request_version(&mut q, &body, stamp, &self.device.id, &self.profile.version_name)?;
         let mut h: Vec<(String, String)> = signed_hdrs.into_iter().collect();
         let region = self
             .cookies
@@ -454,7 +477,7 @@ impl PhoneLogin {
             .filter(|s| !s.is_empty())
             .cloned()
             .unwrap_or_else(|| "cn".into());
-        h.push(("User-Agent".into(), DEFAULT_HONGGUO_UA.into()));
+        h.push(("User-Agent".into(), self.profile.ua.clone()));
         h.push(("Accept".into(), "application/json".into()));
         h.push(("X-XS-From-Web".into(), "0".into()));
         h.push(("Sdk-Version".into(), "2".into()));

@@ -84,12 +84,14 @@ public final class TvSettings {
         if (Ui.savedMode() == Ui.MODE_SCHEDULE) themes[3] = "按时间段 · " + Ui.darkWindowLabel();
         JSONObject theme = choice("theme", "界面主题", themes, Ui.savedMode(), null);
         JSONObject rail = toggle("rail_labels", "导航文字", ink.pengfei.lvguo.ui.RootActivity.railLabels(), null);
+        JSONObject focusStyle = choice("playback_focus_style", "选中样式", new String[]{"填充", "描边"},
+                ink.pengfei.lvguo.PlaybackHostActivity.playbackFocusOutline() ? 1 : 0, "仅在播放页面生效");
         // 选了「按时间段」才出现「深色时间段」
         JSONObject look = Ui.savedMode() == Ui.MODE_SCHEDULE
                 ? group("偏好", null, theme,
                         time("dark_start", "深色开始", Ui.darkStart(), Ui.clock(Ui.darkStart()), null),
-                        time("dark_end", "深色结束", Ui.darkEnd(), (Ui.darkEnd() <= Ui.darkStart() ? "次日 " : "") + Ui.clock(Ui.darkEnd()), null), rail)
-                : group("偏好", null, theme, rail);
+                        time("dark_end", "深色结束", Ui.darkEnd(), (Ui.darkEnd() <= Ui.darkStart() ? "次日 " : "") + Ui.clock(Ui.darkEnd()), null), rail, focusStyle)
+                : group("偏好", null, theme, rail, focusStyle);
         java.util.List<Store.Item> historyItems = Store.history();
         java.util.List<String[]> historyFacts = new java.util.ArrayList<>();
         historyFacts.add(new String[]{"看过的剧", historyItems.size() + " 部"});
@@ -207,6 +209,7 @@ public final class TvSettings {
                 break;
             }
             case "rail_labels": e.putBoolean("rail_labels", on).apply(); onTv(ink.pengfei.lvguo.ui.RootActivity::applyRailLabels); break;
+            case "playback_focus_style": e.putInt("playback_focus_style", clamp(i, 2)).apply(); break;
             case "history_clear": Store.clearHistory(); break;
             case "cache_clear":
                 ink.pengfei.lvguo.img.ImageLoader.clearDisk(); ink.pengfei.lvguo.img.ImageLoader.clearMemory();

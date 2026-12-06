@@ -67,7 +67,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private IconView centerToggleIcon;
     private ink.pengfei.lvguo.ui.widget.ProgressTrack timeline;
     private TextView remain;
-    private TextView speedButton,qualityButton,previousButton,nextButton,playButton,rewindButton,forwardButton,loadingDetail;
+    private TextView speedButton,qualityButton,previousButton,nextButton,playButton,loadingDetail;
     private ProgressBar loadingProgress;
     private int bufferedPercent;
     private boolean episodeChromeBefore;
@@ -227,17 +227,15 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
 
         LinearLayout transport=Ui.row(this);transport.setGravity(Gravity.CENTER_VERTICAL);transport.setClipChildren(false);transport.setClipToPadding(false);
         previousButton=addControl(transport,"",IconView.PREVIOUS,false,()->playAt(index-1));
-        rewindButton=addControl(transport,"",IconView.REWIND,false,()->seekBy(-10000));
         playButton=addControl(transport,"",IconView.PAUSE,false,this::togglePause);
-        forwardButton=addControl(transport,"",IconView.FAST_FORWARD,false,()->seekBy(10000));
         nextButton=addControl(transport,"",IconView.NEXT,false,this::nextEpisode);
-        // 图标按钮：44dp 正圆，左右内边距 = (44-20)/2，图标严格居中；播放键与其它键同尺寸
-        for(TextView button:new TextView[]{previousButton,rewindButton,playButton,forwardButton,nextButton}){
+        // 图标按钮：44dp 正圆，左右内边距 = (44-20)/2，图标严格居中；快进退直接走遥控器左右键与进度条
+        for(TextView button:new TextView[]{previousButton,playButton,nextButton}){
             LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)button.getLayoutParams();lp.width=dp(44);lp.height=dp(44);lp.leftMargin=0;lp.rightMargin=dp(10);
             button.setMinHeight(dp(44));button.setMinWidth(dp(44));button.setPadding(dp(12),0,dp(12),0);button.setCompoundDrawablePadding(0);
         }
         transport.addView(new View(this),new LinearLayout.LayoutParams(0,1,1f));
-        previousButton.setContentDescription("上一集");nextButton.setContentDescription("下一集");rewindButton.setContentDescription("快退10秒");forwardButton.setContentDescription("快进10秒");
+        previousButton.setContentDescription("上一集");nextButton.setContentDescription("下一集");
         LinearLayout.LayoutParams transportLp=Ui.lp(-1,dp(48));transportLp.topMargin=dp(8);deck.addView(transport,transportLp);
         LinearLayout tools=transport;
         episodeButton=addControl(tools,"选集",IconView.EPISODES,false,this::openEpisodes);
@@ -260,8 +258,9 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         centerToggle.addView(centerToggleIcon,new FrameLayout.LayoutParams(dp(28),dp(28),Gravity.CENTER));
         centerToggle.setOnClickListener(v->{togglePause();scheduleHide();});
         centerToggle.setOnFocusChangeListener((v,has)->{
-            centerToggle.setBackground(has?Ui.pill(this,Ui.FOCUS_FILL):Ui.roundStroke(this,0x59000000,36,0x40FFFFFF,1));
-            centerToggleIcon.setColor(has?Ui.ON_FOCUS:0xFFFFFFFF);
+            boolean outline=has && playbackFocusOutline();
+            centerToggle.setBackground(has?(outline?Ui.roundStroke(this,0x33000000,36,Ui.PRIMARY,3):Ui.pill(this,Ui.FOCUS_FILL)):Ui.roundStroke(this,0x59000000,36,0x40FFFFFF,1));
+            centerToggleIcon.setColor((has&&!outline)?Ui.ON_FOCUS:0xFFFFFFFF);
             scheduleHide();
         });
         centerToggle.setVisibility(View.GONE);
@@ -333,12 +332,24 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         });
         return button;
     }
+    public static boolean playbackFocusOutline() {
+        return App.prefs().getInt("playback_focus_style", 0) == 1;
+    }
     private void playbackButtonState(TextView button,boolean focus){
-        button.setTextColor(focus?0xFF111113:0xFFFFFFFF);
+        boolean outline=focus && playbackFocusOutline();
+        button.setTextColor((focus&&!outline)?0xFF111113:0xFFFFFFFF);
         Ui.tintIcons(button,button.getCurrentTextColor());
-        button.setBackground(Ui.pill(this,focus?0xFFF5F5F7:0x66000000));
+        button.setBackground(outline?Ui.roundStroke(this,0x44000000,100,Ui.PRIMARY,2):Ui.pill(this,focus?0xFFF5F5F7:0x66000000));
     }
     private void playbackTile(TextView view,boolean focused,boolean selected,int radius){
+        boolean outline=focused && playbackFocusOutline();
+        if(outline){
+            view.setBackground(Ui.roundStroke(this,selected?0x4410B981:0x33000000,radius,Ui.PRIMARY,2));
+            view.setTextColor(0xFFFFFFFF);
+            Ui.tintIcons(view,0xFFFFFFFF);
+            view.setTypeface(null,Typeface.BOLD);
+            return;
+        }
         int fill=focused?0xFFF5F5F7:selected?Ui.PRIMARY:0x22FFFFFF;
         view.setBackground(Ui.round(this,fill,radius));
         // 白色焦点底配深色字；绿色主题色底与深色底统一配白色字与白色图标，和首页风格一致。
@@ -843,11 +854,13 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         preloadTask=preload.submit(()->{
             try {
                 Episode next=knownNext;boolean nextSeason=next==null;
+                String targetSeriesId=id;
                 if(nextSeason){
                     if(!allowNextSeason)return;
                     Repo.Season season=followingSeason(id,detail);if(season==null)return;
                     if(seq!=sequence || destroyed || Thread.currentThread().isInterrupted())return;
                     Repo.Detail following=Repo.detail(season.id);if(following.episodes.isEmpty())return;
+                    targetSeriesId=season.id;
                     next=following.episodes.get(0);
                     preloadEpisodeVid=next.vid;
                 }
@@ -855,6 +868,8 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 Gear gear=pickPlaybackGear(gearsFor(next));
                 if(gear==null || seq!=sequence || destroyed || Thread.currentThread().isInterrupted())return;
                 warmEpisodeStream(next.vid,gear);
+                if(seq!=sequence || destroyed || Thread.currentThread().isInterrupted())return;
+                ink.pengfei.lvguo.net.Browse.preloadEngagement(targetSeriesId,next.vid,next.durationSec,ink.pengfei.lvguo.ui.widget.DanmakuView.enabled());
                 if(seq!=sequence || destroyed || Thread.currentThread().isInterrupted())return;
                 android.util.Log.i("TVPreload","Ready nextSeason="+nextSeason+" episode="+next.index);
                 ui.post(()->{
@@ -907,6 +922,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 Gear gear=pickPlaybackGear(gearsFor(target));
                 if(gear==null || seq!=sequence || destroyed || Thread.currentThread().isInterrupted())return;
                 warmEpisodeStream(target.vid,gear);
+                ink.pengfei.lvguo.net.Browse.preloadEngagement(nextDrama.seriesId,target.vid,target.durationSec,ink.pengfei.lvguo.ui.widget.DanmakuView.enabled());
                 android.util.Log.i("TVPreload","Ready nextDrama="+nextDrama.seriesId+" episode="+target.index+" vid="+target.vid);
             }catch(Exception error){
                 android.util.Log.w("TVPreload","Feed next drama preload failed",error);
@@ -1343,7 +1359,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         if(playButton!=null){playButton.setContentDescription(ended?"重播本集":paused?"播放":"暂停");Ui.icon(playButton,(paused||ended)?IconView.PLAY:IconView.PAUSE,playButton.getCurrentTextColor(),20);}
         centerToggle.setContentDescription(ended?"重播本集":paused?"播放":"暂停");
         centerToggleIcon.setType((paused || ended)?IconView.PLAY:IconView.PAUSE);
-        centerToggleIcon.setColor(centerToggle.hasFocus()?Ui.ON_FOCUS:0xFFFFFFFF);
+        centerToggleIcon.setColor((centerToggle.hasFocus()&&!playbackFocusOutline())?Ui.ON_FOCUS:0xFFFFFFFF);
         paintFeedActions();
     }
     private void seekBy(int delta){
@@ -3114,36 +3130,6 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                     }
                 }
             }catch(Exception error){android.util.Log.w("Danmaku","native danmaku failed",error);}
-            if(found.size()<18){
-                try{
-                    org.json.JSONObject cm=ink.pengfei.lvguo.net.Browse.comments(sid,vid,0);
-                    org.json.JSONArray arr=cm!=null?cm.optJSONArray("comment"):null;
-                    if(arr!=null && arr.length()>0){
-                        java.util.Set<String> seen=new java.util.HashSet<>();
-                        for(Bullet b:found)seen.add(b.text.toLowerCase(Locale.US));
-                        int spanMs=Math.max(30000,Math.min(durSec>0?durSec*1000:120000,120000));
-                        List<Bullet> extra=new ArrayList<>();
-                        for(int n=0;n<arr.length();n++){
-                            org.json.JSONObject row=arr.optJSONObject(n);
-                            String text=ink.pengfei.lvguo.net.Browse.commentText(row).trim();
-                            if(text.length()<2 || text.length()>42)continue;
-                            if(!seen.add(text.toLowerCase(Locale.US)))continue;
-                            long likes=row!=null?Math.max(0L,row.optLong("digg_count",0L)):0L;
-                            extra.add(new Bullet(text,0,likes));
-                        }
-                        int totalExtra=extra.size();
-                        for(int n=0;n<totalExtra;n++){
-                            int off=Math.round((n+0.35f)*(spanMs/(float)Math.max(1,totalExtra)));
-                            Bullet e=extra.get(n);
-                            found.add(new Bullet(e.text,off,e.likes));
-                        }
-                        if(!found.isEmpty()){
-                            java.util.Collections.sort(found,(a,b)->Integer.compare(a.offsetMs,b.offsetMs));
-                            timed=true;
-                        }
-                    }
-                }catch(Exception error){android.util.Log.w("Danmaku","comment pad failed",error);}
-            }
             final boolean isTimed=timed;
             ui.post(()->{
                 if(destroyed || !vid.equals(bulletVid))return;
@@ -3161,7 +3147,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             });
         });
     }
-    /** 按播放位置发弹幕：原生弹幕按 offsetMs 精准投放（仅 likes>0 显示点赞数）；回退评论按间隔铺开。 */
+    /** 按播放位置发弹幕：原生弹幕按 offsetMs 精准投放（仅 likes>0 显示点赞数）。 */
     private void feedDanmaku(int position,int duration){
         if(danmaku==null || bullets.isEmpty() || duration<=0 || !ink.pengfei.lvguo.ui.widget.DanmakuView.enabled())return;
         boolean jumped=position+3000<bulletLastPosition || position-bulletLastPosition>5000;

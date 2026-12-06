@@ -8,6 +8,7 @@
 pub mod cenc;
 pub mod config;
 pub mod downloader;
+pub mod fast_dns;
 pub mod http_server;
 pub mod limiter;
 pub mod media_server;
@@ -232,6 +233,14 @@ pub extern "C" fn lvguo_register_native_player(cb: Option<LvguoNativePlayCallbac
 #[no_mangle]
 pub extern "C" fn lvguo_shutdown() {
     shutdown_core();
+}
+
+/// 让本地媒体服务在原端口重新监听（移动端从后台切回前台时调用）。
+#[no_mangle]
+pub extern "C" fn lvguo_media_revive() {
+    if let Ok(c) = current_core() {
+        c.media_server.revive();
+    }
 }
 
 /// 释放由 `lvguo_init` / `lvguo_call` / `lvguo_start_http` 返回的堆字符串。

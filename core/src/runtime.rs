@@ -5,7 +5,7 @@
 //!   避免多套独立线程池叠加导致额外线程栈内存消耗与调度上下文切换；
 //! - 所有业务动作均通过统一 `dispatch(action, params)` 异步并发执行，C-ABI、JNI 与内嵌 HTTP 共用同一条代码路径。
 
-use crate::config::{CoreInitConfig, UpdateChannelMode, CORE_ABI_VERSION, CORE_VERSION};
+use crate::config::{default_playback_config, CoreInitConfig, UpdateChannelMode, CORE_ABI_VERSION, CORE_VERSION};
 use crate::downloader::DownloadManager;
 use crate::models::{AddDownloadRequest, DownloadActionRequest, DownloadSettings, HostCapabilities};
 use crate::media_server::MediaServer;
@@ -61,6 +61,18 @@ pub struct AppCore {
     my_danmaku_ids: Mutex<HashMap<String, HashSet<String>>>,
     /// 本会话发表的评论 ID 集合（服务端列表不返回「我」标记时用于展示删除入口）。
     my_comment_ids: Mutex<HashMap<String, HashSet<String>>>,
+    /// 已发现的创作者/原著索引（支持按 ID 访问 /creator/:id 主页）。
+    creators: Mutex<HashMap<String, CreatorMeta>>,
+}
+
+#[derive(Debug, Clone)]
+struct CreatorMeta {
+    name: String,
+    kind: String,
+    role: String,
+    avatar: String,
+    encrypted_id: String,
+    intro: String,
 }
 
 static CORE: OnceCell<Mutex<Option<Arc<AppCore>>>> = OnceCell::new();
@@ -185,13 +197,18 @@ pub fn init_core(cfg: CoreInitConfig) -> Result<Arc<AppCore>, String> {
             }
         }
     }
-    let devices = Arc::new(DeviceStore::new(&data_dir, http.clone()));
+    let playback_config = default_playback_config();
+    let devices = Arc::new(DeviceStore::new_with_profile(
+        &data_dir,
+        http.clone(),
+        playback_config.device_profile.clone(),
+    ));
     let user = Arc::new(UserJar::new(&data_dir));
     let updater = CoreUpdater::new(&data_dir, http.clone(), cfg.update_mode, &cfg.custom_update_url);
     updater.start_background(rt.handle());
 
     let account = Account::new(&data_dir, http.clone(), devices.clone(), user.clone());
-    let content = Content::new(http.clone(), devices.clone());
+    let content = Content::new_with_config(http.clone(), devices.clone(), playback_config);
     let downloader = DownloadManager::new_with_mode(
         data_dir.clone(),
         content.clone(),
@@ -241,6 +258,7 @@ pub fn init_core(cfg: CoreInitConfig) -> Result<Arc<AppCore>, String> {
         last_heartbeat_at: Mutex::new(0),
         my_danmaku_ids: Mutex::new(HashMap::new()),
         my_comment_ids: Mutex::new(HashMap::new()),
+        creators: Mutex::new(HashMap::new()),
     });
 
     // 提前预热设备身份、推荐首页；已登录用户顺便对齐脏进度，消除首屏冷启动卡顿
@@ -471,6 +489,8 @@ impl AppCore {
             "suggest" => self.act_suggest(acct, &params).await,
             "detail" => self.act_detail(acct, &params).await,
             "seasons" => self.act_seasons(acct, &params).await,
+            "creator.works" => self.act_creator_works(acct, &params).await,
+            "creator.profile" => self.act_creator_profile(acct, &params).await,
             "comments" => self.act_comments(sid, acct, &params).await,
             "comments.send" => self.act_comment_send(sid, acct, &params).await,
             "comments.like" => self.act_comment_like(acct, &params).await,
@@ -482,6 +502,9 @@ impl AppCore {
             "danmaku.send" => self.act_danmaku_send(sid, acct, &params).await,
             "danmaku.like" => self.act_danmaku_like(acct, &params).await,
             "play" => self.act_play(&params).await,
+            "share.resolve" => self.act_share_resolve(&params).await,
+            "dns.probe" => self.act_dns_probe(&params).await,
+            "dns.config" => self.act_dns_config(&params),
 
             // ---------------- 历史 / 收藏 / 预约 / 进度 ----------------
             "history.list" => self.act_history_list(acct, &params).await,
@@ -503,6 +526,7 @@ impl AppCore {
             "download.settings.set" => self.act_download_settings_set(&params),
             "download.local" => self.act_download_local(&params),
             "download.open" => self.act_download_open(&params),
+            "download.merge" | "downloads.merge" => self.act_download_merge(&params).await,
 
             // ---------------- 单文件 Core 自更新插槽 ----------------
             "core.update.status" => Ok(serde_json::to_value(self.updater.status()).unwrap()),
@@ -823,11 +847,480 @@ impl AppCore {
         Ok(json!({ "items": res.items, "series": res.series }))
     }
 
+    async fn act_creator_works(
+        &self,
+        acct: &Arc<Account>,
+        params: &Value,
+    ) -> Result<Value, String> {
+        let mut id = pstr(params, "id").trim().to_string();
+        let mut name = pstr(params, "name").trim().to_string();
+        let mut kind = pstr(params, "kind").trim().to_string();
+        let mut enc_id = pstr(params, "encryptedId").trim().to_string();
+        if !id.is_empty() {
+            if let Some(meta) = self.creators.lock().unwrap().get(&id).cloned() {
+                if name.is_empty() {
+                    name = meta.name;
+                }
+                if kind.is_empty() {
+                    kind = meta.kind;
+                }
+                if enc_id.is_empty() {
+                    enc_id = meta.encrypted_id;
+                }
+            }
+        }
+        if name.is_empty() && enc_id.is_empty() {
+            return Err("缺少创作者信息".into());
+        }
+        if kind.is_empty() {
+            kind = "actor".to_string();
+        }
+        if id.is_empty() {
+            id = self.register_creator(&kind, &name, "", "", "", &enc_id, "");
+        }
+        let page = params["page"].as_i64().unwrap_or(1).max(1) as i32;
+        let cookie = cookie_of(&acct.user);
+        let res = if !enc_id.is_empty() {
+            match self
+                .content
+                .celebrity_works(&cookie, &enc_id, ((page - 1) * 20) as i64, 20)
+                .await
+            {
+                Ok(sr) if !sr.items.is_empty() || page > 1 => sr,
+                _ if !name.is_empty() => self.content.search(acct, &name, page).await?,
+                Ok(sr) => sr,
+                Err(e) => return Err(e),
+            }
+        } else {
+            self.content.search(acct, &name, page).await?
+        };
+        Ok(json!({
+            "id": id,
+            "name": name,
+            "kind": kind,
+            "items": res.items,
+            "page": res.page,
+            "total": res.total,
+            "more": res.more,
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn register_creator(
+        &self,
+        kind: &str,
+        name: &str,
+        raw_id: &str,
+        role: &str,
+        avatar: &str,
+        encrypted_id: &str,
+        intro: &str,
+    ) -> String {
+        let trimmed = name.trim();
+        let rid = raw_id.trim();
+        let k = if kind.trim().is_empty() { "actor" } else { kind.trim() };
+        let id = if !rid.is_empty() {
+            rid.to_string()
+        } else {
+            creator_hash_id(k, trimmed)
+        };
+        let mut map = self.creators.lock().unwrap();
+        let entry = map.entry(id.clone()).or_insert_with(|| CreatorMeta {
+            name: trimmed.to_string(),
+            kind: k.to_string(),
+            role: role.trim().to_string(),
+            avatar: avatar.trim().to_string(),
+            encrypted_id: encrypted_id.trim().to_string(),
+            intro: intro.trim().to_string(),
+        });
+        if entry.name.is_empty() && !trimmed.is_empty() {
+            entry.name = trimmed.to_string();
+        }
+        if entry.role.is_empty() && !role.trim().is_empty() {
+            entry.role = role.trim().to_string();
+        }
+        if entry.avatar.is_empty() && !avatar.trim().is_empty() {
+            entry.avatar = avatar.trim().to_string();
+        }
+        if entry.encrypted_id.is_empty() && !encrypted_id.trim().is_empty() {
+            entry.encrypted_id = encrypted_id.trim().to_string();
+        }
+        if entry.intro.is_empty() && !intro.trim().is_empty() {
+            entry.intro = intro.trim().to_string();
+        }
+        id
+    }
+
+    async fn act_creator_profile(
+        &self,
+        acct: &Arc<Account>,
+        params: &Value,
+    ) -> Result<Value, String> {
+        let mut id = pstr(params, "id").trim().to_string();
+        let mut trimmed = pstr(params, "name").trim().to_string();
+        let mut kind = pstr(params, "kind").trim().to_string();
+        let mut role = pstr(params, "role").trim().to_string();
+        let mut avatar = pstr(params, "avatar").trim().to_string();
+        let mut enc_id = pstr(params, "encryptedId").trim().to_string();
+        let mut intro = String::new();
+        if !id.is_empty() {
+            if let Some(meta) = self.creators.lock().unwrap().get(&id).cloned() {
+                if trimmed.is_empty() {
+                    trimmed = meta.name;
+                }
+                if kind.is_empty() {
+                    kind = meta.kind;
+                }
+                if role.is_empty() {
+                    role = meta.role;
+                }
+                if avatar.is_empty() {
+                    avatar = meta.avatar;
+                }
+                if enc_id.is_empty() {
+                    enc_id = meta.encrypted_id;
+                }
+                if intro.is_empty() {
+                    intro = meta.intro;
+                }
+            }
+        }
+        if trimmed.is_empty() && enc_id.is_empty() {
+            return Err("未找到该创作者档案，请从剧集详情页重新进入".into());
+        }
+        if kind.is_empty() {
+            kind = "actor".to_string();
+        }
+        let cookie = cookie_of(&acct.user);
+
+        // If we have upstream encrypted_celebrity_id, query official homepage + works endpoints first.
+        let mut official_home: Option<Value> = None;
+        let mut official_works = None;
+        if !enc_id.is_empty() {
+            let (h_res, w_res) = tokio::join!(
+                self.content.celebrity_homepage(&cookie, &enc_id),
+                self.content.celebrity_works(&cookie, &enc_id, 0, 20)
+            );
+            if let Ok(hv) = h_res {
+                if trimmed.is_empty() {
+                    let hn = hv["nickname"].as_str().unwrap_or("").trim();
+                    if !hn.is_empty() {
+                        trimmed = hn.to_string();
+                    }
+                }
+                if avatar.is_empty() {
+                    if let Some(av) = hv["avatar"].as_str() {
+                        if !av.trim().is_empty() {
+                            avatar = crate::upstream::device::img_url(av.trim());
+                        }
+                    }
+                }
+                if role.is_empty() {
+                    if let Some(rn) = hv["role_name"].as_str() {
+                        if !rn.trim().is_empty() {
+                            role = rn.trim().to_string();
+                        }
+                    }
+                }
+                if intro.is_empty() {
+                    if let Some(bi) = hv["intro"].as_str() {
+                        if !bi.trim().is_empty() {
+                            intro = bi.trim().to_string();
+                        }
+                    }
+                }
+                official_home = Some(hv);
+            }
+            if let Ok(wr) = w_res {
+                if !wr.items.is_empty() {
+                    official_works = Some(wr);
+                }
+            }
+        }
+
+        let res = match official_works {
+            Some(wr) => wr,
+            None => self.content.search(acct, &trimmed, 1).await?,
+        };
+        id = self.register_creator(&kind, &trimmed, &id, &role, &avatar, &enc_id, &intro);
+
+        // Concurrently load up to 6 work details + cast lists to enrich collaborator team when needed.
+        let mut set = tokio::task::JoinSet::new();
+        for s in res.items.iter().take(6) {
+            let content = Arc::clone(&self.content);
+            let ck = cookie.clone();
+            let sid = s.id.clone();
+            set.spawn(async move {
+                let (d_res, c_res) =
+                    tokio::join!(content.detail(&ck, &sid), content.celebrity_list(&ck, &sid));
+                (d_res.ok(), c_res.ok())
+            });
+        }
+        let mut details = Vec::new();
+        let mut work_casts = Vec::new();
+        while let Some(joined) = set.join_next().await {
+            if let Ok((d_opt, c_opt)) = joined {
+                if let Some(d) = d_opt {
+                    details.push(d);
+                }
+                if let Some(c) = c_opt {
+                    work_casts.push(c);
+                }
+            }
+        }
+
+        let mut total_plays: i64 = 0;
+        let mut detail_plays: HashMap<String, i64> = HashMap::new();
+        let mut tags: Vec<String> = Vec::new();
+        let mut push_tag = |raw: &str| {
+            let t = raw.trim();
+            if !t.is_empty() && tags.len() < 6 && !tags.iter().any(|x| x == t) {
+                tags.push(t.to_string());
+            }
+        };
+
+        #[derive(Default)]
+        struct CollabAcc {
+            name: String,
+            kind: String,
+            role: String,
+            avatar: String,
+            id: String,
+            encrypted_id: String,
+            intro: String,
+            count: i32,
+        }
+        let mut collabs: HashMap<(String, String), CollabAcc> = HashMap::new();
+        let mut add_collab =
+            |ckind: &str, cname: &str, crole: &str, cavatar: &str, cid: &str, cenc: &str, cintro: &str| {
+                let n = cname.trim();
+                if n.is_empty() || n == trimmed {
+                    return;
+                }
+                let norm_av = crate::upstream::device::img_url(cavatar.trim());
+                let key = (ckind.to_string(), n.to_string());
+                let entry = collabs.entry(key).or_insert_with(|| CollabAcc {
+                    name: n.to_string(),
+                    kind: ckind.to_string(),
+                    role: crole.trim().to_string(),
+                    avatar: norm_av.clone(),
+                    id: cid.trim().to_string(),
+                    encrypted_id: cenc.trim().to_string(),
+                    intro: cintro.trim().to_string(),
+                    count: 0,
+                });
+                entry.count += 1;
+                if entry.role.is_empty() && !crole.trim().is_empty() {
+                    entry.role = crole.trim().to_string();
+                }
+                if entry.avatar.is_empty() && !norm_av.is_empty() {
+                    entry.avatar = norm_av;
+                }
+                if entry.id.is_empty() && !cid.trim().is_empty() {
+                    entry.id = cid.trim().to_string();
+                }
+                if entry.encrypted_id.is_empty() && !cenc.trim().is_empty() {
+                    entry.encrypted_id = cenc.trim().to_string();
+                }
+                if entry.intro.is_empty() && !cintro.trim().is_empty() {
+                    entry.intro = cintro.trim().to_string();
+                }
+            };
+
+        if let Some(hv) = &official_home {
+            if let Some(rel) = hv["related_celebrities"].as_array() {
+                for rc in rel {
+                    let rn = rc["nickname"].as_str().unwrap_or("").trim();
+                    if !rn.is_empty() {
+                        let rrole = rc["role_name"].as_str().unwrap_or("");
+                        let rav = rc["avatar"].as_str().unwrap_or("");
+                        let rid = rc["celebrity_id"]
+                            .as_str()
+                            .map(|s| s.to_string())
+                            .or_else(|| rc["celebrity_id"].as_i64().map(|n| n.to_string()))
+                            .unwrap_or_default();
+                        let renc = rc["encrypted_celebrity_id"].as_str().unwrap_or("");
+                        let rintro = rc["intro"].as_str().unwrap_or("");
+                        add_collab("actor", rn, rrole, rav, &rid, renc, rintro);
+                    }
+                }
+            }
+        }
+
+        for list in &work_casts {
+            for c in list {
+                add_collab(
+                    "actor",
+                    &c.name,
+                    &c.role,
+                    &c.avatar,
+                    &c.id,
+                    &c.encrypted_id,
+                    &c.intro,
+                );
+            }
+        }
+
+        for d in &details {
+            detail_plays.insert(d.id.clone(), d.plays);
+            push_tag(&d.tag);
+            for c in &d.cast {
+                if c.name == trimmed {
+                    if avatar.is_empty() && !c.avatar.is_empty() {
+                        avatar = c.avatar.clone();
+                    }
+                    if role.is_empty() && !c.role.is_empty() {
+                        role = c.role.clone();
+                    }
+                } else {
+                    add_collab("actor", &c.name, &c.role, &c.avatar, &c.id, &c.encrypted_id, &c.intro);
+                }
+            }
+            for actor_name in &d.actors {
+                if !d.cast.iter().any(|c| c.name == *actor_name) {
+                    add_collab("actor", actor_name, "演员 / 主演", "", "", "", "");
+                }
+            }
+            if !d.author.trim().is_empty() {
+                add_collab("author", &d.author, "原著作者", "", &d.author_id, "", "");
+            }
+            if !d.original_book.trim().is_empty() {
+                let book_name = extract_book_name(&d.original_book);
+                if book_name != trimmed && d.original_book != trimmed {
+                    add_collab("book", book_name, "原著小说", "", &d.book_id, "", "");
+                }
+            }
+        }
+
+        for s in &res.items {
+            push_tag(&s.category);
+            let p = if s.plays > 0 {
+                s.plays
+            } else {
+                detail_plays.get(&s.id).copied().unwrap_or(0)
+            };
+            total_plays = total_plays.saturating_add(p.max(0));
+        }
+
+        if role.is_empty() {
+            role = match kind.as_str() {
+                "author" => "原著作者".to_string(),
+                "book" => "原著小说".to_string(),
+                _ => "主演 / 创作者".to_string(),
+            };
+        }
+        id = self.register_creator(&kind, &trimmed, &id, &role, &avatar, &enc_id, &intro);
+
+        let cover = res
+            .items
+            .first()
+            .map(|s| s.cover.clone())
+            .filter(|c| !c.is_empty())
+            .or_else(|| details.first().map(|d| d.cover.clone()))
+            .unwrap_or_default();
+
+        let mut team: Vec<CollabAcc> = collabs.into_values().collect();
+        team.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+        let collaborators: Vec<Value> = team
+            .into_iter()
+            .take(16)
+            .map(|c| {
+                let cid = self.register_creator(
+                    &c.kind,
+                    &c.name,
+                    &c.id,
+                    &c.role,
+                    &c.avatar,
+                    &c.encrypted_id,
+                    &c.intro,
+                );
+                json!({
+                    "name": c.name,
+                    "kind": c.kind,
+                    "role": c.role,
+                    "avatar": c.avatar,
+                    "id": cid,
+                    "encryptedId": c.encrypted_id,
+                    "count": c.count,
+                })
+            })
+            .collect();
+
+        Ok(json!({
+            "profile": {
+                "name": trimmed,
+                "kind": kind,
+                "id": id,
+                "encryptedId": enc_id,
+                "role": role,
+                "avatar": avatar,
+                "intro": intro,
+                "cover": cover,
+                "worksCount": (res.total as i64).max(res.items.len() as i64),
+                "totalPlays": total_plays,
+                "tags": tags,
+            },
+            "collaborators": collaborators,
+            "items": res.items,
+            "page": res.page,
+            "total": res.total,
+            "more": res.more,
+        }))
+    }
+
     async fn act_detail(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
         let id = pstr(params, "id");
         let lite = params["lite"].as_bool().unwrap_or(false);
         let cookie = cookie_of(&acct.user);
-        let detail = self.content.detail(&cookie, &id).await?;
+        let (detail_res, celeb_res) = tokio::join!(
+            self.content.detail(&cookie, &id),
+            self.content.celebrity_list(&cookie, &id)
+        );
+        let mut detail = detail_res?;
+        if let Ok(extra_cast) = celeb_res {
+            for member in extra_cast {
+                if !detail.cast.iter().any(|c| c.name == member.name) {
+                    if !detail.actors.iter().any(|a| a == &member.name) {
+                        detail.actors.push(member.name.clone());
+                    }
+                    detail.cast.push(member);
+                }
+            }
+        }
+        if !detail.author.trim().is_empty() {
+            detail.author_id = self.register_creator(
+                "author",
+                &detail.author,
+                &detail.author_id,
+                "原著作者",
+                "",
+                "",
+                "",
+            );
+        }
+        if !detail.original_book.trim().is_empty() {
+            let book_name = extract_book_name(&detail.original_book).to_string();
+            detail.book_id = self.register_creator(
+                "book",
+                &book_name,
+                &detail.book_id,
+                "原著小说",
+                "",
+                "",
+                "",
+            );
+        }
+        for c in &mut detail.cast {
+            c.id = self.register_creator(
+                "actor",
+                &c.name,
+                &c.id,
+                &c.role,
+                &c.avatar,
+                &c.encrypted_id,
+                &c.intro,
+            );
+        }
         // 详情页加载完成后立即后台预热第 1 集首片与 CENC 索引，实现点击播放秒开
         if let Some(ep0) = detail.episodes.first() {
             if !ep0.vid.is_empty() {
@@ -1085,7 +1578,10 @@ impl AppCore {
             .unwrap_or(0);
         let count = params["count"].as_i64().unwrap_or(90) as i32;
         let cursor = pstr(params, "cursor");
-        let fetch_all = params["all"].as_bool().unwrap_or(false);
+        let fetch_all = match params["all"].as_bool() {
+            Some(v) => v,
+            None => cursor.trim().is_empty(),
+        };
         let cookie = cookie_of(&acct.user);
         let my_uid = if acct.user.logged_in() {
             acct.profile().await.map(|p| p.uid).unwrap_or_default()
@@ -1356,6 +1852,90 @@ impl AppCore {
         self.downloader.open_location(&id)?;
         Ok(json!({ "ok": true }))
     }
+
+    async fn act_download_merge(&self, params: &Value) -> Result<Value, String> {
+        let series_id = {
+            let s = pstr(params, "seriesId");
+            if s.is_empty() { pstr(params, "id") } else { s }
+        };
+        let output_name = pstr(params, "outputName");
+        let downloader = self.downloader.clone();
+        tokio::task::spawn_blocking(move || {
+            downloader.merge_series(
+                &series_id,
+                if output_name.is_empty() { None } else { Some(output_name.as_str()) },
+            )
+        })
+        .await
+        .map_err(|e| format!("合并线程执行异常: {e}"))?
+    }
+
+    async fn act_share_resolve(&self, params: &Value) -> Result<Value, String> {
+        let raw = {
+            let q = pstr(params, "q");
+            if !q.is_empty() {
+                q
+            } else {
+                let u = pstr(params, "url");
+                if !u.is_empty() { u } else { pstr(params, "text") }
+            }
+        };
+        self.content.resolve_share(&raw).await
+    }
+
+    async fn act_dns_probe(&self, params: &Value) -> Result<Value, String> {
+        let host = {
+            let h = pstr(params, "host");
+            if h.is_empty() {
+                crate::upstream::device::CONTENT_HOST.to_string()
+            } else {
+                h
+            }
+        };
+        crate::fast_dns::probe_host(&host).await
+    }
+
+    fn act_dns_config(&self, params: &Value) -> Result<Value, String> {
+        let mode = pstr(params, "mode");
+        if !mode.is_empty() {
+            crate::fast_dns::set_mode(&mode);
+        }
+        if params.get("clearCache").and_then(|v| v.as_bool()).unwrap_or(false) {
+            crate::fast_dns::clear_cache();
+        }
+        Ok(json!({
+            "mode": crate::fast_dns::get_mode(),
+            "active": crate::fast_dns::is_active(),
+        }))
+    }
+}
+
+fn creator_hash_id(kind: &str, name: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in kind.as_bytes() {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash ^= b':' as u64;
+    hash = hash.wrapping_mul(0x0100_0000_01b3);
+    for &b in name.as_bytes() {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("c{:012x}", hash & 0xffff_ffff_ffff)
+}
+
+fn extract_book_name(raw: &str) -> &str {
+    if let Some(start) = raw.find('《') {
+        let rest = &raw[start + '《'.len_utf8()..];
+        if let Some(end) = rest.find('》') {
+            let inner = rest[..end].trim();
+            if !inner.is_empty() {
+                return inner;
+            }
+        }
+    }
+    raw.trim()
 }
 
 fn pstr(v: &Value, key: &str) -> String {

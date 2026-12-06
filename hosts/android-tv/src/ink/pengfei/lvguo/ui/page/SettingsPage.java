@@ -222,6 +222,13 @@ public class SettingsPage extends Page {
                     refreshRows();
                 })));
 
+        look.items.add(new Item("playback_focus_style", "选中样式", () -> ink.pengfei.lvguo.PlaybackHostActivity.playbackFocusOutline() ? "描边" : "填充", row ->
+                TvDialog.choose(host, "选中样式", "仅在播放页面生效，描边模式可减少焦点对画面的遮挡", new String[]{"填充", "描边"},
+                        ink.pengfei.lvguo.PlaybackHostActivity.playbackFocusOutline() ? 1 : 0, row, i -> {
+                            App.prefs().edit().putInt("playback_focus_style", i).apply();
+                            refreshRows();
+                        })));
+
         final String[] cardLines = {"1 行", "2 行", "3 行"};
         look.items.add(new Item("card_lines", "剧名行数", () -> cardLines[Ui.cardTitleLines - 1], row ->
                 TvDialog.choose(host, "剧名行数", "卡片标题最多显示几行", cardLines, Ui.cardTitleLines - 1, row, i -> {

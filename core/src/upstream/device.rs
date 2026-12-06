@@ -1,10 +1,11 @@
-use crate::sign::{md5_bytes, sign_v3, APP_UA};
+use crate::config::{default_device_profile, DeviceProfile};
+use crate::sign::md5_bytes;
 use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
 use aes::Aes128;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use rand::RngCore;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, COOKIE, SET_COOKIE, USER_AGENT};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, SET_COOKIE};
 use reqwest::{Client, Method};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
@@ -20,9 +21,6 @@ type Aes128CbcEnc = cbc::Encryptor<Aes128>;
 pub const CONTENT_HOST: &str = "api5-normal-sinfonlinea.fqnovel.com";
 pub const CONTENT_HOST2: &str = "api3-normal-sinfonlinea.fqnovel.com";
 pub const APP_HOST: &str = "https://api5-normal-sinfonlinea.fqnovel.com";
-pub const CONTENT_UA: &str = "com.phoenix.read/74332 (Linux; U; Android 14; zh_CN; PGT-AN10; Build/HONORPGT-AN10;tt-ok/3.12.13.20)";
-pub const VERSION_NAME: &str = "7.4.3.32";
-
 const DEVICE_REGISTER_URL: &str = "https://log5-applog-lf.fqnovel.com/service/2/device_register/?tt_data=a&cronet_version=8d40f833_2026-03-03&ttnet_version=4.2.243.31-douyin&use_store_region_cookie=1";
 const KDF_SALT_HEX: &str = "4dd4c2e6b83162090e52b3c7a6733ba41cb2462b829ab58a196b39db57177524f49baf7f08e8d68d26a72e37c1a95a2f1f05a51892aef2949732b62a38aadd58";
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(6 * 3600);
@@ -41,7 +39,6 @@ pub struct Device {
     #[serde(default)]
     pub last_config_time: i64,
 }
-
 #[derive(Debug, Clone)]
 pub struct HttpResp {
     pub status: u16,
@@ -61,6 +58,7 @@ impl HttpResp {
 
 pub fn build_http_client(timeout_secs: u64) -> Client {
     Client::builder()
+        .dns_resolver(crate::fast_dns::resolver())
         .timeout(Duration::from_secs(timeout_secs))
         .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
@@ -223,11 +221,21 @@ struct DeviceState {
 pub struct DeviceStore {
     path: PathBuf,
     http: Client,
+    profile: DeviceProfile,
     state: tokio::sync::Mutex<DeviceState>,
 }
 
 impl DeviceStore {
+    /// 数据目录（device.json 所在目录），供运行期需要落盘的身份/缓存状态复用。
+    pub fn dir(&self) -> PathBuf {
+        self.path.parent().map(Path::to_path_buf).unwrap_or_default()
+    }
+
     pub fn new(dir: &Path, http: Client) -> Self {
+        Self::new_with_profile(dir, http, default_device_profile())
+    }
+
+    pub fn new_with_profile(dir: &Path, http: Client, profile: DeviceProfile) -> Self {
         let path = dir.join("device.json");
         let mut dev = Device::default();
         let mut last = None;
@@ -251,12 +259,17 @@ impl DeviceStore {
         Self {
             path,
             http,
+            profile,
             state: tokio::sync::Mutex::new(DeviceState {
                 dev,
                 last,
                 fail: None,
             }),
         }
+    }
+
+    pub fn profile(&self) -> &DeviceProfile {
+        &self.profile
     }
 
     pub async fn get(&self) -> Result<Device, String> {
@@ -267,7 +280,7 @@ impl DeviceStore {
                     return Err("设备注册暂不可用，请稍后重试".to_string());
                 }
             }
-            match register_device(&self.http, None).await {
+            match register_device_with_profile(&self.http, None, &self.profile).await {
                 Ok(d) => {
                     st.fail = None;
                     st.last = Some(Instant::now());
@@ -288,7 +301,7 @@ impl DeviceStore {
                 .map(|f| f.elapsed() >= Duration::from_secs(1800))
                 .unwrap_or(true);
         if need_hb {
-            if let Ok(d) = register_device(&self.http, Some(&st.dev)).await {
+            if let Ok(d) = register_device_with_profile(&self.http, Some(&st.dev), &self.profile).await {
                 if d.id == st.dev.id && d.iid == st.dev.iid {
                     if !d.egdi.is_empty() {
                         st.dev.egdi = d.egdi;
@@ -317,7 +330,7 @@ impl DeviceStore {
         {
             return false;
         }
-        match register_device(&self.http, Some(&st.dev)).await {
+        match register_device_with_profile(&self.http, Some(&st.dev), &self.profile).await {
             Ok(d) if d.id == st.dev.id && d.iid == st.dev.iid => {
                 if !d.egdi.is_empty() {
                     st.dev.egdi = d.egdi;
@@ -389,7 +402,34 @@ pub fn now_secs() -> i64 {
 }
 
 pub async fn register_device(http: &Client, prev: Option<&Device>) -> Result<Device, String> {
+    register_device_with_profile(http, prev, &default_device_profile()).await
+}
+
+pub async fn register_device_with_profile(
+    http: &Client,
+    prev: Option<&Device>,
+    profile: &DeviceProfile,
+) -> Result<Device, String> {
     let now = now_ms();
+    let version_code = profile
+        .version_code
+        .parse::<i64>()
+        .map_err(|_| "设备画像版本号无效".to_string())?;
+    let os_api = profile
+        .os_api
+        .parse::<i64>()
+        .map_err(|_| "设备画像系统 API 版本无效".to_string())?;
+    let density_dpi = profile
+        .dpi
+        .parse::<i64>()
+        .map_err(|_| "设备画像 DPI 无效".to_string())?;
+    let display_density = match density_dpi {
+        0..=180 => "mdpi",
+        181..=260 => "hdpi",
+        261..=360 => "xhdpi",
+        361..=540 => "xxhdpi",
+        _ => "xxxhdpi",
+    };
     let (cdid, openudid, clientudid) = match prev {
         Some(p) => (p.cdid.clone(), p.openudid.clone(), p.clientudid.clone()),
         None => (
@@ -399,14 +439,14 @@ pub async fn register_device(http: &Client, prev: Option<&Device>) -> Result<Dev
         ),
     };
     let mut header = serde_json::json!({
-        "display_name": "红果免费短剧", "update_version_code": 74332, "manifest_version_code": 74332,
-        "app_version_minor": "", "aid": 8662, "channel": "update_64", "package": "com.phoenix.read",
-        "app_version": "7.4.3.32", "version_code": 74332, "sdk_version": "3.7.0-rc.34-fanqie-xiaoshuo",
-        "sdk_target_version": 29, "git_hash": "3a88f4e", "os": "Android", "os_version": "14", "os_api": 34,
-        "device_model": "PGT-AN10", "device_brand": "HONOR", "device_manufacturer": "HONOR", "cpu_abi": "arm64-v8a",
-        "release_build": "b5e187f", "density_dpi": 520, "display_density": "mdpi", "resolution": "1280x2772",
+        "display_name": "红果免费短剧", "update_version_code": version_code, "manifest_version_code": version_code,
+        "app_version_minor": "", "aid": 8662, "channel": profile.channel, "package": "com.phoenix.read",
+        "app_version": profile.version_name, "version_code": version_code, "sdk_version": "3.7.0-rc.34-fanqie-xiaoshuo",
+        "sdk_target_version": 29, "git_hash": "3a88f4e", "os": "Android", "os_version": profile.os_version, "os_api": os_api,
+        "device_model": profile.device_type, "device_brand": profile.device_brand, "device_manufacturer": profile.device_manufacturer, "cpu_abi": "arm64-v8a",
+        "release_build": "b5e187f", "density_dpi": density_dpi, "display_density": display_density, "resolution": profile.resolution_x(),
         "language": "zh", "timezone": 8, "access": "wifi", "not_request_sender": 0, "carrier": "CHINA MOBILE",
-        "mcc_mnc": "46000", "rom": "eng.root.20231116.160340", "rom_version": "W528JS release-keys",
+        "mcc_mnc": "46000", "rom": profile.rom_version, "rom_version": profile.rom_version,
         "cdid": cdid, "sig_hash": "56a962410c494bbaf0b58dba20cae56f",
         "openudid": openudid, "clientudid": clientudid, "ipv6_list": [],
         "region": "CN", "tz_name": "Asia/Shanghai", "tz_offset": 28800, "sim_region": "cn",
@@ -431,7 +471,7 @@ pub async fn register_device(http: &Client, prev: Option<&Device>) -> Result<Dev
     let body = tt_encrypt(&gz_bytes)?;
 
     let headers = vec![
-        ("User-Agent".into(), APP_UA.into()),
+        ("User-Agent".into(), profile.ua.clone()),
         ("Content-Type".into(), "application/octet-stream;tt-data=a".into()),
         ("log-encode-type".into(), "gzip".into()),
         ("x-ss-dp".into(), "8662".into()),
@@ -460,7 +500,7 @@ pub async fn register_device(http: &Client, prev: Option<&Device>) -> Result<Dev
         }
     }
     let egdi = first_str(&m, &["klink_egdi", "egdi"]);
-    activate_registered_device(http, &dev, &iid).await;
+    activate_registered_device(http, &dev, &iid, profile).await;
     Ok(Device {
         id: dev,
         iid,
@@ -473,15 +513,27 @@ pub async fn register_device(http: &Client, prev: Option<&Device>) -> Result<Dev
     })
 }
 
-async fn activate_registered_device(http: &Client, did: &str, iid: &str) {
+async fn activate_registered_device(http: &Client, did: &str, iid: &str, profile: &DeviceProfile) {
     if did.is_empty() || iid.is_empty() {
         return;
     }
-    let u = format!(
-        "https://log5-applog-lf.fqnovel.com/service/2/app_alert_check/?aid=8662&app_name=novelread&channel=update_64&device_id={did}&iid={iid}&device_platform=android&os=android&version_code=74332&version_name=7.4.3.32&_rticket={}",
-        now_ms()
-    );
-    let _ = do_request(http, "GET", &u, &[("User-Agent".into(), APP_UA.into())], None).await;
+    let query = {
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        serializer
+            .append_pair("aid", "8662")
+            .append_pair("app_name", "novelread")
+            .append_pair("channel", &profile.channel)
+            .append_pair("device_id", did)
+            .append_pair("iid", iid)
+            .append_pair("device_platform", "android")
+            .append_pair("os", "android")
+            .append_pair("version_code", &profile.version_code)
+            .append_pair("version_name", &profile.version_name)
+            .append_pair("_rticket", &now_ms().to_string());
+        serializer.finish()
+    };
+    let u = format!("https://log5-applog-lf.fqnovel.com/service/2/app_alert_check/?{query}");
+    let _ = do_request(http, "GET", &u, &[("User-Agent".into(), profile.ua.clone())], None).await;
 }
 
 pub fn jstr(v: &serde_json::Value) -> String {
@@ -674,11 +726,4 @@ impl UserJar {
             let _ = crate::secret::write(&bak, &json);
         }
     }
-}
-
-#[allow(dead_code)]
-fn _unused_keep() {
-    let _ = sign_v3;
-    let _ = COOKIE;
-    let _ = USER_AGENT;
 }

@@ -8,8 +8,8 @@ use base64::Engine;
 use rand::RngCore;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const PLAYBACK_UA: &str = "com.phoenix.read/71532 (Linux; U; Android 9; SM-N9860; Build/PQ3A.190705.10241111;tt-ok/3.12.13.20)";
-pub const PLAYBACK_VERSION: &str = "7.3.9.32";
+pub const PLAYBACK_UA: &str = "com.phoenix.read/74332 (Linux; U; Android 12; zh_CN_#Hans; PGT-AN10; Build/V417IR;tt-ok/3.12.13.20)";
+pub const PLAYBACK_VERSION: &str = "7.4.3.32";
 #[allow(dead_code)]
 const PLAYBACK_LICENSE_ID: &str = "1611921764";
 const CLEAN_DEVICE_FLAGS: [u8; 8] = [0u8; 8];
@@ -179,6 +179,7 @@ impl PlaybackSigner {
             let helios_random = u32rand(rng);
             let med = medusa_playback(
                 &u,
+                &query,
                 body,
                 ts,
                 &self.device_id,
@@ -573,7 +574,29 @@ fn medusa_v5(
     Ok(b64_encode(&final_buf))
 }
 
-fn playback_device_proto(device_id: &str, nonce: &str, process_started: i64) -> Vec<u8> {
+fn playback_device_proto(
+    device_id: &str,
+    values: &[(String, String)],
+    nonce: &str,
+    process_started: i64,
+) -> Vec<u8> {
+    let def = crate::config::default_device_profile();
+    let pick = |key: &str, fallback: &str| -> String {
+        let v = get_param(values, key);
+        if v.is_empty() {
+            fallback.to_string()
+        } else {
+            v.to_string()
+        }
+    };
+    let os_version = pick("os_version", &def.os_version);
+    let os_api = pick("os_api", &def.os_api)
+        .parse::<i64>()
+        .unwrap_or(31)
+        .max(1);
+    let device_type = pick("device_type", &def.device_type);
+    let device_brand = pick("device_brand", &def.device_brand);
+    let device_manufacturer = pick("device_manufacturer", &def.device_manufacturer);
     let mut p = ProtoBuf::new();
     p.sint(1, 1)
         .sint(2, 2)
@@ -595,21 +618,21 @@ fn playback_device_proto(device_id: &str, nonce: &str, process_started: i64) -> 
         .flt(19, 0.0)
         .flt(20, 0.0)
         .flt(21, 0.0)
-        .str(22, "16")
+        .str(22, &os_version)
         .sint(23, 41)
-        .sint(24, 36)
+        .sint(24, os_api)
         .sint(25, process_started)
         .sint(26, process_started)
         .sint(27, process_started)
         .sint(28, process_started)
         .sint(29, -1)
-        .str(30, "25053RT47C")
-        .str(31, "Redmi")
-        .str(32, "25053RT47C")
-        .str(33, "25053RT47C")
-        .str(34, "Xiaomi")
-        .str(35, "Redmi")
-        .str(36, "Redmi")
+        .str(30, &device_type)
+        .str(31, &device_brand)
+        .str(32, &device_type)
+        .str(33, &device_type)
+        .str(34, &device_manufacturer)
+        .str(35, &device_brand)
+        .str(36, &device_brand)
         .sint(38, 31);
     p.into_bytes()
 }
@@ -617,6 +640,7 @@ fn playback_device_proto(device_id: &str, nonce: &str, process_started: i64) -> 
 #[allow(clippy::too_many_arguments)]
 fn medusa_playback(
     raw_url: &str,
+    values: &[(String, String)],
     body: Option<&[u8]>,
     ts: u32,
     device_id: &str,
@@ -654,7 +678,10 @@ fn medusa_playback(
         .sint(5, 7)
         .str(6, "v04.06.04.03-bugfix")
         .sint(7, env_pid)
-        .bytes(12, &playback_device_proto(device_id, nonce, process_started))
+        .bytes(
+            12,
+            &playback_device_proto(device_id, values, nonce, process_started),
+        )
         .bytes(13, &sub13_b)
         .str(14, version);
     let env_b = env.into_bytes();
@@ -756,5 +783,21 @@ mod tests {
         assert_eq!(CLEAN_DEVICE_FLAGS[1] & 0x01, 0);
         let xg = gorgon_with_flags("a=1", None, 1763460000, 0x1234, [0, 0], MEDUSA_V5_SDK_CODE);
         assert_eq!(&xg[8..12], "0000");
+    }
+
+    #[test]
+    fn playback_device_proto_reads_unified_profile_fields() {
+        let vals = vec![
+            ("device_type".into(), "PGT-AN10".into()),
+            ("device_brand".into(), "HONOR".into()),
+            ("os_version".into(), "12".into()),
+            ("os_api".into(), "31".into()),
+        ];
+        let bytes = playback_device_proto("741234567890", &vals, "nonce", 1700000000);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("PGT-AN10"));
+        assert!(text.contains("HONOR"));
+        assert!(!text.contains("25053RT47C"));
+        assert!(!text.contains("Redmi"));
     }
 }

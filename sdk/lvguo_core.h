@@ -74,6 +74,9 @@ int lvguo_register_asset_provider(LvguoAssetCallback cb);
 /** 注册宿主原生播放器回调，让前端可唤起本地 GPU 硬件加速播放器。 */
 int lvguo_register_native_player(LvguoNativePlayCallback cb);
 
+/** 让本地媒体解密服务在原端口重新监听（移动端回前台时调用）。 */
+void lvguo_media_revive(void);
+
 /** 关闭核心运行时、本地媒体解密服务与后台下载调度器。 */
 void lvguo_shutdown(void);
 

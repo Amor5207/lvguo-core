@@ -8,6 +8,7 @@
 
 1. **C / C++ / Rust / Go / Python / Electron / Qt / .NET（推荐 C-ABI + `libloading`/`dlopen`）**
    - 直接引入 [lvguo_core.h](./lvguo_core.h)，先按「热更目录 `<dataDir>/core_hot/<lib>` 优先 + `.attempt` 防崩回退基线」加载动态库；
+   - 移动端（iOS 等）从后台回到前台时，建议调用 `lvguo_media_revive()` 确保本地媒体监听端口在原端口复活；
    - 若只需要做自定义原生 UI：调用 `lvguo_init` 后通过 `lvguo_call(action, paramsJson)` 驱动全套业务；
    - 若要复用现成前端（`web-ui/`）：再调用 `lvguo_start_http(...)` 直接开放统一 `/api/*` 与 `/media/:vid.mp4` 端点。
 2. **Android / Android TV（内置 JNI）**
@@ -32,6 +33,8 @@
 | Action | 参数 | 返回说明 |
 | --- | --- | --- |
 | `core.info` | `{}` | 返回 `version`、`abiVersion`、`target`、`mediaBaseUrl`、`dataDir`、`capabilities` |
+| `dns.config` | `{"mode":"auto|on|off","clearCache":false}` | 读取/切换快速 DNS 并发竞速模式并可选清缓存（`auto` 在 Android/鸿蒙默认启用） |
+| `dns.probe` | `{"host":"api5-normal-sinfonlinea.fqnovel.com"}` | 并发 DNS 解析并对多 IPv4 节点执行 TCP 443 延迟测速排序 |
 
 ### 内容浏览、解析与流媒体
 | Action | 主要参数 | 返回说明 |
@@ -46,10 +49,11 @@
 | `detail` | `{"id":"seriesId","lite":false}` | 剧集详情、全集列表、演职员、分季标记及本地/云端进度 |
 | `seasons` | `{"id":"seriesId","quick":false}` | 同专辑多季列表 |
 | `comments` | `{"id":"seriesId","vid":"epVid","offset":0}` | 剧评与分集评论 |
-| `danmaku` | `{"id":"seriesId","vid":"epVid","startMs":0,"durationMs":0,"count":90,"cursor":"","all":false}` | 原生时间轴弹幕查询（含 `offsetMs`、`likes`、`plusOnes`、`liked`、`isMine`；`all:true` 自动翻页拉取整集） |
+| `danmaku` | `{"id":"seriesId","vid":"epVid","startMs":0,"durationMs":0,"count":90,"cursor":"","all":true}` | 原生时间轴弹幕查询（仅含官方弹幕、不混入评论，含 `offsetMs`、`likes`、`plusOnes`、`liked`、`isMine`；未传 `cursor` 时默认 `all:true` 返回多高配额设备合并后的全集，上层自行控制渲染密度；传 `all:false` 或 `cursor` 可单窗分页） |
 | `danmaku.send` | `{"id":"seriesId","vid":"epVid","text":"弹幕内容","offsetMs":12500,"color":"#FFFFFF","mode":"scroll"}` | 发送带时间轴位置的弹幕（需登录） |
 | `danmaku.like` | `{"commentId":"...","liked":true}` | 弹幕点赞 / 取消点赞（需登录） |
 | `play` | `{"vid":"epVid","q":"1080p","fresh":false,"prefetch":false}` | 清晰度列表、分辨率与本地解密流地址 `mediaUrl` |
+| `share.resolve` | `{"q":"分享文案或短链"}` | 解析红果分享口令、短链或网页链接，返回 `bookId`、`itemId`、`resolvedUrl` |
 
 ### 可选账号同步
 | Action | 主要参数 | 返回说明 |
@@ -76,6 +80,7 @@
 | `download.delete_batch` | `{"seriesId":"...","ids":[...]}` | 批量清理任务及本地文件 |
 | `download.settings.get` / `download.settings.set` | `maxConcurrent`, `threadsPerTask`, `speedLimitKbps`, `preferredQuality`, `downloadDir` 等 | 读取/更新并发数与限速配置 |
 | `download.local` / `download.open` | `vid` / `seriesId` | 查询已下载文件路径或调用系统文件管理器打开 |
+| `download.merge` | `{"seriesId":"...","outputName":"可选剧名"}` | 将指定剧集已完成分集 MP4 无损拼接为单一 MP4（需本机 `ffmpeg`） |
 
 ### 客户端自身升级与单文件 Core 热更新（详见 [UPDATE_SPEC.md](./UPDATE_SPEC.md)）
 | Action | 主要参数 | 返回说明 |
