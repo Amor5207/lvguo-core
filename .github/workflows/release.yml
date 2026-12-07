@@ -46,8 +46,8 @@ jobs:
             EFFECTIVE_TAG="${{ inputs.release_tag }}"
           fi
 
-          VER="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_NAME\",\s*\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.2.2")')"
-          CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3027")')"
+          VER="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_NAME\",\s*\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.2.3")')"
+          CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3028")')"
           CORE_VER="$(python3 -c 'import re,pathlib; m=re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", pathlib.Path("core/Cargo.toml").read_text()); print(m.group(1) if m else "1.2.3")')"
 
           KIND="all"

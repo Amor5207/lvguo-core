@@ -5,6 +5,25 @@
   var view = $('#view'), nav = $('#nav'), navbg = $('#navbg');
   var me = { loggedIn: false }, hist = [], cache = {}, cleanups = [];
   var recentPlayback = new Map(), historyRequest = 0, historyLoaded = false;
+  var favIds = new Set(), favIdsLoaded = false, favIdsPending = null;
+  function clearFavCache() { favIds.clear(); favIdsLoaded = false; favIdsPending = null; }
+  function setFavCache(id, on) {
+    if (!id) return;
+    var k = String(id);
+    if (on) favIds.add(k); else favIds.delete(k);
+  }
+  function ensureFavIds(force) {
+    if (!LV.loggedIn) { clearFavCache(); return Promise.resolve(favIds); }
+    if (favIdsLoaded && !force) return Promise.resolve(favIds);
+    if (favIdsPending && !force) return favIdsPending;
+    favIdsPending = api('/api/favorites').then(function (r) {
+      favIds.clear();
+      ((r && r.items) || []).forEach(function (c) { setFavCache(c.seriesId || c.id, true); });
+      favIdsLoaded = true;
+      return favIds;
+    }).catch(function () { return favIds; }).then(function (s) { favIdsPending = null; return s; });
+    return favIdsPending;
+  }
   var TTL = 90 * 1000, BOARDS = null;
   var memo = {}, pendingRestore = 0, navFresh = false, curRoute = '', hasHero = false;
   var BASE = (/^\/(?:pc|preview)(?=\/|$)/.exec(location.pathname) || [''])[0];
@@ -1433,6 +1452,7 @@
     if (stripBase(location.pathname) !== '/detail/' + id) return;
     var d = r.detail, prog = latestProgress(id, r.progress), fav = !!r.favorite, cur = prog ? prog.episodeIndex : -1, n = d.episodes.length;
     d.favorite = fav;
+    if (LV.loggedIn) setFavCache(id, fav);
     if (n === 0) { if (hops > 0) window.history.back(); else go('/'); setTimeout(function () { soonPopup(id); }, 60); return; }   // 未上线：弹窗预约，不进详情
     remember([{ id: id, title: d.title, cover: d.cover, episodes: d.count || n, intro: d.intro, plays: d.plays, category: d.category }]);
     title(d.title);
@@ -1498,7 +1518,7 @@
       }
       if (!LV.loggedIn) return showLogin(function () { route(); });
       var want = !fav; a.disabled = true;
-      api('/api/favorite', { body: { id: id, add: want } }).then(function () { fav = want; a.classList.toggle('faved', fav); a.innerHTML = ic(fav ? 'heartfill' : 'heart') + '<span>' + (fav ? '已收藏' : '收藏') + '</span>'; LV.toast(fav ? '已加入收藏' : '已取消收藏'); }, function (e2) { LV.toast(e2.message); }).then(function () { a.disabled = false; });
+      api('/api/favorite', { body: { id: id, add: want } }).then(function () { fav = want; setFavCache(id, fav); a.classList.toggle('faved', fav); a.innerHTML = ic(fav ? 'heartfill' : 'heart') + '<span>' + (fav ? '已收藏' : '收藏') + '</span>'; LV.toast(fav ? '已加入收藏' : '已取消收藏'); }, function (e2) { LV.toast(e2.message); }).then(function () { a.disabled = false; });
     });
     var G = epGroups(n), gi = cur > 0 && G.length > 1 ? Math.floor(cur / 100) : 0, sec = $('.dsec', root);
     function applyDetailProgress(nextProg) {
@@ -1655,6 +1675,7 @@
         var list = pick(r) || []; data[k] = list; err[k] = null; limited[k] = k === 'history' ? list.length >= 300 : k === 'reserve' ? !!r.limited : false;
         uncertain[k] = k === 'reserve' && !!r.partial;
         if (k === 'history') { ++historyRequest; hist = mergeRecentHistory(list); historyLoaded = true; data[k] = hist; }
+        if (k === 'fav') { favIds.clear(); list.forEach(function (c) { setFavCache(c.seriesId || c.id, true); }); favIdsLoaded = true; }
         remember(list.map(function (c) { return { id: c.seriesId, title: c.title, cover: c.cover, episodes: c.episodeCount }; }));
       }, function (e) { err[k] = e.message; }).then(function () { if (!root.isConnected) return; drawHeadState(); if (cur === k) draw(); });
     }
@@ -1741,7 +1762,7 @@
     var ok = await confirmBox(isHist ? '删除这条观看记录？' : '取消收藏？', (t ? '《' + t + '》' : '') + (isHist ? (!LV.loggedIn ? '将从本地观看历史中删除。' : '将从观看历史中删除，并同步到红果 App。') : '将从收藏中移除，并同步到红果 App。'), isHist ? '删除' : '取消收藏', true);
     if (!ok) return;
     try {
-      if (isHist) await api('/api/history/delete', { body: { id: id } }); else await api('/api/favorite', { body: { id: id, add: false } });
+      if (isHist) await api('/api/history/delete', { body: { id: id } }); else { await api('/api/favorite', { body: { id: id, add: false } }); setFavCache(id, false); }
       c.style.transition = 'transform .45s var(--ease),opacity .3s'; c.style.transform = 'scale(.85)'; c.style.opacity = 0;
       setTimeout(function () { var row = c.parentNode; c.remove(); if (row && row.classList.contains('row')) arrState(row); }, 360);
       if (isHist) {
@@ -2813,7 +2834,7 @@
           try { r = await api('/api/detail', { query: { id: s.id, lite: '1' }, ttl: TTL }); } catch (er) { lastErr = er; continue; }
           if (aborted) return;
           if (r && r.detail && r.detail.episodes && r.detail.episodes.length) {
-            r.detail.favorite = !!r.favorite;
+            r.detail.favorite = !!(r.favorite || favIds.has(String(s.id)));
             bootIndex = k;
             feedCtrl.index = k;
             lastFeedFirstId = s.id;
@@ -2863,6 +2884,7 @@
         idx = lp ? Math.max(0, Math.min(lp.episodeIndex, r.detail.episodes.length - 1)) : 0;
         if (lp && !qs.has('pos')) pos = lp.positionMs || 0;
       }
+      r.detail.favorite = !!(r.favorite || favIds.has(String(id)));
       openWebPlayer(r.detail, idx, pos, true);
     }).catch(function (er) {
       playFail(er && er.message);
@@ -2891,7 +2913,7 @@
       '<div class="stage">' + (feed ? '<div class="fd-cover"></div>' : '') + '</div><div class="dml"></div><div class="flash"></div><div class="pload"><i></i><span>正在加载</span></div><div class="ab-pill" hidden></div><div class="fps-hud" hidden></div><div class="epload" hidden><div class="epl-bg"></div><div class="epl-body"><small>正在加载</small><b class="epl-ep"></b><span class="epl-title"></span><i class="epl-spin"></i></div></div>' +
       (standaloneTitlebar ? '<div class="win-drag-bar"></div><div class="win-ctrls win-ctrls-player"><button class="win-btn" type="button" data-win="minimize" title="最小化" aria-label="最小化"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button><button class="win-btn" type="button" data-win="maximize" title="最大化 / 还原" aria-label="最大化"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg></button><button class="win-btn win-close" type="button" data-win="close" title="关闭" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>' : '') +
       '<div class="ui"><div class="shade t"></div><div class="shade b"></div>' +
-      '<div class="ptop">' + ((standaloneTitlebar || feed) ? '' : '<button class="cbtn" data-a="close" title="返回 (Esc)" aria-label="返回">' + ic('back') + '</button>') + '<div class="title"><div class="title-row"><b class="tt"></b><button class="pfav" data-a="fav" title="收藏" aria-label="收藏">' + ic('heart') + '</button></div></div>' +
+      '<div class="ptop">' + ((standaloneTitlebar || feed) ? '' : '<button class="cbtn" data-a="close" title="返回 (Esc)" aria-label="返回">' + ic('back') + '</button>') + '<div class="title"><div class="title-row"><b class="tt"></b>' + (feed ? '' : '<button class="pfav" data-a="fav" title="收藏" aria-label="收藏">' + ic('heart') + '</button>') + '</div>' + (feed ? '' : '<span class="ee"></span>') + '</div>' +
       (LV.caps.download ? '<div class="ptop-acts"><button class="cbtn" data-a="dl" title="下载剧集" aria-label="下载剧集">' + ic('download') + '</button></div>' : '') +
       (feed ? '<span class="fd-hint">上下滑动 / ↑ ↓ 切换剧集</span>' : '') + '</div>' +
       (feed ? '<div class="fd-nav"><button class="cbtn fd-up" data-a="fprev" title="上一部 (↑ / 滚轮上)" aria-label="上一部">' + ic('back') + '</button><button class="cbtn fd-ref" data-a="frefresh" title="换一批 (R)" aria-label="换一批">' + ic('refresh') + '</button><button class="cbtn fd-dn" data-a="fnext" title="下一部 (↓ / 滚轮下)" aria-label="下一部">' + ic('back') + '</button></div>' : '') +
@@ -2927,7 +2949,7 @@
     }) : null;
     var fdCover = $('.fd-cover', stage), fdBar = $('.fd-bar i', el);
     var S = { d: d, i: Math.max(0, Math.min(index, d.episodes.length - 1)), gears: [], quality: LV.get('quality'), activeQuality: LV.get('quality'), def: '', start: posMs / 1000, idle: 0, token: 0, tab: 'eps', cmN: 30, cmCursor: '', cmItems: [], cmHasMore: false, cmLoading: false, cmTotal: 0, cmOpen: false, cmReplies: {}, pre: null, browseDetail: d, browseSeasonID: d.id, seasonDetails: {}, seasonRequest: 0, browseLoading: false, dockTopKey: '', dockDetailId: '', dockDetailLoading: false, dmFetchedVid: '', loadDanmaku: null, recovery: { attempts: 0, timer: null, stable: null, stall: null },
-      feed: feed || null, feedIdx: feed ? feed.index : 0, feedWarms: Object.create(null), feedNavToken: 0, fav: !!d.favorite, slideTimer: null,
+      feed: feed || null, feedIdx: feed ? feed.index : 0, feedWarms: Object.create(null), feedNavToken: 0, fav: !!(d.favorite || favIds.has(String(d.id))), slideTimer: null,
       outroSkipped: false, srcAr: null, liveFps: 0, fpsCount: 0, fpsTs: 0, fpsLastMediaTime: -1, fpsVfcId: 0, fpsVfcEl: null,
       feedHistoryEligible: !feed || index >= 1 || !!progressOf(d.id) };
     S.seasonDetails[d.id] = d;
@@ -2956,6 +2978,12 @@
     api('/api/me').then(function (current) {
       if (PL !== S) return;
       me = current; LV.loggedIn = !!me.loggedIn; persist('me', me, 7 * 86400e3); renderAcct(); syncDmSendUI();
+      if (LV.loggedIn) {
+        ensureFavIds().then(function () {
+          if (PL !== S) return;
+          if (!S.fav && favIds.has(String(S.d.id))) { S.fav = true; S.d.favorite = true; syncFavUI(); }
+        });
+      }
     }).catch(function () {});
     if (dmForm && dmInp && dmSub) {
       dmForm.addEventListener('click', function (ev) {
@@ -3676,13 +3704,13 @@
       return saved;
     }
     function syncFavUI() {
-      var fb = $('[data-a=fav]', el);
-      if (!fb) return;
       var on = !!S.fav, label = feed ? (on ? '已追剧' : '追剧') : (on ? '已收藏' : '收藏');
-      fb.classList.toggle('on', on);
-      fb.innerHTML = ic(on ? 'heartfill' : 'heart');
-      fb.setAttribute('aria-label', label);
-      fb.title = label;
+      $$('[data-a=fav]', el).forEach(function (fb) {
+        fb.classList.toggle('on', on);
+        fb.innerHTML = ic(on ? 'heartfill' : 'heart');
+        fb.setAttribute('aria-label', label);
+        fb.title = label;
+      });
     }
     function syncFeedUI() {
       if (!feed) return;
@@ -3718,7 +3746,7 @@
         warm.promise = api('/api/detail', { query: { id: item.id, lite: '1' }, ttl: TTL }).then(function (r) {
           if (!alive()) throw new Error('preload cancelled');
           if (!r || !r.detail || !r.detail.episodes || !r.detail.episodes.length) throw new Error('no episodes');
-          warm.detail = r.detail; warm.favorite = !!r.favorite; warm.detail.favorite = warm.favorite;
+          warm.detail = r.detail; warm.favorite = !!(r.favorite || favIds.has(String(item.id))); warm.detail.favorite = warm.favorite;
           var p = latestProgress(item.id, r.progress);
           var epIdx = p ? Math.max(0, Math.min(p.episodeIndex || 0, r.detail.episodes.length - 1)) : 0;
           warm.i = epIdx; warm.startSec = p ? (p.positionMs || 0) / 1000 : 0;
@@ -3763,18 +3791,18 @@
       var warm = S.feedWarms[item.id];
       if (warm && warm.q === S.quality && !warm.cancelled) delete S.feedWarms[item.id];
       else warm = null;
-      var detail = warm && warm.detail, fav = warm ? warm.favorite : !!item.favorite, epIdx = warm ? warm.i : 0, startSec = warm ? warm.startSec : 0;
+      var detail = warm && warm.detail, fav = (warm ? warm.favorite : !!item.favorite) || favIds.has(String(item.id)), epIdx = warm ? warm.i : 0, startSec = warm ? warm.startSec : 0;
       if (!detail) {
         try {
           var r = warm ? await warm.promise.then(function () { return null; }).catch(function () { return null; }) : null;
           if (PL !== S || navToken !== S.feedNavToken) { if (warm) disposeFeedWarm(warm); return; }
           if (warm && warm.detail) {
-            detail = warm.detail; fav = warm.favorite; epIdx = warm.i; startSec = warm.startSec;
+            detail = warm.detail; fav = !!(warm.favorite || favIds.has(String(item.id))); epIdx = warm.i; startSec = warm.startSec;
           } else {
             r = await api('/api/detail', { query: { id: item.id, lite: '1' }, ttl: TTL });
             if (PL !== S || navToken !== S.feedNavToken) { if (warm) disposeFeedWarm(warm); return; }
             if (!r || !r.detail || !r.detail.episodes || !r.detail.episodes.length) throw new Error('暂无可播放剧集');
-            detail = r.detail; fav = !!r.favorite; detail.favorite = fav;
+            detail = r.detail; fav = !!(r.favorite || favIds.has(String(item.id))); detail.favorite = fav;
             var p = latestProgress(item.id, r.progress);
             epIdx = p ? Math.max(0, Math.min(p.episodeIndex || 0, detail.episodes.length - 1)) : 0;
             startSec = p ? (p.positionMs || 0) / 1000 : 0;
@@ -3796,7 +3824,7 @@
       dropPre(); dropNextSeason();
       d = detail; S.d = d; S.browseDetail = d; S.browseSeasonID = d.id;
       S.seasonDetails = {}; S.seasonDetails[d.id] = d; S.seasons = undefined; S.seasonsPending = null;
-      S.gi = null; S.fav = fav; S.feedIdx = targetIdx; feed.index = targetIdx;
+      S.gi = null; S.fav = !!(fav || favIds.has(String(d.id))); S.feedIdx = targetIdx; feed.index = targetIdx;
       markFeedSeen(d.id, false);
       S.feedHistoryEligible = epIdx >= 1 || !!progressOf(d.id);
       trimFeedWarms(targetIdx);
@@ -4330,6 +4358,7 @@
       if (changedSeason) {
         dropPre();dropNextSeason();
         d = target; S.d = d; S.browseSeasonID = d.id; S.gi = null;
+        S.fav = !!(d.favorite || favIds.has(String(d.id))); syncFavUI();
         $('.amb i', el).style.backgroundImage = cssUrl(LV.sized(d.cover, 200));
       }
       return load(i, 0, changedSeason ? 0 : (i > S.i ? 1 : -1));
@@ -4374,6 +4403,7 @@
           }
           LV.toast('本季已播完，继续播放' + label);
           dropPre();S.nextSeasonWarm=null;S.pre=warm;d=warm.detail;S.d=d;S.browseDetail=d;S.browseSeasonID=d.id;S.gi=null;
+          S.fav = !!(d.favorite || favIds.has(String(d.id))); syncFavUI();
           if (feed) S.feedHistoryEligible = true;
           $('.amb i',el).style.backgroundImage="url('"+(LV.sized(d.cover,200)||'').replace(/['\\\n\r]/g,'')+"')";
           return load(0,0,1);
@@ -4769,6 +4799,7 @@
           if (!LV.loggedIn) return showLogin(function () { if (PL === S) syncFavUI(); }, { from: 'center' });
           var nextFav = !S.fav; S.fav = nextFav; syncFavUI();
           api('/api/favorite', { body: { id: d.id, add: nextFav } }).then(function () {
+            setFavCache(d.id, nextFav);
             LV.toast(nextFav ? (feed ? '已加入追剧' : '已加入收藏') : (feed ? '已取消追剧' : '已取消收藏'));
           }, function (er) {
             if (PL === S) { S.fav = !nextFav; syncFavUI(); }
@@ -5222,7 +5253,7 @@
       host.innerHTML = ''; cleanHost(); closeLoginFn = null;
       var previousUID = me.profile && me.profile.uid;
       me = await api('/api/me');
-      if (previousUID !== (me.profile && me.profile.uid)) { hist = []; recentPlayback.clear(); historyLoaded = false; ++historyRequest; }
+      if (previousUID !== (me.profile && me.profile.uid)) { hist = []; recentPlayback.clear(); historyLoaded = false; ++historyRequest; clearFavCache(); }
       LV.loggedIn = !!me.loggedIn; persist('me', me, 7 * 86400e3); LV.dropCache(); renderAcct(); loadHistory();
       if (then) then(); else route();
     }, function () { cleanHost(); closeLoginFn = null; });
@@ -5271,7 +5302,7 @@
   }
 
   async function boot() {
-    LV.onAuthLost = function () { me = { loggedIn: false }; LV.loggedIn = false; hist = []; recentPlayback.clear(); historyLoaded = false; ++historyRequest; persist('me', me, 7 * 86400e3); persist('hist', [], 7 * 86400e3); renderAcct(); LV.toast('登录已过期，请重新登录'); };
+    LV.onAuthLost = function () { me = { loggedIn: false }; LV.loggedIn = false; hist = []; recentPlayback.clear(); historyLoaded = false; ++historyRequest; clearFavCache(); persist('me', me, 7 * 86400e3); persist('hist', [], 7 * 86400e3); renderAcct(); LV.toast('登录已过期，请重新登录'); };
     var capsPromise = LV.loadCaps().then(function (caps) {
       document.documentElement.setAttribute('data-host', caps.desktop ? 'pc' : 'web');
       document.documentElement.setAttribute('data-titlebar', caps.customTitlebar ? '1' : '0');
