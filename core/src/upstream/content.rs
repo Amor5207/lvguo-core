@@ -725,6 +725,7 @@ impl Content {
         offset: i32,
         cursor: &str,
         session: &str,
+        filter_ids: &str,
     ) -> Result<(Page, String, String), String> {
         let ch = if matches!(channel, "16" | "36" | "39") {
             channel
@@ -732,6 +733,7 @@ impl Content {
             "16"
         };
         let off = offset.max(0);
+        let clean_filter_ids = sanitize_filter_ids(filter_ids, 60);
         let (mut cell, mut plan) = (FEED_CELL_ID.to_string(), FEED_PLAN_ID.to_string());
         if ch != "16" {
             cell.clear();
@@ -814,9 +816,11 @@ impl Content {
             return Err("推荐加载失败".into());
         }
 
+        let req_type = feed_client_req_type(off, session);
+        let recent_impr_gid = feed_recent_impr_gid(&clean_filter_ids);
         let q = vec![
             ("bottom_tab_type".into(), "7".into()),
-            ("client_req_type".into(), "2".into()),
+            ("client_req_type".into(), req_type.into()),
             ("client_template".into(), "7".into()),
             ("change_type".into(), "0".into()),
             ("category_id".into(), "0".into()),
@@ -829,7 +833,9 @@ impl Content {
             ("tab_type".into(), ch.into()),
             ("offset".into(), off.to_string()),
             ("session_id".into(), session.into()),
-            ("filter_ids".into(), String::new()),
+            ("filter_ids".into(), clean_filter_ids.clone()),
+            ("force_filter_ids".into(), clean_filter_ids.clone()),
+            ("recent_impr_gid".into(), recent_impr_gid.into()),
         ];
         let m = acct.signed(APP_HOST, PATH_CELL_CHANGE, &q, None).await?;
         let d = &m["data"];
@@ -843,7 +849,9 @@ impl Content {
         collect_series(&cv["cell_data"], &mut items, &mut seen);
         items.retain(|s| !s.cover.is_empty() && s.episodes > 0);
         let next = jnum(&d["next_offset"]) as i32;
-        let more = d["has_more"].as_bool() == Some(true) && next > off && !items.is_empty();
+        let more = d["has_more"].as_bool() == Some(true)
+            && next > off
+            && (!items.is_empty() || !clean_filter_ids.is_empty());
         Ok((
             Page {
                 items,
@@ -5805,4 +5813,66 @@ fn probe_image_meta(bytes: &[u8], mime: &str) -> (i64, i64, &'static str) {
         "jpeg"
     };
     (0, 0, fmt)
+}
+
+/// 规范化推荐流去重用的 `filter_ids`：仅保留纯数字剧集 ID，去重并限制上限。
+fn sanitize_filter_ids(raw: &str, max_ids: usize) -> String {
+    if raw.trim().is_empty() || max_ids == 0 {
+        return String::new();
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let id = part.trim();
+        if id.is_empty() || !is_digits(id) {
+            continue;
+        }
+        if seen.insert(id) {
+            out.push(id);
+            if out.len() >= max_ids {
+                break;
+            }
+        }
+    }
+    out.join(",")
+}
+
+/// 按红果 `ClientReqType` 约定区分首刷刷新（Refresh=1）与翻页加载更多（LoadMore=2）。
+fn feed_client_req_type(offset: i32, session: &str) -> &'static str {
+    if offset <= 0 && session.trim().is_empty() {
+        "1"
+    } else {
+        "2"
+    }
+}
+
+/// 从已规范化的 `filter_ids` 中提取最近曝光剧集 ID 供上游排除。
+fn feed_recent_impr_gid(clean_filter_ids: &str) -> &str {
+    clean_filter_ids.split(',').next().unwrap_or("")
+}
+
+#[cfg(test)]
+#[test]
+fn sanitize_filter_ids_filters_dedups_and_caps() {
+    assert_eq!(sanitize_filter_ids("", 60), "");
+    assert_eq!(sanitize_filter_ids(" , abc , ", 60), "");
+    assert_eq!(
+        sanitize_filter_ids(" 101, 202, 101 , bad_id, 303, 202 ", 60),
+        "101,202,303"
+    );
+    let many = (1..=80).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+    let capped = sanitize_filter_ids(&many, 60);
+    let parts: Vec<&str> = capped.split(',').collect();
+    assert_eq!(parts.len(), 60);
+    assert_eq!(parts.first().copied(), Some("1"));
+    assert_eq!(parts.last().copied(), Some("60"));
+
+    assert_eq!(feed_client_req_type(0, ""), "1");
+    assert_eq!(feed_client_req_type(0, "   "), "1");
+    assert_eq!(feed_client_req_type(6, ""), "2");
+    assert_eq!(feed_client_req_type(0, "sess123"), "2");
+
+    assert_eq!(feed_recent_impr_gid(""), "");
+    assert_eq!(feed_recent_impr_gid("101"), "101");
+    assert_eq!(feed_recent_impr_gid("101,202,303"), "101");
 }

@@ -269,7 +269,7 @@ pub fn init_core(cfg: CoreInitConfig) -> Result<Arc<AppCore>, String> {
             if c2.user.logged_in() {
                 c2.account.flush_dirty_progress().await;
             }
-            let _ = c2.content.for_you(&c2.account, "16", 0, "", "").await;
+            let _ = c2.content.for_you(&c2.account, "16", 0, "", "", "").await;
         });
     }
 
@@ -480,7 +480,7 @@ impl AppCore {
             "logout" => self.act_logout(acct).await,
 
             // ---------------- 内容浏览、解析与弹幕 ----------------
-            "home" => self.act_home(acct).await,
+            "home" => self.act_home(acct, &params).await,
             "foryou" => self.act_for_you(acct, &params).await,
             "rank" => self.act_rank(acct, &params).await,
             "category.options" => self.act_category_options(acct, &params).await,
@@ -754,8 +754,9 @@ impl AppCore {
         Ok(json!({ "ok": true }))
     }
 
-    async fn act_home(&self, acct: &Arc<Account>) -> Result<Value, String> {
+    async fn act_home(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
         let logged = acct.user.logged_in();
+        let filter_ids = pstr(params, "filterIds");
         let (hist_res, channels, fy_res) = tokio::join!(
             async {
                 if logged {
@@ -765,7 +766,7 @@ impl AppCore {
                 }
             },
             self.content.feed_channels(acct),
-            self.content.for_you(acct, "16", 0, "", "")
+            self.content.for_you(acct, "16", 0, "", "", &filter_ids)
         );
         let cont = hist_res.unwrap_or_else(|_| acct.local_history(12));
         let (page, cell, sess) = fy_res?;
@@ -783,9 +784,10 @@ impl AppCore {
         let offset = params["offset"].as_i64().unwrap_or(0) as i32;
         let cell = pstr(params, "cell");
         let session = pstr(params, "session");
+        let filter_ids = pstr(params, "filterIds");
         let (page, next_cell, next_sess) = self
             .content
-            .for_you(acct, &ch, offset, &cell, &session)
+            .for_you(acct, &ch, offset, &cell, &session, &filter_ids)
             .await?;
         Ok(json!({
             "page": page,

@@ -380,7 +380,12 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
         ("POST", "/api/logout") => Ok((200, core.dispatch_session(sid, "logout", json!({})).await.map_err(map_err)?)),
 
         // ---------------- 浏览与推荐 ----------------
-        ("GET", "/api/home") => Ok((200, core.dispatch_session(sid, "home", json!({})).await.map_err(map_err)?)),
+        ("GET", "/api/home") => Ok((
+            200,
+            core.dispatch_session(sid, "home", json!({ "filterIds": qstr("filterIds") }))
+                .await
+                .map_err(map_err)?,
+        )),
         ("GET", "/api/foryou") => Ok((
             200,
             core.dispatch_session(sid, 
@@ -390,6 +395,7 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
                     "offset": qint("offset"),
                     "cell": qstr("cell"),
                     "session": qstr("session"),
+                    "filterIds": qstr("filterIds"),
                 }),
             )
             .await

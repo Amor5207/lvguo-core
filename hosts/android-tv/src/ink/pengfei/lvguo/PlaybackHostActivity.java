@@ -2816,10 +2816,17 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         if(context instanceof ink.pengfei.lvguo.ui.RootActivity){((ink.pengfei.lvguo.ui.RootActivity)context).switchTab(ink.pengfei.lvguo.ui.RootActivity.TAB_FEED,false);return;}
         context.startActivity(new android.content.Intent(context,ink.pengfei.lvguo.ui.RootActivity.class).putExtra("open_tab",ink.pengfei.lvguo.ui.RootActivity.TAB_FEED).addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP|android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP));
     }
-    private boolean feedMode,feedReturn,feedSwitching,feedLoading,feedMore=true;
+    private boolean feedMode,feedReturn,feedSwitching,feedLoading,feedMore=true,feedSourceBoard;
     private final List<ink.pengfei.lvguo.model.Series> feedList=new ArrayList<>();
+    private final List<ink.pengfei.lvguo.model.Series> feedFallback=new ArrayList<>();
     private final java.util.Set<String> feedSeen=new java.util.HashSet<>();
-    private int feedIndex=-1,feedCursor,feedWant=-1,feedWantDir=1,feedErrors;
+    private final java.util.Set<String> feedFallbackSeen=new java.util.HashSet<>();
+    private int feedIndex=-1,feedCursor,feedWant=-1,feedWantDir=1,feedErrors,feedChannelIdx,feedDryPages,feedBoardOffset;
+    private String feedCell="",feedSession="",feedBoardSession="";
+    private static final String FEED_PREFS_KEY="tv_feed_seen_v1";
+    private static final long FEED_SEEN_MS=24L*3600_000L;
+    private static final long FEED_SKIP_MS=7L*24L*3600_000L;
+    private static final String[] FEED_CHANNELS={ink.pengfei.lvguo.net.Browse.CH_RECOMMEND,"36","39"};
     private long feedSwitchedAt;
     private FrameLayout feedLayer,feedMask;
     private boolean feedFullscreen,feedMasked;
@@ -2970,32 +2977,156 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private void paintFeedActions(){
     }
 
+    private Map<String,Long> loadTvFeedCooldown(){
+        Map<String,Long> out=new LinkedHashMap<>();
+        long now=System.currentTimeMillis();
+        try{
+            String raw=App.prefs().getString(FEED_PREFS_KEY,"{}");
+            org.json.JSONObject obj=new org.json.JSONObject(raw==null||raw.isEmpty()?"{}":raw);
+            java.util.Iterator<String> it=obj.keys();
+            while(it.hasNext()){
+                String id=it.next();
+                long exp=obj.optLong(id,0L);
+                if(id!=null && !id.isEmpty() && exp>now)out.put(id,exp);
+            }
+        }catch(Exception ignored){}
+        return out;
+    }
+    private void markTvFeedSeen(String id,boolean skipped){
+        if(id==null || id.isEmpty())return;
+        long exp=System.currentTimeMillis()+(skipped?FEED_SKIP_MS:FEED_SEEN_MS);
+        Map<String,Long> map=loadTvFeedCooldown();
+        Long prev=map.get(id);
+        map.put(id,prev!=null && prev>exp?prev:exp);
+        List<Map.Entry<String,Long>> entries=new ArrayList<>(map.entrySet());
+        if(entries.size()>250){
+            entries.sort((a,b)->Long.compare(b.getValue(),a.getValue()));
+            entries=entries.subList(0,250);
+        }
+        try{
+            org.json.JSONObject obj=new org.json.JSONObject();
+            for(Map.Entry<String,Long> e:entries)obj.put(e.getKey(),e.getValue());
+            App.prefs().edit().putString(FEED_PREFS_KEY,obj.toString()).apply();
+        }catch(Exception ignored){}
+    }
+    private String buildTvFilterIds(Map<String,Long> cooldown){
+        List<String> ids=new ArrayList<>(60);
+        Set<String> dedup=new HashSet<>();
+        for(String id:feedSeen){
+            if(id!=null && !id.isEmpty() && dedup.add(id)){
+                ids.add(id);
+                if(ids.size()>=60)break;
+            }
+        }
+        if(ids.size()<60 && cooldown!=null){
+            List<Map.Entry<String,Long>> entries=new ArrayList<>(cooldown.entrySet());
+            entries.sort((a,b)->Long.compare(b.getValue(),a.getValue()));
+            for(Map.Entry<String,Long> e:entries){
+                String id=e.getKey();
+                if(id!=null && !id.isEmpty() && dedup.add(id)){
+                    ids.add(id);
+                    if(ids.size()>=60)break;
+                }
+            }
+        }
+        return android.text.TextUtils.join(",",ids);
+    }
+    private void advanceTvFeedSource(){
+        if(!feedSourceBoard && feedChannelIdx+1<FEED_CHANNELS.length){
+            feedChannelIdx++;
+            feedCursor=0;
+            feedCell="";
+            feedSession="";
+            feedDryPages=0;
+        }else if(!feedSourceBoard){
+            feedSourceBoard=true;
+            feedBoardOffset=0;
+            feedBoardSession="";
+            feedDryPages=0;
+        }else{
+            feedMore=false;
+        }
+    }
+
     /** 拉一页推荐；首次拉到后直接开播第一部。 */
     private void loadFeed(){
         if(feedLoading || !feedMore)return;
-        feedLoading=true;final int offset=feedCursor;final boolean first=feedList.isEmpty();
+        feedLoading=true;
+        final boolean first=feedList.isEmpty();
+        final boolean useBoard=feedSourceBoard;
+        final String ch=FEED_CHANNELS[Math.min(feedChannelIdx,FEED_CHANNELS.length-1)];
+        final int offset=useBoard?feedBoardOffset:feedCursor;
+        final String curCell=feedCell, curSession=useBoard?feedBoardSession:feedSession;
+        final Map<String,Long> cd=loadTvFeedCooldown();
+        final String filterIds=buildTvFilterIds(cd);
         if(first)setLoading(true,"正在准备刷剧…");
         App.io().execute(()->{
             ink.pengfei.lvguo.net.Browse.Result page=null;Exception failure=null;
-            try{page=ink.pengfei.lvguo.net.Browse.forYou(ink.pengfei.lvguo.net.Browse.CH_RECOMMEND,offset,first);}catch(Exception error){failure=error;}
+            try{
+                if(useBoard)page=ink.pengfei.lvguo.net.Browse.page(Repo.BOARD_RECOMMEND,"",offset,curSession);
+                else page=ink.pengfei.lvguo.net.Browse.forYou(ch,offset,curCell,curSession,filterIds);
+            }catch(Exception error){failure=error;}
             final ink.pengfei.lvguo.net.Browse.Result result=page;final Exception error=failure;
             ui.post(()->{
                 if(destroyed)return;
                 feedLoading=false;
                 if(result==null){
+                    if(!useBoard){
+                        advanceTvFeedSource();
+                        if(feedMore){loadFeed();return;}
+                    }else if(!feedFallback.isEmpty()){
+                        for(ink.pengfei.lvguo.model.Series item:feedFallback){
+                            if(item.seriesId!=null && feedSeen.add(item.seriesId))feedList.add(item);
+                        }
+                        feedFallback.clear();
+                        feedMore=false;
+                        if(feedIndex<0 && !feedList.isEmpty())feedShow(0,0);
+                        else if(feedWant>=0){int want=feedWant,dir=feedWantDir;feedWant=-1;if(want<feedList.size())feedShow(want,dir);else notice("没有更多了");}
+                        return;
+                    }
                     if(feedList.isEmpty())showError(sequence,ink.pengfei.lvguo.media.PlaybackError.of(ink.pengfei.lvguo.media.PlaybackError.online(this)
                             ?ink.pengfei.lvguo.media.PlaybackError.Kind.SERIES:ink.pengfei.lvguo.media.PlaybackError.Kind.OFFLINE,error));
                     else if(feedWant>=0){feedWant=-1;notice("推荐加载失败");}
                     return;
                 }
-                int before=feedList.size();
-                List<String> addedIds=new ArrayList<>();
-                for(ink.pengfei.lvguo.model.Series item:result.items)if(item.seriesId!=null && feedSeen.add(item.seriesId)){
-                    feedList.add(item);
-                    if(!first || feedList.size()>1)addedIds.add(item.seriesId);
+                if(useBoard){
+                    feedBoardOffset=result.next;
+                    feedBoardSession=result.session==null?"":result.session;
+                }else{
+                    feedCursor=result.next;
+                    feedCell=result.cell==null?"":result.cell;
+                    feedSession=result.session==null?"":result.session;
                 }
-                feedCursor=result.next;feedMore=result.more && feedList.size()>before;
+                List<String> addedIds=new ArrayList<>();
+                for(ink.pengfei.lvguo.model.Series item:result.items){
+                    if(item.seriesId==null || item.seriesId.isEmpty())continue;
+                    if(cd.containsKey(item.seriesId)){
+                        if(feedFallbackSeen.add(item.seriesId))feedFallback.add(item);
+                        continue;
+                    }
+                    if(feedSeen.add(item.seriesId)){
+                        feedList.add(item);
+                        if(!first || feedList.size()>1)addedIds.add(item.seriesId);
+                    }
+                }
+                if(addedIds.isEmpty()){
+                    feedDryPages++;
+                    if(!result.more || feedDryPages>=2)advanceTvFeedSource();
+                }else{
+                    feedDryPages=0;
+                    if(!result.more)advanceTvFeedSource();
+                }
+                if(!feedMore && feedList.isEmpty() && !feedFallback.isEmpty()){
+                    for(ink.pengfei.lvguo.model.Series item:feedFallback){
+                        if(item.seriesId!=null && feedSeen.add(item.seriesId))feedList.add(item);
+                    }
+                    feedFallback.clear();
+                }
                 if(!addedIds.isEmpty())App.io().execute(()->Repo.prefetch(addedIds));
+                if(addedIds.isEmpty() && feedMore && (feedList.isEmpty() || feedWant>=0 || feedList.size()-Math.max(0,feedIndex)<5)){
+                    loadFeed();
+                    return;
+                }
                 if(feedIndex<0 && !feedList.isEmpty())feedShow(0,0);
                 else if(feedWant>=0){int want=feedWant,dir=feedWantDir;feedWant=-1;if(want<feedList.size())feedShow(want,dir);else notice("没有更多了");}
                 else refreshFeedInfo();
@@ -3015,6 +3146,13 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         if(target>=feedList.size()){
             if(!feedMore && !feedLoading){notice("没有更多了");return;}
             feedWant=target;feedWantDir=dir;loadFeed();return;
+        }
+        if(feedIndex>=0 && feedIndex<feedList.size() && feedIndex!=target){
+            ink.pengfei.lvguo.model.Series prev=feedList.get(feedIndex);
+            if(prev!=null && prev.seriesId!=null){
+                long elapsed=feedSwitchedAt>0?android.os.SystemClock.elapsedRealtime()-feedSwitchedAt:0L;
+                markTvFeedSeen(prev.seriesId,elapsed>0 && elapsed<5000L);
+            }
         }
         feedIndex=target;feedSwitchedAt=android.os.SystemClock.elapsedRealtime();
         if(feedList.size()-target<5)loadFeed();

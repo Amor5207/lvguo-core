@@ -29,7 +29,7 @@ public class HomePage extends Page {
     private View first, gridTitle;
     private boolean loading, started, hasMore = true, feedFirstPage = true, billboardFromUser, autoFocus = true;
     private int cursor, navId, generation, feedIndex, feedsVisited, emptyPages;
-    private String session = UUID.randomUUID().toString();
+    private String session = UUID.randomUUID().toString(), cell = "";
     private final Set<String> seen = new HashSet<>();
     private String shownId = "";
 
@@ -382,7 +382,7 @@ public class HomePage extends Page {
 
     private void reset() {
         emptyPages = 0; generation++; cursor = 0; feedFirstPage = true; feedIndex = (feedIndex + 1) % FEEDS.length; feedsVisited = 0;
-        session = UUID.randomUUID().toString(); seen.clear(); billboardFromUser = false; shownId = "";
+        session = UUID.randomUUID().toString(); cell = ""; seen.clear(); billboardFromUser = false; shownId = "";
         grid.setData(null); grid.showLoading(); loading = false; hasMore = true; loadMore();
         scroll.scrollTo(0, 0);
     }
@@ -497,11 +497,23 @@ public class HomePage extends Page {
         Series s = new Series(); s.seriesId = it.seriesId; s.title = it.title; s.cover = Store.bestCover(it.seriesId, it.cover); s.firstVid = it.vid; s.episodeCount = it.episodeCount; return s;
     }
 
+    private String buildFilterIds() {
+        StringBuilder sb = new StringBuilder();
+        int n = 0;
+        for (String id : seen) {
+            if (id == null || id.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(',');
+            sb.append(id);
+            if (++n >= 60) break;
+        }
+        return sb.toString();
+    }
+
     private void loadMore() {
         if (loading || !hasMore) return;
         loading = true;
         final int token = generation, offset = cursor;
-        final boolean firstPage = feedFirstPage;
+        final String curCell = cell, filterIds = buildFilterIds();
         final String sid = session, filter = FEEDS[feedIndex];
         more.setText("•••"); status.setText(""); grid.showTailLoading();
         App.io().execute(() -> {
@@ -512,15 +524,15 @@ public class HomePage extends Page {
                 // 漫剧 / 真人剧频道失败时不拿榜单顶替（内容对不上），直接报错可重试
                 final String ch = channel;
                 try {
-                    if (Session.loggedIn()) { fetched = Browse.forYou(ch, offset, firstPage); usedForYou = true; }
+                    if (Session.loggedIn()) { fetched = Browse.forYou(ch, offset, curCell, sid, filterIds); usedForYou = true; }
                     else fetched = Browse.page(Repo.BOARD_RECOMMEND, filter, offset, sid);
                 } catch (Exception e) { if (!Browse.CH_RECOMMEND.equals(ch)) throw e; fetched = Browse.page(Repo.BOARD_RECOMMEND, filter, offset, sid); }
                 final Browse.Result result = fetched;
                 final boolean fromForYou = usedForYou;
                 host.runOnUiThread(() -> {
                     if (token != generation) return;
-                    loading = false; cursor = result.next; session = result.session; hasMore = result.more; feedFirstPage = false;
-                    if (!fromForYou && !hasMore && ++feedsVisited < FEEDS.length) { feedIndex = (feedIndex + 1) % FEEDS.length; cursor = 0; session = UUID.randomUUID().toString(); hasMore = true; }
+                    loading = false; cursor = result.next; session = result.session; cell = result.cell == null ? "" : result.cell; hasMore = result.more; feedFirstPage = false;
+                    if (!fromForYou && !hasMore && ++feedsVisited < FEEDS.length) { feedIndex = (feedIndex + 1) % FEEDS.length; cursor = 0; cell = ""; session = UUID.randomUUID().toString(); hasMore = true; }
                     List<Series> add = new ArrayList<>();
                     for (Series s : result.items) if (seen.add(s.seriesId)) add.add(s);
                     emptyPages = add.isEmpty() ? emptyPages + 1 : 0;
@@ -534,7 +546,8 @@ public class HomePage extends Page {
                     status.setText(""); status.setVisibility(View.GONE);
                     more.setText("加载更多"); more.setVisibility(View.GONE);
                     more.setOnClickListener(v -> loadMore());
-                    scroll.post(this::requestMoreIfNear);
+                    if (add.isEmpty() && hasMore && emptyPages < 3) loadMore();
+                    else scroll.post(this::requestMoreIfNear);
                 });
             } catch (Exception e) {
                 host.runOnUiThread(() -> {

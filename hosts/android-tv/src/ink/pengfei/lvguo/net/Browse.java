@@ -70,6 +70,7 @@ public final class Browse {
         public int next;
         public boolean more;
         public String session = "";
+        public String cell = "";
         public JSONObject selector;
     }
 
@@ -119,12 +120,24 @@ public final class Browse {
     }
 
     public static Result forYou(String channel, int offset, boolean first) throws Exception {
+        return forYou(channel, offset, "", "", "");
+    }
+
+    public static Result forYou(String channel, int offset, String cell, String session, String filterIds) throws Exception {
         JSONObject p = new JSONObject()
                 .put("channel", channel == null || channel.isEmpty() ? CH_RECOMMEND : channel)
                 .put("offset", Math.max(0, offset));
+        if (cell != null && !cell.isEmpty()) p.put("cell", cell);
+        if (session != null && !session.isEmpty()) p.put("session", session);
+        if (filterIds != null && !filterIds.isEmpty()) p.put("filterIds", filterIds);
         JSONObject res = CoreBridge.call("foryou", p);
         JSONObject pageObj = res.optJSONObject("page");
-        return parseResult(pageObj != null ? pageObj : res);
+        Result r = parseResult(pageObj != null ? pageObj : res);
+        r.cell = res.optString("cell", "");
+        if (r.session == null || r.session.isEmpty()) {
+            r.session = res.optString("session", "");
+        }
+        return r;
     }
 
     public static Result page(String board, String filter, int offset, String session) throws Exception {
