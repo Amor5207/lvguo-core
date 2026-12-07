@@ -104,11 +104,27 @@ fn find_box(d: &[u8], start: usize, end: usize, t: u32) -> Option<BoxRef> {
     boxes(d, start, end).into_iter().find(|b| b.typ == t)
 }
 
+/// 按 ITU-T H.265 Table A.8 计算在给定编码等级 `MaxLumaPs` 下，
+/// 当前画面像素数 `luma_ps` 所允许的最大解码图像缓冲区大小 `MaxDpbSize`。
+fn hevc_max_dpb_size(max_luma_ps: u64, luma_ps: u64) -> u64 {
+    const MAX_DPB_PIC_BUF: u64 = 6;
+    if luma_ps <= max_luma_ps / 4 {
+        (4 * MAX_DPB_PIC_BUF).min(16)
+    } else if luma_ps <= max_luma_ps / 2 {
+        (2 * MAX_DPB_PIC_BUF).min(16)
+    } else if luma_ps <= (3 * max_luma_ps) / 4 {
+        ((4 * MAX_DPB_PIC_BUF) / 3).min(16)
+    } else {
+        MAX_DPB_PIC_BUF
+    }
+}
+
 /// 上游不少片源把 HEVC 的 general_level_idc 写成 186（Level 6.2），
 /// 与 540P/1080P 的实际画面完全不符。按等级过滤解码能力的播放器
 /// （Android Media3 等）会判定 NO_EXCEEDS_CAPABILITIES 而拒绝起播，
-/// 因此按分辨率重算一个可信等级，同时修正 hvcC 与内嵌 SPS。
-fn hevc_level_idc_for(width: u64, height: u64) -> u8 {
+/// 因此同时按分辨率、帧率与 VPS 声明的 DPB 需求帧数重算可信等级，
+/// 防止 1080p 因 MaxDpbSize 不足被降成 Level 4.1（仅允许 6 帧 DPB）而硬件解码卡顿。
+fn hevc_level_idc_for(width: u64, height: u64, required_dpb: u64) -> u8 {
     // (level_idc, MaxLumaPs, MaxLumaSr)；按 60fps 估算，宁高不低。
     const LEVELS: &[(u8, u64, u64)] = &[
         (30, 36_864, 552_960),
@@ -128,11 +144,160 @@ fn hevc_level_idc_for(width: u64, height: u64) -> u8 {
     let luma_ps = width.saturating_mul(height);
     let luma_sr = luma_ps.saturating_mul(60);
     for &(idc, max_ps, max_sr) in LEVELS {
-        if luma_ps <= max_ps && luma_sr <= max_sr {
+        if luma_ps <= max_ps
+            && luma_sr <= max_sr
+            && hevc_max_dpb_size(max_ps, luma_ps) >= required_dpb
+        {
             return idc;
         }
     }
     186
+}
+
+struct RbspBits<'a> {
+    bytes: &'a [u8],
+    bit_pos: usize,
+}
+
+impl<'a> RbspBits<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, bit_pos: 0 }
+    }
+
+    fn read_bit(&mut self) -> Option<u8> {
+        let byte_idx = self.bit_pos >> 3;
+        if byte_idx >= self.bytes.len() {
+            return None;
+        }
+        let bit_shift = 7 - (self.bit_pos & 7);
+        self.bit_pos += 1;
+        Some((self.bytes[byte_idx] >> bit_shift) & 1)
+    }
+
+    fn read_bits(&mut self, n: usize) -> Option<u32> {
+        let mut v = 0u32;
+        for _ in 0..n {
+            v = (v << 1) | (self.read_bit()? as u32);
+        }
+        Some(v)
+    }
+
+    fn skip_bits(&mut self, n: usize) -> Option<()> {
+        if self.bit_pos.checked_add(n)? > self.bytes.len() * 8 {
+            return None;
+        }
+        self.bit_pos += n;
+        Some(())
+    }
+
+    fn read_ue(&mut self) -> Option<u64> {
+        let mut zeros = 0usize;
+        while self.read_bit()? == 0 {
+            zeros += 1;
+            if zeros > 31 {
+                return None;
+            }
+        }
+        if zeros == 0 {
+            return Some(0);
+        }
+        let suffix = self.read_bits(zeros)? as u64;
+        Some(((1u64 << zeros) - 1) + suffix)
+    }
+}
+
+/// 解析 HEVC VPS NAL 单元中声明的最大 DPB 缓冲帧数（`vps_max_dec_pic_buffering_minus1 + 1`）。
+fn parse_vps_max_dpb(nal: &[u8]) -> Option<u64> {
+    if nal.len() <= 2 {
+        return None;
+    }
+    let mut rbsp = Vec::with_capacity(nal.len() - 2);
+    let mut zeros = 0usize;
+    for &b in &nal[2..] {
+        if zeros == 2 && b == 3 {
+            zeros = 0;
+            continue;
+        }
+        zeros = if b == 0 { zeros + 1 } else { 0 };
+        rbsp.push(b);
+    }
+
+    let mut r = RbspBits::new(&rbsp);
+    // vps_video_parameter_set_id(4) + internal(1) + available(1) + max_layers_minus1(6)
+    r.skip_bits(12)?;
+    let max_sub_layers_minus1 = r.read_bits(3)? as usize;
+    // temporal_id_nesting_flag(1) + reserved_0xffff_16bits(16)
+    r.skip_bits(17)?;
+
+    // profile_tier_level(1, max_sub_layers_minus1)
+    r.skip_bits(96)?;
+    let mut sub_layer_flags = [(false, false); 7];
+    for flag in sub_layer_flags.iter_mut().take(max_sub_layers_minus1) {
+        let p = r.read_bit()? != 0;
+        let l = r.read_bit()? != 0;
+        *flag = (p, l);
+    }
+    if max_sub_layers_minus1 > 0 {
+        r.skip_bits((8 - max_sub_layers_minus1) * 2)?;
+    }
+    for &(p, l) in sub_layer_flags.iter().take(max_sub_layers_minus1) {
+        if p {
+            r.skip_bits(88)?;
+        }
+        if l {
+            r.skip_bits(8)?;
+        }
+    }
+
+    let ordering_present = r.read_bit()? != 0;
+    let start = if ordering_present {
+        0
+    } else {
+        max_sub_layers_minus1
+    };
+    let mut max_dpb = 1u64;
+    for _ in start..=max_sub_layers_minus1 {
+        let dpb_m1 = r.read_ue()?;
+        let _reorder = r.read_ue()?;
+        let _latency = r.read_ue()?;
+        max_dpb = max_dpb.max(dpb_m1.saturating_add(1));
+    }
+    Some(max_dpb.clamp(1, 16))
+}
+
+/// 从 `hvcC` 的 VPS 参数集读取实际需要的 DPB 帧数；若缺省或无法解析，保守按 8 帧处理。
+fn hvcc_required_dpb(d: &[u8], hvcc: BoxRef) -> u64 {
+    let p = hvcc.pay_start;
+    if p + 23 > hvcc.end {
+        return 8;
+    }
+    let arrays = d[p + 22] as usize;
+    let mut at = p + 23;
+    for _ in 0..arrays {
+        if at + 3 > hvcc.end {
+            break;
+        }
+        let nal_type = d[at] & 0x3f;
+        let count = u16::from_be_bytes([d[at + 1], d[at + 2]]) as usize;
+        at += 3;
+        for _ in 0..count {
+            if at + 2 > hvcc.end {
+                return 8;
+            }
+            let len = u16::from_be_bytes([d[at], d[at + 1]]) as usize;
+            at += 2;
+            if at + len > hvcc.end {
+                return 8;
+            }
+            if nal_type == 32 {
+                if let Some(dpb) = parse_vps_max_dpb(&d[at..at + len]) {
+                    return dpb;
+                }
+            }
+            at += len;
+        }
+    }
+    8
 }
 
 /// hvcC 内嵌参数集的 general_level_idc（相对 NAL 头之后的 RBSP 偏移）：
@@ -140,25 +305,24 @@ fn hevc_level_idc_for(width: u64, height: u64) -> u8 {
 /// SPS 为 1 字节层信息 + profile_tier_level，等级在第 12 字节。
 /// 扫描时需跳过防竞争字节 0x000003。VPS 与 SPS 的 profile_tier_level 必须一致，
 /// 只改 SPS 会让严格校验的解码器在 configure 阶段直接拒绝初始化。
-/// 对单个 HEVC NAL 单元原地修正 RBSP `general_level_idc`（跳过 0x000003 防竞争字节）。
+/// 对单个 HEVC NAL 单元原地修正 RBSP `general_level_idc`（逐字节状态机跳过 0x000003）。
 /// 目标等级均 >= 30，替换单字节既不会触发防竞争转义也不会改变 NAL/Sample 长度。
 fn patch_nal_rbsp_level(nal: &mut [u8], target: usize, level: u8) {
     if nal.len() <= 2 {
         return;
     }
-    let mut i = 2usize;
     let mut rbsp = 0usize;
-    while i < nal.len() {
-        if rbsp == target {
-            nal[i] = level;
-            return;
-        }
-        if i + 2 < nal.len() && nal[i] == 0 && nal[i + 1] == 0 && nal[i + 2] == 3 {
-            i += 3;
-            rbsp += 2;
+    let mut zeros = 0usize;
+    for b in &mut nal[2..] {
+        if zeros == 2 && *b == 3 {
+            zeros = 0;
             continue;
         }
-        i += 1;
+        if rbsp == target {
+            *b = level;
+            return;
+        }
+        zeros = if *b == 0 { zeros + 1 } else { 0 };
         rbsp += 1;
     }
 }
@@ -270,7 +434,8 @@ fn patch_hevc_level(d: &mut [u8]) -> Option<(usize, u8)> {
                 continue;
             }
             let declared = d[hvcc.pay_start + 12];
-            let target = hevc_level_idc_for(width, height);
+            let required_dpb = hvcc_required_dpb(d, hvcc);
+            let target = hevc_level_idc_for(width, height, required_dpb);
             if declared <= target {
                 continue;
             }
@@ -661,6 +826,29 @@ impl CencIndex {
         })
     }
 
+    /// 若当前流式块末尾恰好截断了某个 HEVC 样本的前 256 字节（可能包含带内 VPS/SPS），
+    /// 返回建议延后到下一块一起处理的尾部字节数，避免跨 TCP 分片漏修带内参数集。
+    pub fn hevc_trailing_split(&self, offset: i64, len: usize) -> usize {
+        if self.hevc_patch.is_none() || len == 0 {
+            return 0;
+        }
+        let end = offset + len as i64;
+        let after = self.samples.partition_point(|s| s.off < end);
+        if after == 0 {
+            return 0;
+        }
+        let last = &self.samples[after - 1];
+        if !last.is_hevc || last.off < offset {
+            return 0;
+        }
+        let head_limit = last.off + (last.size as i64).min(256);
+        if end < head_limit {
+            ((end - last.off) as usize).min(len)
+        } else {
+            0
+        }
+    }
+
     pub fn transform(&self, data: &mut [u8], offset: i64) -> Result<(), String> {
         let end = offset + data.len() as i64;
         let mut at = self
@@ -757,9 +945,11 @@ mod tests {
 
     #[test]
     fn hevc_level_matches_resolution() {
-        assert_eq!(hevc_level_idc_for(1922, 1080), 123);
-        assert_eq!(hevc_level_idc_for(962, 540), 93);
-        assert_eq!(hevc_level_idc_for(3840, 2160), 153);
+        assert_eq!(hevc_level_idc_for(1080, 1920, 8), 150);
+        assert_eq!(hevc_level_idc_for(1080, 1920, 6), 123);
+        assert_eq!(hevc_level_idc_for(720, 1280, 7), 120);
+        assert_eq!(hevc_level_idc_for(962, 540, 7), 93);
+        assert_eq!(hevc_level_idc_for(3840, 2160, 6), 153);
     }
 
     #[test]
@@ -768,10 +958,14 @@ mod tests {
         let mut sps = vec![
             0x42, 0x01, 0x01, 0x01, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xBA,
         ];
-        // 最小 VPS：NAL 头 + 2 字节层信息 + 2 字节 0xFFFF + profile_tier_level（等级偏移 15）。
+        // 真实 1080p VPS（含 vps_max_dec_pic_buffering_minus1 = 7 -> DPB = 8）。
         let mut vps = vec![
-            0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xBA,
+            0x40, 0x01, 0x0c, 0x02, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03,
+            0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0xba, 0x00, 0x00, 0x88, 0x24, 0x41, 0x60,
+            0x48,
         ];
+        assert_eq!(parse_vps_max_dpb(&vps), Some(8));
+
         let mut hvcc_payload = vec![0u8; 23];
         hvcc_payload[0] = 1;
         hvcc_payload[1] = 1;
@@ -780,6 +974,7 @@ mod tests {
         hvcc_payload.push(0x20); // nal_unit_type = 32 (VPS)
         hvcc_payload.extend_from_slice(&(1u16).to_be_bytes());
         hvcc_payload.extend_from_slice(&(vps.len() as u16).to_be_bytes());
+        let vps_len = vps.len();
         hvcc_payload.append(&mut vps);
         hvcc_payload.push(0x21); // nal_unit_type = 33 (SPS)
         hvcc_payload.extend_from_slice(&(1u16).to_be_bytes());
@@ -788,8 +983,8 @@ mod tests {
         let hvcc = bx(b"hvcC", &hvcc_payload);
 
         let mut entry_payload = vec![0u8; 78];
-        entry_payload[24..26].copy_from_slice(&1922u16.to_be_bytes());
-        entry_payload[26..28].copy_from_slice(&1080u16.to_be_bytes());
+        entry_payload[24..26].copy_from_slice(&1080u16.to_be_bytes());
+        entry_payload[26..28].copy_from_slice(&1920u16.to_be_bytes());
         entry_payload.extend_from_slice(&hvcc);
         let entry = bx(b"hvc1", &entry_payload);
 
@@ -805,14 +1000,16 @@ mod tests {
 
         patch_hevc_level(&mut moov);
         let hv = moov.windows(4).position(|w| w == b"hvcC").unwrap();
-        assert_eq!(moov[hv + 4 + 12], 123);
+        // 1080x1920 + 8 帧 DPB 需要 Level 5.0 (150)，不能被降到 Level 4.1 (123)。
+        assert_eq!(moov[hv + 4 + 12], 150);
         // VPS 里也必须同步，否则参数集等级不一致会让解码器拒绝初始化。
         let vps_at = moov
             .windows(6)
-            .position(|w| w == b"\x40\x01\x0c\x01\xff\xff")
+            .position(|w| w == b"\x40\x01\x0c\x02\xff\xff")
             .unwrap();
-        assert_eq!(moov[vps_at + 2 + 15], 123);
-        assert_eq!(moov[moov.len() - 1], 123);
+        assert_eq!(moov[vps_at + 21], 150);
+        assert_eq!(vps_len, 29);
+        assert_eq!(moov[moov.len() - 1], 150);
     }
 
     #[test]
@@ -820,6 +1017,7 @@ mod tests {
         let sps_init = vec![
             0x42, 0x01, 0x01, 0x01, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xBA,
         ];
+        // 无 ordering info 时保守回退 required_dpb = 8，因此 1920x1080 -> Level 5.0 (150)。
         let vps_init = vec![
             0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xBA,
         ];
@@ -857,7 +1055,7 @@ mod tests {
 
         let (nal_len_size, level) = patch_hevc_level(&mut moov).expect("should patch");
         assert_eq!(nal_len_size, 4);
-        assert_eq!(level, 123);
+        assert_eq!(level, 150);
 
         // Construct an in-band mdat sample: length-prefixed VPS + SPS + IDR VCL NAL
         let mut sample = Vec::new();
@@ -872,9 +1070,9 @@ mod tests {
 
         patch_inband_hevc_sample(&mut sample, nal_len_size, level);
         assert_eq!(sample.len(), orig_len);
-        // Check in-band VPS & SPS level bytes match moov/hvcC (123) and VCL payload untouched
-        assert_eq!(sample[4 + vps_init.len() - 1], 123);
-        assert_eq!(sample[4 + vps_init.len() + 4 + sps_init.len() - 1], 123);
+        // Check in-band VPS & SPS level bytes match moov/hvcC (150) and VCL payload untouched
+        assert_eq!(sample[4 + vps_init.len() - 1], 150);
+        assert_eq!(sample[4 + vps_init.len() + 4 + sps_init.len() - 1], 150);
         assert_eq!(&sample[sample.len() - 4..], &vcl[..]);
     }
 }

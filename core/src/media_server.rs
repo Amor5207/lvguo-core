@@ -617,7 +617,8 @@ async fn stream_media_range<W: AsyncWrite + Unpin>(
         let mut current_resp = upstream_resp;
         let mut resume_retries: u8 = 0;
         let expected_end = end;
-        while cur <= expected_end {
+        let mut pending: Vec<u8> = Vec::new();
+        while cur + pending.len() <= expected_end {
             let Some(mut resp) = current_resp.take() else {
                 break;
             };
@@ -638,14 +639,34 @@ async fn stream_media_range<W: AsyncWrite + Unpin>(
                 };
                 match chunk_res {
                     Ok(Ok(Some(chunk))) => {
-                        if cur > expected_end {
+                        if cur + pending.len() > expected_end {
                             break;
                         }
-                        let max_take = (expected_end - cur + 1).min(chunk.len());
+                        let max_take = (expected_end - (cur + pending.len()) + 1).min(chunk.len());
                         if max_take == 0 {
                             break;
                         }
-                        let mut buf = chunk[..max_take].to_vec();
+                        let mut buf = if pending.is_empty() {
+                            chunk[..max_take].to_vec()
+                        } else {
+                            let mut merged = std::mem::take(&mut pending);
+                            merged.extend_from_slice(&chunk[..max_take]);
+                            merged
+                        };
+                        let more_coming = cur + buf.len() <= expected_end;
+                        if more_coming {
+                            if let Some(ref idx) = meta.index {
+                                let split = idx.hevc_trailing_split(cur as i64, buf.len());
+                                if split == buf.len() && buf.len() < 256 {
+                                    pending = buf;
+                                    continue;
+                                }
+                                if split > 0 && split < buf.len() {
+                                    let keep = buf.len() - split;
+                                    pending = buf.split_off(keep);
+                                }
+                            }
+                        }
                         if let Some(ref idx) = meta.index {
                             if idx.transform(&mut buf, cur as i64).is_err() {
                                 return Ok(());
@@ -655,12 +676,12 @@ async fn stream_media_range<W: AsyncWrite + Unpin>(
                             return Ok(());
                         }
                         cur += buf.len();
-                        if cur > expected_end {
+                        if cur + pending.len() > expected_end {
                             break;
                         }
                     }
                     Ok(Ok(None)) => {
-                        if cur <= expected_end {
+                        if cur + pending.len() <= expected_end {
                             need_resume = true;
                         }
                         break;
@@ -671,11 +692,12 @@ async fn stream_media_range<W: AsyncWrite + Unpin>(
                     }
                 }
             }
-            if !need_resume || cur > expected_end || resume_retries >= 2 {
+            if !need_resume || cur + pending.len() > expected_end || resume_retries >= 2 {
                 break;
             }
             resume_retries += 1;
-            match open_range_stream(&meta.urls, cur, expected_end, stream_http).await {
+            let resume_from = cur + pending.len();
+            match open_range_stream(&meta.urls, resume_from, expected_end, stream_http).await {
                 Ok(next_resp) => {
                     current_resp = Some(next_resp);
                 }
@@ -688,7 +710,8 @@ async fn stream_media_range<W: AsyncWrite + Unpin>(
                         if fresh_meta.total_size == total {
                             meta = fresh_meta;
                             if let Ok(next_resp) =
-                                open_range_stream(&meta.urls, cur, expected_end, stream_http).await
+                                open_range_stream(&meta.urls, resume_from, expected_end, stream_http)
+                                    .await
                             {
                                 current_resp = Some(next_resp);
                             }
@@ -696,6 +719,16 @@ async fn stream_media_range<W: AsyncWrite + Unpin>(
                     }
                 }
                 Err((false, _)) => break,
+            }
+        }
+        if !pending.is_empty() {
+            if let Some(ref idx) = meta.index {
+                if idx.transform(&mut pending, cur as i64).is_err() {
+                    return Ok(());
+                }
+            }
+            if writer.write_all(&pending).await.is_err() {
+                return Ok(());
             }
         }
     }

@@ -6,10 +6,10 @@
 
 **用遥控器大屏看剧，用桌面端沉浸追剧，更用单一共享核心自由衍生你自己的客户端。**
 
-核心引擎 **`lvguo-core`（1.2.2 · ABI v1）** × 全端官方宿主与界面发行版（**3.2.2**）
+核心引擎 **`lvguo-core`（1.2.3 · ABI v1）** × 全端官方宿主与界面发行版（**3.2.2**）
 
 [![Client Release](https://img.shields.io/badge/client-v3.2.2-2ea44f?style=flat-square)](https://github.com/Amor5207/lvguo-core/releases/tag/v3.2.2)
-[![Core ABI](https://img.shields.io/badge/core-1.2.2%20(ABI%20v1)-16a34a?style=flat-square)](sdk/lvguo_core.h)
+[![Core ABI](https://img.shields.io/badge/core-1.2.3%20(ABI%20v1)-16a34a?style=flat-square)](sdk/lvguo_core.h)
 [![Downloads](https://img.shields.io/github/downloads/Amor5207/lvguo-core/total?style=flat-square&label=downloads&color=0d9488)](https://github.com/Amor5207/lvguo-core/releases)
 [![Android](https://img.shields.io/badge/Android-6.0%2B-3ddc84?style=flat-square&logo=android&logoColor=white)](#下载与安装)
 [![Desktop](https://img.shields.io/badge/Desktop-Windows%20%7C%20macOS%20%7C%20Linux-0a84ff?style=flat-square)](#下载与安装)
@@ -28,15 +28,15 @@
 
 ## 简介与维护策略
 
-**绿果 3.0** 彻底重构了原有的多端耦合架构，将请求签名、设备注册、扫码/短信登录、内容检索、CENC 流式解密、多线程断点下载以及热更新逻辑全部收口至单一原生动态库 **`lvguo-core`（v1.2.2）**；全端全面取消邀请码与强制登录限制，打开即可看剧、搜索与 1080p 播放，账号仅用于可选的跨端云同步。
+**绿果 3.0** 彻底重构了原有的多端耦合架构，将请求签名、设备注册、扫码/短信登录、内容检索、CENC 流式解密、多线程断点下载以及热更新逻辑全部收口至单一原生动态库 **`lvguo-core`（v1.2.3）**；全端全面取消邀请码与强制登录限制，打开即可看剧、搜索与 1080p 播放，账号仅用于可选的跨端云同步。
 
 针对不同使用者，项目提供两条明确路径：
 
 - **面向普通用户**：直接下载 **3.2.2 全端通用包**（Android TV APK、Windows 统一安装程序、macOS Universal 镜像或 Linux/Web 包），开箱即用；未来只需在设置中通过**单文件 Core 热更新**即可保持解析与播放可用。
-- **面向开发者与 AI 玩家**：直接集成 **`lvguo-core`（v1.2.2）** 提供的 C-ABI、HTTP RPC（`POST /api/call`）或 Android JNI 接口，结合 **AI 编程助手**，在任意语言和界面框架下快速构建完全符合自己交互习惯的客户端。
+- **面向开发者与 AI 玩家**：直接集成 **`lvguo-core`（v1.2.3）** 提供的 C-ABI、HTTP RPC（`POST /api/call`）或 Android JNI 接口，结合 **AI 编程助手**，在任意语言和界面框架下快速构建完全符合自己交互习惯的客户端。
 
 > **维护范围声明（请务必知悉）**
-> - **长期持续维护：`lvguo-core`（v1.2.2 核心引擎）** —— 持续跟进协议适配、请求签名、流媒体解密、下载器优化与稳定性修复，各端通过替换**单个核心动态库文件**即可热升级。
+> - **长期持续维护：`lvguo-core`（v1.2.3 核心引擎）** —— 持续跟进协议适配、请求签名、流媒体解密、下载器优化与稳定性修复，各端通过替换**单个核心动态库文件**即可热升级。
 > - **维护节奏：官方上层 UI（v3.2.2）** —— Android TV、PC 客户端及 Web 前端自 `3.0` 起已稳定定型，**以稳定性与兼容性修复为主，界面仅做必要的易用性补充**。
 
 ---
@@ -66,7 +66,7 @@
 
 [幕间 MUJIAN](https://github.com/Amor5207/mujian) 是面向桌面浏览器的影院风格短剧界面。[在线体验](https://mj.pengfei.ink/) · [项目源码与部署说明](https://github.com/Amor5207/mujian)
 
-项目使用 **WorkBuddy + GLM-5.4** 辅助设计与开发，基于 **lvguo-core 1.2.2（ABI v1）** 和 **Web 宿主 3.2.2** 构建。浏览器通过宿主提供的 HTTP 接口获取内容、管理账号与观看进度，并使用媒体接口播放剧集。
+项目使用 **WorkBuddy + GLM-5.4** 辅助设计与开发，基于 **lvguo-core 1.2.3（ABI v1）** 和 **Web 宿主 3.2.2** 构建。浏览器通过宿主提供的 HTTP 接口获取内容、管理账号与观看进度，并使用媒体接口播放剧集。
 
 界面围绕影院舞台组织首页推荐、分类与榜单、剧集详情和播放器，以 Three.js 呈现封面与场景转场，结合骨架屏、连续加载、下一集预加载和浏览器本地手势识别，探索独立 UI 的交互方式。移动设备访问时会引导使用电脑打开。
 
@@ -161,7 +161,7 @@ flowchart TB
         TvHost["hosts/android-tv + Media3"]
     end
 
-    subgraph CORE["核心层 · lvguo-core（v1.2.2 · ABI v1 · 单文件热替换）"]
+    subgraph CORE["核心层 · lvguo-core（v1.2.3 · ABI v1 · 单文件热替换）"]
         direction LR
         Boundary["C-ABI / JNI / HTTP RPC"]
         Stream["Tokio 引擎 & CENC 流解密"]
@@ -200,7 +200,7 @@ flowchart TB
 
 | 目录 / 文件 | 版本 | 职责说明 |
 | --- | --- | --- |
-| [`core/`](./core) | `1.2.2` | 核心共享动态库（`cdylib` + `rlib`），内部含 `cenc/`、`sign/`、`upstream/`、`runtime.rs`、`media_server.rs`、`downloader.rs`、`http_server.rs`、`updater.rs`、`jni_bridge.rs`、`limiter.rs` 等模块。 |
+| [`core/`](./core) | `1.2.3` | 核心共享动态库（`cdylib` + `rlib`），内部含 `cenc/`、`sign/`、`upstream/`、`runtime.rs`、`media_server.rs`、`downloader.rs`、`http_server.rs`、`updater.rs`、`jni_bridge.rs`、`limiter.rs` 等模块。 |
 | [`hosts/common/`](./hosts/common) | `3.2.2` | PC 与 Web 共用加载器：负责单文件热更查找、ABI 验证、`.attempt` 回退与内嵌 `web-ui/` 资产查找表。 |
 | [`hosts/pc/`](./hosts/pc) | `3.2.2` | 桌面宿主：启动无边框 WebView 或本地浏览器，注册原生播放器回调以联动本地 `mpv` 与着色器参数。 |
 | [`hosts/web/`](./hosts/web) | `3.2.2` | 极薄 Web 服务端宿主：托管统一前端并支持一键 `service install|status|uninstall` 系统服务托管。 |
@@ -333,7 +333,7 @@ Android 应用只需将 `liblvguo_core.so` 置于对应 ABI 目录并通过 `ink
 
 | 项目 | 数值 | 说明 |
 | --- | --- | --- |
-| 核心引擎 **`lvguo-core`** | `1.2.2`（`ABI v1`） | 持续维护版本；通过 `core-v*` Tag 独立分发单文件动态库与 SDK |
+| 核心引擎 **`lvguo-core`** | `1.2.3`（`ABI v1`） | 持续维护版本；通过 `core-v*` Tag 独立分发单文件动态库与 SDK |
 | **Android TV / PC / Web 宿主与前端** | `3.2.2`（内部版本号 `3027`） | 官方参照版；除致命 Bug 外不再更新 UI（通过 `v*` Tag 发布） |
 | Android 应用包名 | `ink.pengfei.lvguo` | minSdk 23（Android 6.0+）/ targetSdk 28 |
 
