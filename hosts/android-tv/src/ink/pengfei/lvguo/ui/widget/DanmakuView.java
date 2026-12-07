@@ -23,7 +23,7 @@ import java.util.Map;
  * TV 端高性能低功耗弹幕视图：
  * 1. 离屏 Bitmap 绘制缓存（首次生成时渲染描边+文本+表情+赞数，每帧仅 drawBitmap 贴图）；
  * 2. 引用计数 + LRU（上限 80 张 / 8 MiB）管理缓存 Bitmap，配合 Item 对象池消除绘制循环 GC；
- * 3. 轨道尾部追赶碰撞检测 + ~30fps 低功耗帧率节流，暂停/离屏/空队列即刻停帧省电。
+ * 3. 轨道尾部追赶碰撞检测 + VSYNC 对齐逐帧驱动，暂停/离屏/空队列即刻停帧省电。
  */
 public class DanmakuView extends View {
     public static final float[] SPEEDS = {0.7f, 1f, 1.4f};
@@ -36,7 +36,6 @@ public class DanmakuView extends View {
     public static final String[] AREA_LABELS = {"1/4 屏", "半屏", "3/4 屏", "全屏"};
     private static final int[] DENSITY_CAPS = {12, 32, 64, 180};
     private static final long[] DENSITY_COOLDOWN_MS = {180L, 0L, 0L, 0L};
-    private static final long FRAME_INTERVAL_MS = 32L;
     private static final int MAX_POOL = 64;
     private static final int MAX_BMP_CACHE = 80;
     private static final int MAX_BMP_BYTES = 8 * 1024 * 1024;
@@ -179,7 +178,7 @@ public class DanmakuView extends View {
         paused = value;
         lastFrame = 0;
         if (!paused && (!items.isEmpty() || !pending.isEmpty())) {
-            postInvalidateDelayed(FRAME_INTERVAL_MS);
+            postInvalidateOnAnimation();
         }
     }
 
@@ -322,7 +321,7 @@ public class DanmakuView extends View {
         if (!mine && cooldown > 0 && lastSpawnMs > 0 && now - lastSpawnMs < cooldown) {
             if (pending.size() < cap) pending.add(it);
             else recycleItem(it);
-            postInvalidateDelayed(FRAME_INTERVAL_MS);
+            postInvalidateOnAnimation();
             return false;
         }
 
@@ -489,7 +488,7 @@ public class DanmakuView extends View {
             }
         }
         if ((!items.isEmpty() || !pending.isEmpty()) && !paused) {
-            postInvalidateDelayed(FRAME_INTERVAL_MS);
+            postInvalidateOnAnimation();
         }
     }
 
