@@ -416,11 +416,12 @@
     var textWCache = new Map();
     var bmpCache = new Map();
     var emojiImgs = Object.create(null);
+    var prevMaxY = 0;
 
     function syncSize() {
       W = layer.clientWidth || 0;
       H = layer.clientHeight || 0;
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      dpr = Math.min(window.devicePixelRatio || 1, W > 1440 ? 1.25 : 1.5);
       if (W > 0 && H > 0) {
         var pw = Math.max(1, Math.round(W * dpr));
         var ph = Math.max(1, Math.round(H * dpr));
@@ -429,6 +430,7 @@
           canvas.height = ph;
         }
         if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        prevMaxY = H;
         if (live.length && cfg.on) renderFrame(0);
       }
     }
@@ -689,8 +691,9 @@
 
     function renderFrame(dt) {
       if (!ctx || W <= 0 || H <= 0) return;
-      ctx.clearRect(0, 0, W, H);
-      var hov = null;
+      var clearH = prevMaxY > 0 ? Math.min(H, Math.ceil(prevMaxY + 12)) : H;
+      ctx.clearRect(0, 0, W, clearH);
+      var hov = null, curMaxY = 0;
       for (var i = live.length - 1; i >= 0; i--) {
         var r = live[i];
         if (!r.hovered && dt > 0) r.x -= r.spd * dt;
@@ -709,8 +712,9 @@
           r.h = r.bmp.logH;
           r.dirty = false;
         }
+        if (r.y + r.h > curMaxY) curMaxY = r.y + r.h;
         if (r === hoveredRec || r.hovered) { hov = r; continue; }
-        if (r.bmp) ctx.drawImage(r.bmp.off, r.x, r.y, r.bmp.logW, r.bmp.logH);
+        if (r.bmp) ctx.drawImage(r.bmp.off, r.x | 0, r.y | 0, r.bmp.logW, r.bmp.logH);
       }
       if (hov) {
         var barW = (!hoverBar.hidden && hoverBar.offsetWidth) ? hoverBar.offsetWidth : 0;
@@ -721,6 +725,7 @@
           pillRight = Math.max(pillRight, bx + barW + 8);
         }
         var pw = Math.max(hov.w + 20, pillRight - px), ph = hov.h + 8;
+        if (py + ph > curMaxY) curMaxY = py + ph;
         ctx.save();
         drawHoverPill(ctx, px, py, pw, ph, ph / 2);
         ctx.fillStyle = 'rgba(16, 18, 22, 0.82)';
@@ -729,9 +734,10 @@
         ctx.strokeStyle = themePrimary();
         ctx.stroke();
         ctx.restore();
-        if (hov.bmp) ctx.drawImage(hov.bmp.off, hov.x, hov.y, hov.bmp.logW, hov.bmp.logH);
+        if (hov.bmp) ctx.drawImage(hov.bmp.off, hov.x | 0, hov.y | 0, hov.bmp.logW, hov.bmp.logH);
         if (hoveredRec === hov) updateHoverBarPos(hov);
       }
+      prevMaxY = curMaxY;
     }
 
     function loop(ts) {
@@ -784,6 +790,7 @@
       live.length = 0;
       lanes.length = 0;
       if (ctx && W > 0 && H > 0) ctx.clearRect(0, 0, W, H);
+      prevMaxY = 0;
     }
 
     function normalizeItem(x, i, total, d) {

@@ -2868,6 +2868,11 @@
       playFail(er && er.message);
     });
   }
+  function isHevcSupported(vidEl) {
+    var el0 = vidEl || document.createElement('video');
+    if (!el0 || typeof el0.canPlayType !== 'function') return false;
+    return !!(el0.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') || el0.canPlayType('video/mp4; codecs="hev1.1.6.L93.B0"'));
+  }
   function openPlayer(d, index, posMs, reuseHistory, feed) {
     if (PL) return; closeMenu();
     if (!feed && !isStandalonePlay()) {
@@ -3877,7 +3882,7 @@
     function applyInfo(r) {
       S.isLocal = !!(r.localFile || r.isLocal);
       var rawGears = Array.isArray(r.gears) ? r.gears : [];
-      var hevcOk = !!(v || document.createElement('video')).canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"');
+      var hevcOk = isHevcSupported(v);
       var byDef = Object.create(null);
       rawGears.forEach(function (g) {
         if (!g || !g.definition) return;
@@ -4112,7 +4117,7 @@
           r = warm ? await warm.promise : await playInfo(ep.vid, S.activeQuality, !!options.force, !!options.online);
           if (PL !== S || tk !== S.token) return;
           if (!warm && r && r.gears && r.gears.length) {
-            var hevcOk0 = !!nv.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"');
+            var hevcOk0 = isHevcSupported(nv);
             var g0 = r.gears.find(function (g) { return g.definition === r.definition; });
             if (!hevcOk0 && g0 && /hvc1|hev1|hevc|h265/i.test(g0.codec || '')) {
               var compatG = r.gears.slice().sort(function (a, b) { return (+b.short || 0) - (+a.short || 0); })
@@ -4199,7 +4204,7 @@
       }
       recovery.attempts++;
       var current = (v && isFinite(v.currentTime) && v.currentTime > 0) ? v.currentTime : (S.start || 0);
-      var hevcOk = !!(v || document.createElement('video')).canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"');
+      var hevcOk = isHevcSupported(v);
       var gears = (S.gears || []).filter(function (g) { return g && g.definition && +g.short > 0 && !/bvc2|bytevc2/i.test(g.codec || ''); })
         .sort(function (a, b) { return +b.short - +a.short; });
       var currentGear = gears.find(function (g) { return g.definition === S.activeQuality; });
@@ -4208,8 +4213,8 @@
       if (recovery.attempts > recovery.budget) { fail('自动恢复多次后仍无法播放本集'); return; }
       recovery.qualityFailures = (recovery.qualityFailures || 0) + 1;
       var isHevcUnsupported = currentGear && /hvc1|hev1|hevc|h265/i.test(currentGear.codec || '') && !hevcOk;
-      // 起播首帧尚未出现或遇到不支持的 HEVC 档位时，第 1 次失败即快速切下一档，避免原地反复「正在加载/正在缓冲」三次
-      var stepThreshold = (!S.visible || isHevcUnsupported) ? 1 : 2;
+      // 仅当确认不支持当前 HEVC 编码时第 1 次失败即切下一档，否则先原清晰度重试 1 次，避免首帧偶发抖动立刻降到 720p
+      var stepThreshold = isHevcUnsupported ? 1 : 2;
       if (recovery.qualityFailures >= stepThreshold) {
         if (qualityIndex >= 0 && qualityIndex < gears.length - 1) {
           var nextIdx = qualityIndex + 1;
@@ -4240,7 +4245,7 @@
       hideEpLoading();
       $('.pload', el).classList.add('hide'); var o = $('.perr', el); if (o) o.remove();
       var gear = (S.gears || []).find(function (g) { return g.definition === S.activeQuality; });
-      var hevc = (v || document.createElement('video')).canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"');
+      var hevc = isHevcSupported(v);
       var codecHelp = gear && /hvc1|hev1|hevc/i.test(gear.codec || '') && !hevc;
       var explanation = codecHelp
         ? '当前浏览器不支持这一路 H.265（HEVC）视频解码。'
@@ -4454,9 +4459,9 @@
             if (dropWinTot >= 40) bad = dropWinDr / dropWinTot > 0.2 ? bad + 1 : 0;
             dropWinTot = 0; dropWinDr = 0; dropTicks = 0;
             if (bad >= 3) {
-              clearInterval(S.dropT); S.quality = '720p'; dropPre(); dropNextSeason();
-              LV.toast('播放卡顿，本次改用 720p');
-              load(S.i, v.currentTime || 0, 0);
+              clearInterval(S.dropT); S.activeQuality = '720p';
+              LV.toast('本集画面卡顿，临时切至 720p');
+              load(S.i, v.currentTime || 0, 0, { recovery: true, quality: '720p' });
             }
           }
         }

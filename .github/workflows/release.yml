@@ -46,9 +46,9 @@ jobs:
             EFFECTIVE_TAG="${{ inputs.release_tag }}"
           fi
 
-          VER="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_NAME\",\s*\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.2.1")')"
-          CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3026")')"
-          CORE_VER="$(python3 -c 'import re,pathlib; m=re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", pathlib.Path("core/Cargo.toml").read_text()); print(m.group(1) if m else "1.2.1")')"
+          VER="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_NAME\",\s*\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.2.2")')"
+          CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3027")')"
+          CORE_VER="$(python3 -c 'import re,pathlib; m=re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", pathlib.Path("core/Cargo.toml").read_text()); print(m.group(1) if m else "1.2.2")')"
 
           KIND="all"
           if [[ "${EFFECTIVE_TAG}" == core-v* ]]; then
@@ -646,10 +646,10 @@ jobs:
 
           ### 本次更新
 
-          - **PC 独立播放器顶部按钮点击修复（#19）**：调整无边框窗口拖动条 \`.win-drag-bar\` 层级，修复独立播放器顶部收藏与下载按钮被拖动热区遮挡导致无法点击的问题。
-          - **刷剧与推荐流防重复及「换一批」增强（#19）**：Web / PC 端首页「为你推荐」、频道切换、「换一批」与刷剧页（新增「换一批」按钮及 \`R\` 快捷键）全面接入本地冷却记录（正常浏览 24 小时 / 快速划走 7 天）、同题材打散与多频道轮换，并在请求 \`/api/foryou\` 时实时携带 \`filterIds\` 与 \`ttl: 0\` 禁用陈旧缓存。
-          - **Android TV 推荐与刷剧防重复修复**：修复 TV 端 \`Browse.forYou\` 未回传与透传 \`cell\`、\`session\`、\`filterIds\` 导致频道翻页卡死与反复刷到相同剧集的问题；TV 刷剧新增持久化冷却与多频道/榜单接力机制。
-          - **内置 Core \`${CORE_VER}\`**：同步内置对齐上游 \`filter_ids\`、\`force_filter_ids\`、\`recent_impr_gid\` 与 \`client_req_type\` 去重协议的最新核心库。
+          - **PC / Web 画面卡顿与 GPU 合成优化**：移除独立播放器顶部常驻收藏/下载按钮上的 \`backdrop-filter\` 实时模糊回读；为 Canvas 弹幕启用独立合成层（\`will-change: transform\`）、收敛高分屏 DPR、仅清理有效弹幕高度带并采用整数像素绘制；为刷剧隐藏预载 \`<video>\` 移除 \`140px\` 阴影与多余绘制开销，完整保留多路预载与顺滑切剧体验。
+          - **Web / PC 清晰度防误降级**：统一 HEVC 探测同时兼容 \`hvc1\` 与 \`hev1\`；起播偶发抖动时先以 \`1080p\` 重试 1 次不再秒降 \`720p\`；单集丢帧仅临时切换当集清晰度，不再锁定整场刷剧会话为 \`720p\`。
+          - **播放器顶部按钮对齐**：将顶部下载按钮（\`.ptop-acts .cbtn\`）尺寸调整为与收藏/追剧按钮（\`.pfav\`）一致的 \`32×32\`。
+          - **内置 Core \`${CORE_VER}\`**：详情页后台预热与默认清晰度对齐为 \`1080p\`，提升首帧预热命中率。
 
           ### 附件说明
 
@@ -705,7 +705,7 @@ jobs:
 
           ### 本次更新
 
-          - **推荐流上游去重协议对齐**：\`/reading/bookapi/bookmall/cell/change/v1/\` 对齐红果官方协议，按首刷刷新（\`client_req_type=1\`）与翻页加载（\`client_req_type=2\`）区分请求类型，透传规范化后的 \`filter_ids\`、\`force_filter_ids\` 与最近曝光剧集 \`recent_impr_gid\`（纯数字 ID 去重、上限 60 条），并打通 \`GET /api/foryou\`、\`GET /api/home\` 及 \`foryou\` / \`home\` RPC 的 \`filterIds\` 参数，同时保留过滤页存在后续数据时继续翻页的能力。
+          - **详情页预热清晰度对齐**：详情页后台预热首集首片与 CENC 索引由 \`720p\` 调整为 \`1080p\`，与客户端默认清晰度保持一致，消除缓存错位并减少无效预热流量。
 
           ### 附件说明
 

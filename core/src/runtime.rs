@@ -1327,7 +1327,7 @@ impl AppCore {
         if let Some(ep0) = detail.episodes.first() {
             if !ep0.vid.is_empty() {
                 self.media_server
-                    .prefetch(ep0.vid.clone(), "720p".to_string(), self.rt.handle());
+                    .prefetch(ep0.vid.clone(), "1080p".to_string(), self.rt.handle());
             }
         }
         let mut out = json!({ "detail": detail });
