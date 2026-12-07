@@ -473,6 +473,7 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         boolean leavingFeed=mCur==TAB_FEED;
         if (mCur >= 0 && mPages[mCur] != null) mPages[mCur].onHide();
         mCur = index;
+        applyContentInset();
         if (mCoverBackdrop != null) mCoverBackdrop.setHero(index == TAB_HOME);
 
         // 搜索页从首页右上角进入：导航上点亮「首页」
@@ -872,8 +873,14 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
     @Override protected void focusPlaybackNavigation(){focusNav(TAB_FEED);}
     @Override protected void onPlaybackFullscreenChanged(boolean fullscreen){
         mRail.setVisibility(fullscreen?View.GONE:View.VISIBLE);
+        applyContentInset();
+    }
+    /** 刷剧 tab 内容铺满整宽，侧边栏直接盖在画面左侧；其他 tab 仍给导航让出宽度。 */
+    private void applyContentInset(){
+        if(mContent==null)return;
+        int margin=mCur==TAB_FEED?0:Ui.dp(this,Ui.RAIL_W);
         FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)mContent.getLayoutParams();
-        lp.leftMargin=fullscreen?0:Ui.dp(this,Ui.RAIL_W);mContent.setLayoutParams(lp);
+        if(lp.leftMargin!=margin){lp.leftMargin=margin;mContent.setLayoutParams(lp);}
     }
 
     public void setCoverBackground(String url){if(mCoverBackdrop!=null)mCoverBackdrop.showCover(url,false);}

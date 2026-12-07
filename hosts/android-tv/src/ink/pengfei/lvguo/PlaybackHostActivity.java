@@ -384,7 +384,8 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     }
     private void hideChrome() {
         chromeVisible=false; ui.removeCallbacks(hideTask);
-        if(feedLayer!=null && (feedMode||feedReturn))feedLayer.setVisibility(View.INVISIBLE);
+        // feedMode && !feedMasked = 已点进刷剧层；playAt 每次都会 restoreChrome(false)，不能把底部信息层一起收掉。
+        if(!(feedMode && !feedMasked) && feedLayer!=null && (feedMode||feedReturn))feedLayer.setVisibility(View.INVISIBLE);
         if(danmaku!=null){danmaku.animate().cancel();danmaku.animate().alpha(ink.pengfei.lvguo.ui.widget.DanmakuView.ALPHAS[ink.pengfei.lvguo.ui.widget.DanmakuView.alphaIndex()]/100f).setDuration(220).start();}
         View focused=focusedView();
         if(focused==centerToggle || focused==timeline || controls.contains(focused))root.requestFocus();
@@ -435,6 +436,18 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     }
     private void applyLoadedSeries(Repo.Detail detail,int selected,String vid,int episodeNo){
         seriesDetail=detail;episodes=detail.episodes;
+        if(feedMode && detail.multiSeason){
+            final String sid=seriesId,album=detail.relatedAlbumId;
+            if(!sid.equals(feedSeasonSeriesId)){
+                feedSeasonSeriesId=sid;feedSeasonCount=0;
+                App.io().execute(()->{
+                    int total=0;
+                    try{total=Repo.seasons(sid,album).size();}catch(Exception ignored){}
+                    final int count=total>0?total:1;
+                    ui.post(()->{if(!sid.equals(feedSeasonSeriesId))return;feedSeasonCount=count;refreshFeedInfo();});
+                });
+            }
+        }else{feedSeasonSeriesId=null;feedSeasonCount=feedMode?1:0;}
         if(seriesTitle==null || seriesTitle.isEmpty())seriesTitle=detail.title;
         Store.Item prevWatched=Store.watched(seriesId);
         feedHadHistory=prevWatched!=null && prevWatched.episodeIndex>=1;
@@ -1370,7 +1383,8 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             timeline.setProgress((int)(seekPreview*1000L/Math.max(1,duration)));
             setTimes(seekPreview,duration);timeline.setActive(true);
             readyHint.setText(delta<0?"快退 10 秒":"快进 10 秒");
-            ui.removeCallbacks(commitSeek);ui.postDelayed(commitSeek,450);showChrome();
+            ui.removeCallbacks(commitSeek);ui.postDelayed(commitSeek,450);
+            if(feedMode && !feedMasked)notice(delta<0?"快退 10 秒":"快进 10 秒",900);else showChrome();
         }catch(IllegalStateException ignored){}
     }
     private void commitPendingSeek(){
@@ -2391,7 +2405,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         ink.pengfei.lvguo.net.LibrarySync.flushProgress();
         showChromeForCare();
     }
-    private void showChromeForCare(){try{showChrome();}catch(RuntimeException ignored){}}
+    private void showChromeForCare(){try{if(feedMode && !feedMasked)return;showChrome();}catch(RuntimeException ignored){}}
 
     /** 强制休息执行：停止播放 → 保存本地进度 → 立即尝试上传 → 进入休息页（入口拦截保证回不来）。 */
     private void enforceRest(){
@@ -2610,6 +2624,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         ink.pengfei.lvguo.media.PlaybackDiagnostics.event("lifecycle_resume","player="+(player!=null)+" prepared="+prepared);
         if(root!=null && (!isEmbeddedPlaybackHost() || embeddedActive)){
             ink.pengfei.lvguo.remote.PlaybackControl.attach(this);resumePlayback();
+            if(feedMode && !feedMasked)showFeedOverlay();
         }
     }
     private void resumePlayback(){
@@ -2822,6 +2837,8 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private final java.util.Set<String> feedSeen=new java.util.HashSet<>();
     private final java.util.Set<String> feedFallbackSeen=new java.util.HashSet<>();
     private int feedIndex=-1,feedCursor,feedWant=-1,feedWantDir=1,feedErrors,feedChannelIdx,feedDryPages,feedBoardOffset;
+    private String feedSeasonSeriesId;
+    private int feedSeasonCount;
     private String feedCell="",feedSession="",feedBoardSession="";
     private static final String FEED_PREFS_KEY="tv_feed_seen_v1";
     private static final long FEED_SEEN_MS=24L*3600_000L;
@@ -2836,7 +2853,34 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private String feedShownKey="";
     private final Runnable hideFeedInfo=()->{if(feedMode && !overlayOpen())hideChrome();};
     private final Runnable feedBlur=()->{if(feedMode && !overlayOpen())hideChrome();};
-    private void showFeedInfo(){showChrome();}
+    private void showFeedInfo(){
+        if(feedMode && !feedMasked){showFeedOverlay();return;}
+        showChrome();
+    }
+    /** 刷剧层（已点进）：底部剧名/简介常驻，右上键位提示，弹幕正常显示，不唤起控制条。 */
+    private void showFeedOverlay(){
+        if(!feedMode || feedMasked)return;
+        refreshFeedInfo();
+        if(feedLayer!=null)feedLayer.setVisibility(View.VISIBLE);
+    }
+    /** 中键/菜单键：带着当前剧集和进度直接进入标准播放器。 */
+    private void openStandardPlayer(){
+        if(episodes==null || index<0 || index>=episodes.size())return;
+        Episode ep=episodes.get(index);
+        int pos=0;
+        try{if(prepared && player!=null)pos=Math.max(0,player.getCurrentPosition());}catch(IllegalStateException ignored){}
+        android.content.Intent intent=new android.content.Intent(this,PlayerActivity.class);
+        intent.putExtra(EXTRA_SERIES,seriesId);
+        intent.putExtra(EXTRA_TITLE,seriesTitle);
+        intent.putExtra(EXTRA_COVER,playbackIntent().getStringExtra(EXTRA_COVER));
+        intent.putExtra(EXTRA_INDEX,index);
+        if(ep.vid!=null && !ep.vid.isEmpty())intent.putExtra(EXTRA_VID,ep.vid);
+        intent.putExtra(EXTRA_EPISODE_NO,ep.index);
+        intent.putExtra("position_ms",pos);
+        if(!isEmbeddedPlaybackHost()){changePlaybackIntent(intent);return;}
+        releaseForExternalPlayback();
+        startActivity(intent);
+    }
     protected void onPlaybackFullscreenChanged(boolean fullscreen){}
     protected void focusPlaybackNavigation(){}
     protected final boolean feedIsFullscreen(){return feedFullscreen;}
@@ -2918,7 +2962,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         time.setText("00:00 / --:--");
         FrameLayout.LayoutParams timeLp=new FrameLayout.LayoutParams(-2,-2,Gravity.START|Gravity.TOP);
         timeLp.leftMargin=dp(32);timeLp.topMargin=dp(24);feedLayer.addView(time,timeLp);
-        TextView keys=text("上下换剧 · 左右快进退 · 确认操作 · 返回菜单",12,0xCCFFFFFF,false);
+        TextView keys=text("上下换剧 · 左右快进退 · 中键/菜单键进入正式播放",12,0xCCFFFFFF,false);
         keys.setSingleLine(true);feedHints=keys;
         FrameLayout.LayoutParams kl=new FrameLayout.LayoutParams(-2,-2,Gravity.END|Gravity.TOP);
         kl.rightMargin=dp(32);kl.topMargin=dp(24);feedLayer.addView(keys,kl);
@@ -2934,8 +2978,12 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         LinearLayout.LayoutParams tagsLp=Ui.lp(0,-2,1f);tagsLp.leftMargin=dp(10);metadata.addView(feedTags,tagsLp);
         feedIntro=text("",13,0xCCFFFFFF,false);feedIntro.setIncludeFontPadding(false);feedIntro.setMaxLines(2);feedIntro.setEllipsize(android.text.TextUtils.TruncateAt.END);feedIntro.setLineSpacing(dp(3),1f);
         LinearLayout.LayoutParams introLp=Ui.lp(-1,-2);introLp.topMargin=dp(6);info.addView(feedIntro,introLp);
-        LinearLayout.LayoutParams detailsLp=Ui.lp(-1,-2);detailsLp.bottomMargin=dp(12);
-        deck.addView(info,0,detailsLp);
+        info.setBackground(scrim(false));
+        // 背景铺满整宽并贴到屏幕底，文字用内边距缩进，避免底边/左右露出视频。
+        Ui.padding(info,dp(20),dp(16),dp(20),dp(20));
+        FrameLayout.LayoutParams infoLp=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
+        infoLp.leftMargin=0;infoLp.rightMargin=0;infoLp.bottomMargin=0;
+        feedLayer.addView(info,infoLp);
         root.addView(feedLayer,root.indexOfChild(danmaku)+1,new FrameLayout.LayoutParams(-1,-1));
         timeline.setEdgeToEdge(true);
         root.addView(timeline,root.indexOfChild(deck)+1,new FrameLayout.LayoutParams(-1,dp(3),Gravity.BOTTOM));
@@ -3209,14 +3257,29 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         ink.pengfei.lvguo.model.Series item=feedIndex>=0 && feedIndex<feedList.size()?feedList.get(feedIndex):null;
         int count=episodes!=null && !degraded?episodes.size():item!=null?item.episodeCount:0;
         int number=episodes!=null && index>=0 && index<episodes.size()?episodes.get(index).index:0;
-        String key=seriesId+"#"+number+"#"+count+"#"+feedIndex+"#"+feedList.size()+"#"+(seriesDetail!=null);
+        String key=seriesId+"#"+number+"#"+count+"#"+feedIndex+"#"+feedList.size()+"#"+(seriesDetail!=null)+"#"+feedSeasonCount;
         if(key.equals(feedShownKey))return;
         feedShownKey=key;
         feedTitle.setText(seriesTitle!=null && !seriesTitle.isEmpty()?seriesTitle:item!=null?item.title:"");
         feedMeta.setText(number>0 && count>0?"第 "+number+" 集  /  全 "+count+" 集":count>0?"全 "+count+" 集":"");
         feedMeta.setVisibility(feedMeta.length()>0?View.VISIBLE:View.GONE);
         List<String> parts=new ArrayList<>();
-        String heat=item==null?"":item.playText();if(!heat.isEmpty())parts.add(heat);
+        if(feedSeasonCount>0)parts.add("共 "+feedSeasonCount+" 季");
+        long plays=seriesDetail!=null && seriesDetail.playCount>0?seriesDetail.playCount:(item!=null?item.playCount:0);
+        String heat=seriesDetail!=null?seriesDetail.heatText.trim():"";
+        if(heat.isEmpty())heat=heatText(plays);
+        else{
+            heat=heat.replaceAll("(\\d+)\\.\\d+","$1");
+            heat=heat.replaceAll("(\\d)(万|亿)","$1 $2");
+            if(!heat.contains("热度")){
+                if(Character.isDigit(heat.charAt(heat.length()-1)))heat=heat+" ";
+                heat=heat+"热度";
+            }
+        }
+        if(!heat.isEmpty())parts.add(heat);
+        String rating=seriesDetail!=null?seriesDetail.rating.trim():"";
+        if(!rating.isEmpty() && !rating.endsWith("分"))rating=rating+"分";
+        if(!rating.isEmpty())parts.add(rating);
         String category=item==null||item.category==null?"":ink.pengfei.lvguo.net.Browse.categoryNames(item.category);
         int tags=0;for(String tag:category.split("[,，|/]")){tag=tag.trim();if(!tag.isEmpty() && tags++<3)parts.add(tag);}
         feedTags.setText((feedMeta.length()>0 && !parts.isEmpty()?"·  ":"")+android.text.TextUtils.join("  ·  ",parts));
@@ -3226,15 +3289,30 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         feedIntro.setText(intro);feedIntro.setVisibility(intro.isEmpty()?View.GONE:View.VISIBLE);
         paintFeedActions();
     }
+    private static String heatText(long n){
+        if(n<=0)return "";
+        if(n>=100000000L)return Math.round(n/100000000.0)+" 亿热度";
+        if(n>=10000L)return Math.round(n/10000.0)+" 万热度";
+        return n+" 热度";
+    }
     private void feedProgress(int position,int duration){} // The normal player owns the progress track.
     /** 刷剧模式下的按键；返回 null 表示交给系统默认处理。 */
     private Boolean feedKey(KeyEvent event,int key){
         if(overlayOpen())return null;
-        if(!chromeVisible || focusedView()==root){
-            if(key==KeyEvent.KEYCODE_DPAD_UP || key==KeyEvent.KEYCODE_DPAD_DOWN){
+        if(!feedMode || feedMasked)return null;
+        switch(key){
+            case KeyEvent.KEYCODE_DPAD_UP:
+            case KeyEvent.KEYCODE_DPAD_DOWN:
                 if(event.getRepeatCount()>0 || android.os.SystemClock.elapsedRealtime()-feedSwitchedAt<350)return true;
-                feedErrors=0;feedShow(feedIndex+(key==KeyEvent.KEYCODE_DPAD_DOWN?1:-1),key==KeyEvent.KEYCODE_DPAD_DOWN?1:-1);return true;
-            }
+                feedErrors=0;
+                feedShow(feedIndex+(key==KeyEvent.KEYCODE_DPAD_DOWN?1:-1),key==KeyEvent.KEYCODE_DPAD_DOWN?1:-1);
+                return true;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+            case KeyEvent.KEYCODE_MENU:
+                if(event.getRepeatCount()==0)openStandardPlayer();
+                return true;
         }
         return null;
     }
@@ -3385,7 +3463,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             case "seek":
                 if(!prepared || player==null)throw new IllegalStateException("画面准备中");
                 seekPreview=Math.max(0,Math.min(Math.max(0,player.getDuration()-300),position));
-                commitPendingSeek();showChrome();break;
+                commitPendingSeek();if(!(feedMode && !feedMasked))showChrome();break;
             case "episodes":openEpisodes();break;
             case "comments":openComments();break;
             case "menu":openPlaybackSettings();break;
@@ -3428,6 +3506,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         }else releasePlayer();
         episodes=null;clips.clear();
         seriesId=nextSeries;seriesTitle=intent.getStringExtra(EXTRA_TITLE);
+        feedSeasonSeriesId=null;feedSeasonCount=0;
         feedHadHistory=false;feedHistoryCommitted=!feedMode;
         paintFavorite();
         index=intent.getIntExtra(EXTRA_INDEX,0);pendingResumePosition=intent.getIntExtra("position_ms",0);seriesDetail=null;degraded=false;loadSeries();
