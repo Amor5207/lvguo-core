@@ -2184,7 +2184,13 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             if((key==KeyEvent.KEYCODE_DPAD_CENTER||key==KeyEvent.KEYCODE_ENTER||key==KeyEvent.KEYCODE_NUMPAD_ENTER) && keypad==null && jumpPending){ui.removeCallbacks(jumpCommit);jumpPending=false;jumpTo(true);return true;}
             return false;
         }
-        if(key==KeyEvent.KEYCODE_MENU){revealControls();return true;}
+        if(key==KeyEvent.KEYCODE_MENU){
+            // 菜单键切换控制界面：已显示则立即收起（同时取消自动隐藏倒计时），隐藏时仍可唤起。
+            if(!overlayOpen()){
+                if(chromeVisible)hideChrome();else revealControls();
+            }
+            return true;
+        }
         if(key==KeyEvent.KEYCODE_MEDIA_NEXT){if(event.getRepeatCount()==0)nextEpisode();return true;}
         if(key==KeyEvent.KEYCODE_MEDIA_PREVIOUS){playAt(index-1);return true;}
         if(key==KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE){togglePause();return true;}
