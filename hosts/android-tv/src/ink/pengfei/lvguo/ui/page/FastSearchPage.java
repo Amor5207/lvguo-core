@@ -12,7 +12,7 @@ import java.util.List;
 
 import ink.pengfei.lvguo.App;
 import ink.pengfei.lvguo.model.Series;
-import ink.pengfei.lvguo.net.OnlineSearch;
+import ink.pengfei.lvguo.net.FastSearchSuggest;
 import ink.pengfei.lvguo.net.Repo;
 import ink.pengfei.lvguo.ui.IconView;
 import ink.pengfei.lvguo.ui.Page;
@@ -28,8 +28,8 @@ import ink.pengfei.lvguo.ui.widget.LetterKeyboard;
  * {@code search_page} 决定从首页进哪个页面。这样系统搜索页保持上游原样，本页也可以
  * 从布局开始就按「键盘 + 结果」两栏固定排布（宽度一次算死，不随模式变化）。
  *
- * <p>数据全部来自 Core：{@link OnlineSearch#suggestRich} 会把签名联想接口的缓存、失败
- * 熔断与拼音匹配都处理掉，TV 端只负责渲染；返回空时回到热搜榜，不留空白面板。
+ * <p>数据走 {@link FastSearchSuggest} 主备：优先官网首字母联想，不足或失败时由 Core 的签名
+ * 联想补齐；返回空时回到热搜榜，不留空白面板。
  */
 public class FastSearchPage extends Page {
 
@@ -253,13 +253,8 @@ public class FastSearchPage extends Page {
         if (mBusy) { mQueued = true; return; }
         mBusy = true;
         App.io().execute(() -> {
-            // Core 的 suggest：签名联想 + 120s 缓存 + 失败熔断，直接返回可播放剧集
-            OnlineSearch.SuggestResult hit = null;
-            try {
-                hit = OnlineSearch.suggestRich(q);
-            } catch (Exception ignored) {
-            }
-            final List<Series> found = hit == null ? new ArrayList<>() : hit.series;
+            // 主备联想：官网联想不足/失败时自动用当前 app 签名联想补齐
+            final List<Series> found = FastSearchSuggest.fetch(q);
             host.runOnUiThread(() -> {
                 mBusy = false;
                 if (gen == mGen) {
