@@ -519,10 +519,31 @@ public class DetailPage extends Page {
                 ? "继续播放"
                 : "开始播放");
 
-        mEpHint.setText(seasonsLoading ? "" : cnt>0?(mContinueIndex>0?"已看 "+(cur==null?mContinueIndex+1:cur.index)+"/"+cnt+" 集":"共 "+cnt+" 集"):"");
+        boolean done = progress != null && Store.isCompleted(progress);
+        mEpHint.setText(seasonsLoading ? "" : cnt>0?(done?"已看完 · 共 "+cnt+" 集":mContinueIndex>0?"已看 "+(cur==null?mContinueIndex+1:cur.index)+"/"+cnt+" 集":"共 "+cnt+" 集"):"");
         if (!seasonsLoading) buildEpisodes();
         refreshToggles();
         updateReserveState();
+    }
+
+    @Override
+    public void onShow() {
+        if (mDetail == null || mDetail.episodes == null || mDetail.episodes.isEmpty()) {
+            refreshToggles();
+            return;
+        }
+        int cnt = mDetail.episodes.size();
+        Store.Item progress = historyItem();
+        int nextIdx = progress != null ? Math.max(0, Math.min(cnt - 1, progress.episodeIndex)) : 0;
+        boolean done = progress != null && Store.isCompleted(progress);
+        mContinueIndex = nextIdx;
+        Episode cur = mDetail.episodes.get(Math.min(mContinueIndex, cnt - 1));
+        if (mPlayBtn != null) mPlayBtn.setText(mContinueIndex > 0 ? "继续播放" : "开始播放");
+        if (mEpHint != null && !mSeasonRequestPending) {
+            mEpHint.setText(done ? "已看完 · 共 " + cnt + " 集" : (mContinueIndex > 0 ? "已看 " + (cur == null ? mContinueIndex + 1 : cur.index) + "/" + cnt + " 集" : "共 " + cnt + " 集"));
+        }
+        if (!mSeasonRequestPending) buildEpisodes();
+        refreshToggles();
     }
 
     // ------------------------------------------------------------ 渲染：降级模式

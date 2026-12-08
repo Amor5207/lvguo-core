@@ -50,7 +50,7 @@ public class MePage extends Page {
     private HScrollRow historyRow, favoriteRow, reserveRow;
     private TextView historyCount, favoriteCount;
     private TextView historyEmpty, favoriteEmpty, reserveEmpty;
-    private View historyClear, favoriteClear;
+    private View historyClear, historyClearCompleted, favoriteClear;
     private LinearLayout reserveSkeleton;
     private final TextView[] reserveTabs = new TextView[2];
     private int reserveTab = -1;                       // 0 已上线 / 1 待上线；-1 = 尚未决定
@@ -138,6 +138,15 @@ public class MePage extends Page {
         // ---------- 观看历史
         historyRow = new HScrollRow(ctx, 14);
         historyCount = sectionHead(col, "观看历史");
+        historyClearCompleted = clearButton((LinearLayout) historyCount.getParent(), "清空已看完", IconView.CHECK, 14, () -> {
+            int doneCount = Store.completedHistory().size();
+            if (doneCount <= 0) { host.toast("暂无已看完的剧"); return; }
+            TvDialog.confirm(host, "清空已看完的剧？", "将移除 " + doneCount + " 部已看完的观看记录（同步红果 App），未看完的剧会保留。", "清空", () -> {
+                int removed = Store.clearCompletedHistory();
+                host.toast(removed > 0 ? "已清空 " + removed + " 部已看完记录" : "暂无已看完的剧");
+                renderLibrary();
+            });
+        });
         historyClear = clearButton((LinearLayout) historyCount.getParent(), "清空历史", () ->
                 TvDialog.confirm(host, "清空观看历史？", "将同步清空红果 App 的观看历史。", "清空", () -> { Store.clearHistory(); renderLibrary(); }));
         historyEmpty = empty(col, "暂无观看记录");
@@ -242,12 +251,18 @@ public class MePage extends Page {
     }
 
     private View clearButton(LinearLayout line, String label, Runnable action) {
-        TextView b = Ui.action(ctx, label, IconView.TRASH, false);
+        return clearButton(line, label, IconView.TRASH, 0, action);
+    }
+
+    private View clearButton(LinearLayout line, String label, int icon, int rightMarginDp, Runnable action) {
+        TextView b = Ui.action(ctx, label, icon, false);
         Ui.padding(b, 14, 0, 16, 0);
         b.setTextSize(13);
         b.setMinHeight(Ui.dp(ctx, 36));
         b.setOnClickListener(v -> action.run());
-        line.addView(b, Ui.lp(-2, Ui.dp(ctx, 36)));
+        LinearLayout.LayoutParams lp = Ui.lp(-2, Ui.dp(ctx, 36));
+        if (rightMarginDp > 0) lp.rightMargin = Ui.dp(ctx, rightMarginDp);
+        line.addView(b, lp);
         return b;
     }
 
@@ -348,6 +363,7 @@ public class MePage extends Page {
         historyCount.setText(history.isEmpty() ? "" : history.size() + " 部");
         historyEmpty.setVisibility(history.isEmpty() ? View.VISIBLE : View.GONE);
         historyRow.setVisibility(history.isEmpty() ? View.GONE : View.VISIBLE);
+        historyClearCompleted.setVisibility(Store.completedHistory().isEmpty() ? View.GONE : View.VISIBLE);
         historyClear.setVisibility(history.isEmpty() ? View.GONE : View.VISIBLE);
         if (restoreHistoryFocus && historyRow.size() > 0 && !historyRow.focusRemembered()) historyRow.focusFirst();
 
@@ -393,6 +409,7 @@ public class MePage extends Page {
     /** 进度角标（压在封面上）：已看/全部，纯数字，如 56/619；总集数未知时用缓存的详情补，再没有就只写已看集数。 */
     static String progress(Store.Item it) {
         if (it.lastEpisode <= 0) return null;
+        if (Store.isCompleted(it)) return "已看完";
         int total = it.episodeCount;
         if (total <= 0) { ink.pengfei.lvguo.net.Repo.Detail d = ink.pengfei.lvguo.net.Repo.cachedDetail(it.seriesId); if (d != null) total = d.episodes.size(); }
         return total > 0 ? it.lastEpisode + "/" + total : "第" + it.lastEpisode + "集";

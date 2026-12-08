@@ -177,6 +177,8 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         // 播放器会把全局调色板强制成深色；返回后恢复 App 选定的主题，后续新建的视图才一致。
         Ui.applyTheme(this);
         for (NavItem it : mNavItems) paintNav(it, it.index == navIndex(mCur));
+        if (mCur >= 0 && mCur < mPages.length && mPages[mCur] != null && mCur != TAB_FEED) mPages[mCur].onShow();
+        if (mDetail != null && mDetail.root != null && mDetail.root.getParent() != null) mDetail.onShow();
         // 在后台期间登录失效了：直接回扫码页；否则距上次续期太久就补一次续期
         if(ink.pengfei.lvguo.net.Session.loggedIn()){
             ink.pengfei.lvguo.net.LibrarySync.keepAliveIfStale();

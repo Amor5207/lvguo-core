@@ -517,8 +517,30 @@
     clearTimeout(playerClosedSyncTimer);
     playerClosedSyncTimer = setTimeout(function () { loadHistory(true); }, 260);
   });
+  var deletedHistoryAt = new Map();
+  function isCompletedItem(c) {
+    if (!c) return false;
+    var total = Number(c.episodeCount) || 0;
+    if (total <= 0) return false;
+    var epNum = (Number(c.episodeIndex) || 0) + 1;
+    if (epNum < total) return false;
+    var dur = Number(c.durationMs) || 0, pos = Number(c.positionMs) || 0;
+    return dur <= 0 || pos >= dur - 15000;
+  }
+  function markHistoryDeleted(id) {
+    if (!id) return;
+    deletedHistoryAt.set(id, Date.now());
+    recentPlayback.delete(id);
+  }
   function mergeRecentHistory(cloud) {
-    var by = new Map(); (cloud || []).forEach(function (e) { if (e && e.seriesId && (!by.has(e.seriesId) || (e.time || 0) >= (by.get(e.seriesId).time || 0))) by.set(e.seriesId, e); });
+    var nowMs = Date.now();
+    deletedHistoryAt.forEach(function (ts, id) { if (nowMs - ts > 120000) deletedHistoryAt.delete(id); });
+    var by = new Map(); (cloud || []).forEach(function (e) {
+      if (!e || !e.seriesId) return;
+      var delAt = deletedHistoryAt.get(e.seriesId);
+      if (delAt && ((e.time || 0) <= delAt + 5000 || nowMs - delAt < 30000)) return;
+      if (!by.has(e.seriesId) || (e.time || 0) >= (by.get(e.seriesId).time || 0)) by.set(e.seriesId, e);
+    });
     recentPlayback.forEach(function (e, id) {
       var c = by.get(id);
       if (Date.now() - (e.time || 0) >= 120000 || (c && (c.time || 0) >= (e.time || 0))) recentPlayback.delete(id);
@@ -625,8 +647,9 @@
     }
     function updateContinue(list) {
       var el = $('#cont', root); if (!el || !root.isConnected) return;
-      var total = (list || []).length;
-      var slice = (list || []).slice(0, 12);
+      var unfinished = (list || []).filter(function (c) { return !isCompletedItem(c); });
+      var total = unfinished.length;
+      var slice = unfinished.slice(0, 12);
       if (!slice.length) { el.innerHTML = ''; return; }
       var heading = '继续观看 <small class="sh-cnt">' + total + ' 部</small>';
       var row = $('.row', el);
@@ -1594,7 +1617,7 @@
     var pr = c.episodeCount ? Math.min(1, ((c.episodeIndex || 0) + (c.positionMs > 0 ? 0.5 : 0)) / c.episodeCount) : 0;
     return '<button class="card rise" style="--i:' + Math.min(i, 17) + '" data-cw="' + c.seriesId + '"><div class="poster">' + LV.img(c.cover, c.title, 360) +
       '<div class="cwpb"><i style="width:' + pr * 100 + '%"></i></div>' + (del ? '<span class="x" data-x="history" data-t="' + esc(c.title) + '" title="删除记录">' + ic('close') + '</span>' : '') + '</div>' +
-      '<div class="t">' + esc(c.title) + '</div><div class="s">看到第 ' + ((c.episodeIndex || 0) + 1) + ' 集' + (c.episodeCount ? ' · 共 ' + c.episodeCount + ' 集' : '') + '</div></button>';
+      '<div class="t">' + esc(c.title) + '</div><div class="s">' + (isCompletedItem(c) ? ('已看完' + (c.episodeCount ? ' · 共 ' + c.episodeCount + ' 集' : '')) : ('看到第 ' + ((c.episodeIndex || 0) + 1) + ' 集' + (c.episodeCount ? ' · 共 ' + c.episodeCount + ' 集' : ''))) + '</div></button>';
   }
   function rsvWhen(c) {   // 待上线：有预计时间就写时间，没有就只写「待上线」
     if (c.online) return '已上线';
@@ -1626,6 +1649,8 @@
     function headActions() {
       var h = '';
       if (cur === 'history') {
+        var doneCnt = (data.history || []).filter(isCompletedItem).length;
+        if (doneCnt > 0) h += '<button class="btn" type="button" data-clear-done-hist>' + ic('check') + '清空已看完 (' + doneCnt + ')</button>';
         if (data.history && data.history.length) h += '<button class="btn" type="button" data-clear-all-hist>' + ic('trash') + '清空记录</button>';
         if (guest) h += '<button class="btn primary" type="button" data-login>' + ic('user') + '登录同步</button>';
       } else {
@@ -1690,13 +1715,32 @@
     root.addEventListener('click', function (e) {
       if (e.target.closest('[data-mine-refresh]')) {
         data[cur] = null; err[cur] = null; draw(); reloadCur();
+      } else if (e.target.closest('[data-clear-done-hist]')) {
+        var doneList = (data.history || []).filter(isCompletedItem);
+        if (!doneList.length) return;
+        confirmBox('清空已看完的剧？', '将删除 ' + doneList.length + ' 部已看完的观看记录，未看完的剧会保留。', '清空已看完', true).then(function (ok) {
+          if (!ok) return;
+          var doneIds = new Set(doneList.map(function (c) { markHistoryDeleted(c.seriesId); return c.seriesId; }));
+          hist = hist.filter(function (c) { return !doneIds.has(c.seriesId); });
+          data.history = (data.history || []).filter(function (c) { return !doneIds.has(c.seriesId); });
+          saveCachedHist();
+          window.dispatchEvent(new CustomEvent('lv:history', { detail: hist }));
+          draw();
+          Promise.all(doneList.map(function (c) { return api('/api/history/delete', { body: { id: c.seriesId } }).catch(function () {}); })).then(function () {
+            LV.toast('已清空 ' + doneList.length + ' 部已看完记录');
+          });
+        });
       } else if (e.target.closest('[data-clear-all-hist]')) {
         var list = data.history || [];
         if (!list.length) return;
         confirmBox('清空观看历史？', '将删除全部 ' + list.length + ' 条观看记录，此操作无法撤销。', '清空记录', true).then(function (ok) {
           if (!ok) return;
+          list.forEach(function (c) { markHistoryDeleted(c.seriesId); });
+          hist = []; data.history = []; recentPlayback.clear(); saveCachedHist();
+          window.dispatchEvent(new CustomEvent('lv:history', { detail: hist }));
+          draw();
           Promise.all(list.map(function (c) { return api('/api/history/delete', { body: { id: c.seriesId } }).catch(function () {}); })).then(function () {
-            hist = []; data.history = []; recentPlayback.clear(); saveCachedHist(); draw(); LV.toast('观看历史已清空');
+            LV.toast('观看历史已清空');
           });
         });
       }
@@ -1715,7 +1759,7 @@
       var ordered = slice.map(function (c, i) {
         keep.add(c.seriesId);
         var pr = c.episodeCount ? Math.min(1, (c.episodeIndex + (c.positionMs > 0 ? 0.5 : 0)) / c.episodeCount) : 0;
-        var subText = '看到第 ' + ((c.episodeIndex || 0) + 1) + ' 集' + (c.episodeCount ? ' · 共 ' + c.episodeCount + ' 集' : '');
+        var subText = isCompletedItem(c) ? ('已看完' + (c.episodeCount ? ' · 共 ' + c.episodeCount + ' 集' : '')) : ('看到第 ' + ((c.episodeIndex || 0) + 1) + ' 集' + (c.episodeCount ? ' · 共 ' + c.episodeCount + ' 集' : ''));
         var node = existing.get(c.seriesId);
         if (node) {
           var bar = $('.cwpb i', node); if (bar) bar.style.width = (pr * 100) + '%';
@@ -1766,9 +1810,10 @@
       c.style.transition = 'transform .45s var(--ease),opacity .3s'; c.style.transform = 'scale(.85)'; c.style.opacity = 0;
       setTimeout(function () { var row = c.parentNode; c.remove(); if (row && row.classList.contains('row')) arrState(row); }, 360);
       if (isHist) {
+        markHistoryDeleted(id);
         hist = hist.filter(function (h) { return h.seriesId !== id; });
-        recentPlayback.delete(id);
         saveCachedHist();
+        window.dispatchEvent(new CustomEvent('lv:history', { detail: hist }));
       }
       if (mineRemoved) setTimeout(function () { if (mineRemoved) mineRemoved(id, isHist); }, 380);
       LV.toast(isHist ? '已删除' : '已取消收藏');
@@ -3697,6 +3742,7 @@
       var saved = Object.assign({}, progressOf(d.id) || {}, { seriesId: d.id, title: d.title, cover: d.cover,
         vid: d.episodes[S.i].vid, episodeIndex: S.i, positionMs: Math.max(0, Math.round((v.currentTime || 0) * 1000)),
         episodeCount: d.episodes.length, time: Date.now() });
+      deletedHistoryAt.delete(d.id);
       recentPlayback.set(d.id, saved);
       hist = [saved].concat(hist.filter(function (x) { return x.seriesId !== d.id; }));
       saveCachedHist();

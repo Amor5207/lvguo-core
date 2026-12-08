@@ -35,11 +35,55 @@ public final class Store {
             if(detail==null || detail.episodes.size()<=row.optInt("completed_total"))out.add(id);
         }}return out;
     }
+    private static final java.util.Map<String, Long> DELETED_HISTORY_TS = new java.util.HashMap<>();
+
+    public static synchronized boolean isCompleted(Item item) {
+        if (item == null || item.seriesId == null || item.seriesId.isEmpty()) return false;
+        if (completed(item.seriesId)) return true;
+        int total = item.episodeCount;
+        if (total <= 0) {
+            ink.pengfei.lvguo.net.Repo.Detail d = ink.pengfei.lvguo.net.Repo.cachedDetail(item.seriesId);
+            if (d != null) total = d.episodes.size();
+        }
+        return total > 0 && item.lastEpisode >= total
+                && (item.durationMs <= 0 || item.positionMs >= item.durationMs - 15000);
+    }
+
+    public static synchronized List<Item> completedHistory() {
+        List<Item> out = new ArrayList<>();
+        java.util.Set<String> completedIds = completedIds();
+        for (Item item : history()) {
+            if (completedIds.contains(item.seriesId)) { out.add(item); continue; }
+            int total = item.episodeCount;
+            if (total <= 0) {
+                ink.pengfei.lvguo.net.Repo.Detail d = ink.pengfei.lvguo.net.Repo.cachedDetail(item.seriesId);
+                if (d != null) total = d.episodes.size();
+            }
+            if (total > 0 && item.lastEpisode >= total
+                    && (item.durationMs <= 0 || item.positionMs >= item.durationMs - 15000)) {
+                out.add(item);
+            }
+        }
+        return out;
+    }
+
+    public static synchronized int clearCompletedHistory() {
+        List<Item> done = completedHistory();
+        if (done.isEmpty()) return 0;
+        List<String> ids = new ArrayList<>(done.size());
+        for (Item it : done) ids.add(it.seriesId);
+        removeHistoryBatch(ids, done);
+        return done.size();
+    }
+
     public static synchronized void markCompleted(String id,int total){
         if(id==null || total<=0)return;
         for(String key:new String[]{"fav","history"}){JSONArray rows=arr(key);for(int i=0;i<rows.length();i++){
-            JSONObject row=rows.optJSONObject(i);if(row!=null && id.equals(row.optString("id")))try{row.put("completed_total",total);}catch(Exception ignored){}
-        }}flush();
+            JSONObject row=rows.optJSONObject(i);if(row!=null && id.equals(row.optString("id")))try{
+                row.put("completed_total",total);
+                if(row.optInt("count",0)<total)row.put("count",total);
+            }catch(Exception ignored){}
+        }}flush();notifyChanged();
     }
 
 
@@ -246,7 +290,11 @@ public final class Store {
     private static void mergeHistory(List<ink.pengfei.lvguo.net.Account.Entry> cloud, java.util.Map<String, JSONObject> local) {
         java.util.Map<String, JSONObject> merged = new java.util.LinkedHashMap<>();
         long newestCloud = 0;
+        long nowMs = System.currentTimeMillis();
+        DELETED_HISTORY_TS.entrySet().removeIf(ent -> nowMs - ent.getValue() > 120_000L);
         for (ink.pengfei.lvguo.net.Account.Entry e : cloud) {
+            Long delAt = DELETED_HISTORY_TS.get(e.seriesId);
+            if (delAt != null && (e.time <= delAt + 5000L || nowMs - delAt < 30_000L)) continue;
             newestCloud = Math.max(newestCloud, e.time);
             JSONObject before = local.get(e.seriesId);
             if (before != null && before.optBoolean("pending_sync")) {
@@ -352,6 +400,7 @@ public final class Store {
             }
             a.put(o);
             flush();
+            notifyChanged();
             if (favorite && sync != null) sync.favorite(seriesId, true);
         } catch (Throwable ignored) {
         }
@@ -378,6 +427,7 @@ public final class Store {
             if (loggedIn) data().put("fav_pending", pending);
         } catch (Exception ignored) { }
         flush();
+        if (!removedIds.isEmpty()) notifyChanged();
         Sync hook = sync;
         if (hook != null) for (String id : removedIds) hook.favorite(id, false);
     }
@@ -385,24 +435,23 @@ public final class Store {
     public static synchronized void remove(String key, String seriesId) {
         boolean favorite = "fav".equals(key);
         if (favorite && ink.pengfei.lvguo.net.Session.loggedIn()) favoriteIntent(seriesId, false);
-        if ("history".equals(key) && sync != null && ink.pengfei.lvguo.net.Session.loggedIn() && isIn(key, seriesId)) {
-            Item entry = watched(seriesId);
-            if (entry != null) sync.historyDeleted(java.util.Collections.singletonList(entry));
-            return;
-        }
+        Item historyEntry = "history".equals(key) ? watched(seriesId) : null;
         JSONArray a = arr(key);
         boolean removed = false;
         for (int i = a.length() - 1; i >= 0; i--) {
             JSONObject o = a.optJSONObject(i);
             if (o != null && seriesId.equals(o.optString("id"))) { a.remove(i); removed = true; }
         }
+        if ("history".equals(key) && removed) {
+            DELETED_HISTORY_TS.put(seriesId, System.currentTimeMillis());
+        }
         flush();
+        if (removed) notifyChanged();
         Sync hook = sync;
         if (hook != null && removed) {
             if ("fav".equals(key)) hook.favorite(seriesId, false);
-            else if ("history".equals(key)) {
-                Item entry = watched(seriesId);
-                if (entry != null) hook.historyDeleted(java.util.Collections.singletonList(entry));
+            else if ("history".equals(key) && historyEntry != null) {
+                hook.historyDeleted(java.util.Collections.singletonList(historyEntry));
             }
         }
     }
@@ -421,13 +470,28 @@ public final class Store {
         toggle("like", id, t, c, vid);
     }
 
+    public static synchronized void removeHistoryBatch(List<String> ids, List<Item> entries) {
+        if (ids == null || ids.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        for (String id : ids) if (id != null) DELETED_HISTORY_TS.put(id, now);
+        applyHistoryDeletion(ids, Long.MAX_VALUE);
+        Sync hook = sync;
+        if (hook != null && entries != null && !entries.isEmpty()) {
+            hook.historyDeleted(entries);
+        }
+    }
+
     public static synchronized long clearHistory(){
         List<Item> entries = history();
         List<String> ids = new ArrayList<>();
-        for (Item item : entries) ids.add(item.seriesId);
-        Sync hook=sync;
-        if(hook!=null && ink.pengfei.lvguo.net.Session.loggedIn()) return hook.historyCleared(entries, System.currentTimeMillis());
+        long now = System.currentTimeMillis();
+        for (Item item : entries) {
+            ids.add(item.seriesId);
+            DELETED_HISTORY_TS.put(item.seriesId, now);
+        }
         applyHistoryDeletion(ids, Long.MAX_VALUE);
+        Sync hook=sync;
+        if(hook!=null && !entries.isEmpty()) return hook.historyCleared(entries, now);
         return 0;
     }
 
@@ -500,7 +564,13 @@ public final class Store {
 
     public static synchronized void markHistory(String seriesId, String title, int episode,
                                    int episodeIndex, String vid, String cover) {
+        markHistory(seriesId, title, episode, episodeIndex, vid, cover, 0);
+    }
+
+    public static synchronized void markHistory(String seriesId, String title, int episode,
+                                   int episodeIndex, String vid, String cover, int episodeCount) {
         if (seriesId == null) return;
+        DELETED_HISTORY_TS.remove(seriesId);
         JSONArray a = arr("history");
         JSONObject keep = null;
         for (int i = 0; i < a.length(); i++) {
@@ -523,6 +593,8 @@ public final class Store {
             clearSubmissionMarkers(keep);
             keep.put("ep", episode);
             keep.put("epIdx", episodeIndex);
+            if (episodeCount > 0) keep.put("count", episodeCount);
+            if (episodeCount > 0 && episode < episodeCount) keep.remove("completed_total");
             if (vid != null) {
                 keep.remove("vid");
                 keep.put("vid", vid);
@@ -535,6 +607,7 @@ public final class Store {
             a.put(keep);
             trim(a,HISTORY_LIMIT);
             flush();
+            notifyChanged();
         } catch (Throwable ignored) {
         }
     }
@@ -614,8 +687,18 @@ public final class Store {
         for(int n=rows.length()-1;n>=0;n--){JSONObject row=rows.optJSONObject(n);
             if(row!=null && id.equals(row.optString("id")) && row.optInt("epIdx",-1)==episodeIndex){
                 if(row.optInt("pos",-1)!=Math.max(0,position)) clearSubmissionMarkers(row);
-                try{row.put("pos",Math.max(0,position));row.put("dur",Math.max(0,duration));row.put("ts",System.currentTimeMillis());row.put("pending_sync",true);}catch(Exception ignored){}
+                try{
+                    row.put("pos",Math.max(0,position));
+                    row.put("dur",Math.max(0,duration));
+                    row.put("ts",System.currentTimeMillis());
+                    row.put("pending_sync",true);
+                    int total = row.optInt("count", 0);
+                    if (total > 0 && row.optInt("ep", 0) >= total && duration > 0 && position >= duration - 15000) {
+                        row.put("completed_total", total);
+                    }
+                }catch(Exception ignored){}
                 App.io().execute(Store::flush);
+                notifyChanged();
                 Sync hook=sync;if(hook!=null)hook.progress(id,row.optString("vid",null),episodeIndex,position,duration);
                 return;
             }

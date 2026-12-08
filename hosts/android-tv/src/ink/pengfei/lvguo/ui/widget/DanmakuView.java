@@ -36,7 +36,7 @@ public class DanmakuView extends View {
     public static final String[] AREA_LABELS = {"1/4 屏", "半屏", "3/4 屏", "全屏"};
     private static final int[] DENSITY_CAPS = {12, 32, 64, 180};
     private static final long[] DENSITY_COOLDOWN_MS = {180L, 0L, 0L, 0L};
-    private static final long FRAME_INTERVAL_MS = 32L;
+    private static final int MAX_DRAIN_PER_FRAME = 4;
     private static final int MAX_POOL = 64;
     private static final int MAX_BMP_CACHE = 80;
     private static final int MAX_BMP_BYTES = 8 * 1024 * 1024;
@@ -82,7 +82,7 @@ public class DanmakuView extends View {
         float x, width, height, textWidth, iconSize, speedFactor = 1f;
         int lane;
         boolean mine;
-        long likes;
+        long likes, enqueuedAt;
         String likesText;
         CachedBmp bmpRef;
 
@@ -98,6 +98,7 @@ public class DanmakuView extends View {
             lane = 0;
             mine = false;
             likes = 0;
+            enqueuedAt = 0;
             likesText = null;
             if (bmpRef != null) {
                 bmpRef.release();
@@ -116,7 +117,7 @@ public class DanmakuView extends View {
     private final Drawable likeIcon;
     private final LinkedHashMap<String, CachedBmp> bmpCache = new LinkedHashMap<>(64, 0.75f, true);
     private int bmpCacheBytes;
-    private long lastFrame, lastSpawnMs;
+    private long lastFrameNs, lastSpawnMs;
     private boolean paused;
 
     public DanmakuView(Context c) {
@@ -171,15 +172,15 @@ public class DanmakuView extends View {
         recycleList(items);
         recycleList(pending);
         clearBmpCache();
-        lastFrame = 0;
+        lastFrameNs = 0;
         invalidate();
     }
 
     public void setPaused(boolean value) {
         paused = value;
-        lastFrame = 0;
+        lastFrameNs = 0;
         if (!paused && (!items.isEmpty() || !pending.isEmpty())) {
-            postInvalidateDelayed(FRAME_INTERVAL_MS);
+            postInvalidateOnAnimation();
         }
     }
 
@@ -312,17 +313,17 @@ public class DanmakuView extends View {
 
         int di = densityIndex();
         int cap = DENSITY_CAPS[di];
+        long now = android.os.SystemClock.uptimeMillis();
+        it.enqueuedAt = now;
         if (!mine && items.size() >= cap) {
-            if (pending.size() < cap) pending.add(it);
+            if (pending.size() < cap) { pending.add(it); postInvalidateOnAnimation(); }
             else recycleItem(it);
             return false;
         }
-        long now = android.os.SystemClock.uptimeMillis();
         long cooldown = DENSITY_COOLDOWN_MS[di];
         if (!mine && cooldown > 0 && lastSpawnMs > 0 && now - lastSpawnMs < cooldown) {
-            if (pending.size() < cap) pending.add(it);
+            if (pending.size() < cap) { pending.add(it); postInvalidateOnAnimation(); }
             else recycleItem(it);
-            postInvalidateDelayed(FRAME_INTERVAL_MS);
             return false;
         }
 
@@ -331,7 +332,7 @@ public class DanmakuView extends View {
             postInvalidateOnAnimation();
             return true;
         }
-        if (pending.size() < cap) pending.add(it);
+        if (pending.size() < cap) { pending.add(it); postInvalidateOnAnimation(); }
         else recycleItem(it);
         return false;
     }
@@ -395,7 +396,7 @@ public class DanmakuView extends View {
         it.x = w0;
         ensureBitmap(it);
         items.add(it);
-        if (wasEmpty) lastFrame = 0;
+        if (wasEmpty) lastFrameNs = 0;
         return true;
     }
 
@@ -445,12 +446,13 @@ public class DanmakuView extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         if (items.isEmpty() && pending.isEmpty()) {
-            lastFrame = 0;
+            lastFrameNs = 0;
             return;
         }
+        long nowNs = System.nanoTime();
         long now = android.os.SystemClock.uptimeMillis();
-        float dt = lastFrame == 0 || paused ? 0 : Math.min(64, now - lastFrame);
-        lastFrame = now;
+        float dt = (lastFrameNs == 0 || paused) ? 0f : Math.min(50f, (nowNs - lastFrameNs) / 1_000_000f);
+        lastFrameNs = nowNs;
         float pxPerMs = (getWidth() + Ui.dp(getContext(), 200)) / 9000f * SPEEDS[speedIndex()];
         float line = lineHeight(), top = Ui.dp(getContext(), 28);
 
@@ -466,7 +468,7 @@ public class DanmakuView extends View {
                 ensureBitmap(it);
             }
             if (it.bmpRef != null && !it.bmpRef.bmp.isRecycled()) {
-                canvas.drawBitmap(it.bmpRef.bmp, it.x, top + it.lane * line, bmpPaint);
+                canvas.drawBitmap(it.bmpRef.bmp, Math.round(it.x), top + it.lane * line, bmpPaint);
             }
         }
 
@@ -474,22 +476,25 @@ public class DanmakuView extends View {
             int di = densityIndex();
             long cooldown = DENSITY_COOLDOWN_MS[di];
             if (cooldown == 0 || lastSpawnMs == 0 || now - lastSpawnMs >= cooldown) {
-                int budget = di == 0 ? 1 : Math.max(4, lanes());
+                int budget = di == 0 ? 1 : MAX_DRAIN_PER_FRAME;
                 int drained = 0;
                 for (Iterator<Item> pi = pending.iterator(); pi.hasNext() && drained < budget; ) {
                     Item it = pi.next();
+                    if (!it.mine && it.enqueuedAt > 0 && now - it.enqueuedAt > 3500L) {
+                        pi.remove();
+                        recycleItem(it);
+                        continue;
+                    }
                     if (place(it, di, it.mine)) {
                         pi.remove();
                         lastSpawnMs = now;
                         drained++;
-                    } else {
-                        break;
                     }
                 }
             }
         }
         if ((!items.isEmpty() || !pending.isEmpty()) && !paused) {
-            postInvalidateDelayed(FRAME_INTERVAL_MS);
+            postInvalidateOnAnimation();
         }
     }
 

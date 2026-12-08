@@ -422,8 +422,7 @@ public class HomePage extends Page {
         StringBuilder sig = new StringBuilder();
         for (final Store.Item item : history) {
             // 已经整部看完的不再出现在「继续观看」（看到最后一集，或标记过已看完）
-            if (completedIds.contains(item.seriesId)) continue;
-            if (item.episodeCount > 0 && item.lastEpisode >= item.episodeCount && (item.durationMs <= 0 || item.positionMs >= item.durationMs - 15000)) continue;
+            if (completedIds.contains(item.seriesId) || Store.isCompleted(item)) continue;
             unfinished.add(seriesOf(item));
             if (visibleItems.size() < SHELF_MAX) {
                 visibleItems.add(item);

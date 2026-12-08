@@ -187,6 +187,22 @@ public final class Browse {
     }
 
     /** 拉取分集原生时间轴弹幕（TV 端只读，返回 items 含 text/offsetMs/likes）。 */
+    public static JSONObject danmakuCached(String id, String episodeId) {
+        String key = "dm|" + (id == null ? "" : id) + "|" + (episodeId == null ? "" : episodeId);
+        return getEngagementCached(key, DM_CACHE_TTL_MS);
+    }
+
+    public static JSONObject danmakuPage(String id, String episodeId, int startMs, int durationSec) throws Exception {
+        JSONObject p = new JSONObject()
+                .put("id", id == null ? "" : id)
+                .put("vid", episodeId == null ? "" : episodeId)
+                .put("startMs", Math.max(0, startMs))
+                .put("durationMs", durationSec > 0 ? (long) durationSec * 1000L : 0L)
+                .put("count", 200)
+                .put("all", false);
+        return CoreBridge.call("danmaku", p);
+    }
+
     public static JSONObject danmaku(String id, String episodeId, int durationSec) throws Exception {
         String key = "dm|" + (id == null ? "" : id) + "|" + (episodeId == null ? "" : episodeId);
         JSONObject hit = getEngagementCached(key, DM_CACHE_TTL_MS);

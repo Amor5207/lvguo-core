@@ -700,7 +700,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private void playAt(int target) { playAt(target, true); }
     private void playAt(int target, boolean allowReuse) {
         // 保活无缝换集/换剧：复用现有 Media3 播放器做 replaceSource，免去释放与重建耗时。
-        reusePlayer = allowReuse && (reuseFeedPlayer || (target!=index && prepared && firstFrame && !failed && !ended && surfaceReady
+        reusePlayer = allowReuse && (reuseFeedPlayer || (target!=index && prepared && !failed && surfaceReady
                 && player instanceof ink.pengfei.lvguo.media.CompatMediaPlayer
                 && !((ink.pengfei.lvguo.media.CompatMediaPlayer)player).isReleased()));
         reuseFeedPlayer=false;
@@ -738,12 +738,13 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         refreshFeedInfo();
         // The episode number in the title is enough context; keep the picture uninterrupted.
         loadDanmaku(seq,episode);
-        setLoading(true,restartMessage!=null?restartMessage:"正在准备播放…");
+        if (!reusePlayer || restartMessage != null) setLoading(true,restartMessage!=null?restartMessage:"正在准备播放…");
+        else { loadingRequested=true; loadingText.setText("正在准备播放…"); ui.removeCallbacks(delayedLoading); ui.postDelayed(delayedLoading, 450); }
 
         restoreChrome(visibleBefore,focusedBefore);
         if (feedCanRecordHistory(index, 0, 0)) {
             Store.markHistory(seriesId,seriesTitle,episode.index,index,episode.vid,
-                    playbackIntent().getStringExtra(EXTRA_COVER));
+                    playbackIntent().getStringExtra(EXTRA_COVER),episodes.size());
         }
         if(android.os.Build.VERSION.SDK_INT>28){
             List<Gear> memGears=Repo.memoryPlay(episode.vid,Repo.DEVICE_LEVEL_H265);
@@ -960,7 +961,6 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             final ink.pengfei.lvguo.media.CompatMediaPlayer media;
             if(reuse){
                 media=(ink.pengfei.lvguo.media.CompatMediaPlayer)player;
-                try{media.setDisplay(surface.getHolder());}catch(IllegalStateException ignored){}
             }else{
                 releasePlayer();
                 media=new ink.pengfei.lvguo.media.CompatMediaPlayer(this);player=media;usingMedia3=true;
@@ -1134,7 +1134,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         qualityButton.setText(nextGear.shortSide()+"P");readyHint.setText("");
         ink.pengfei.lvguo.remote.PlaybackControl.starting(seriesId,seriesTitle,next.index,playbackIntent().getStringExtra(EXTRA_COVER));
         ink.pengfei.lvguo.remote.PlaybackControl.settings(playbackSpeed,nextGear.shortSide()+"P");
-        Store.markHistory(seriesId,seriesTitle,next.index,index,next.vid,playbackIntent().getStringExtra(EXTRA_COVER));
+        Store.markHistory(seriesId,seriesTitle,next.index,index,next.vid,playbackIntent().getStringExtra(EXTRA_COVER),episodes.size());
         loadDanmaku(seq,next);refreshEpisodeCells();
         if(foreground && !paused)media.start();
         monitorStart(seq,media);
@@ -1341,7 +1341,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             if(!feedCanRecordHistory(index,pos,dur))return;
             if(feedMode && !wasCommitted){
                 Episode ep=episodes.get(index);
-                Store.markHistory(seriesId,seriesTitle,ep.index,index,ep.vid,playbackIntent().getStringExtra(EXTRA_COVER));
+                Store.markHistory(seriesId,seriesTitle,ep.index,index,ep.vid,playbackIntent().getStringExtra(EXTRA_COVER),episodes.size());
             }
             Store.progress(seriesId,index,pos,dur);progressSavedAt=android.os.SystemClock.elapsedRealtime();
         }catch(IllegalStateException ignored){}
@@ -1399,8 +1399,15 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     }
     private void nextEpisode(){
         if(episodes==null || index+1>=episodes.size()){toast("已经是最后一集");return;}
-        android.util.Log.i("TVPlayback","Manual next: index="+index+" target="+(index+1)+" seq="+sequence+" reuse=false");
-        restorePosition=0;restorePaused=false;playAt(index+1,false);
+        if(player instanceof ink.pengfei.lvguo.media.CompatMediaPlayer
+                && ((ink.pengfei.lvguo.media.CompatMediaPlayer)player).hasQueuedEpisode()
+                && queuedEpisode==index+1){
+            android.util.Log.i("TVPlayback","Manual next: advancing pre-queued episode "+(index+1));
+            ((ink.pengfei.lvguo.media.CompatMediaPlayer)player).advanceToNextEpisode();
+            return;
+        }
+        android.util.Log.i("TVPlayback","Manual next: index="+index+" target="+(index+1)+" seq="+sequence+" reuse=true");
+        restorePosition=0;restorePaused=false;playAt(index+1,true);
     }
     private void onEpisodeComplete(){
         savePlaybackPosition();
@@ -2642,11 +2649,19 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         if(releasedForBackground){
             releasedForBackground=false;
             if(!failed && !destroyed && episodes!=null && !episodes.isEmpty()){
-                paused=backgroundWasPaused;
-                ink.pengfei.lvguo.media.PlaybackDiagnostics.event("player_reinit_background","positionMs="+backgroundResumePosition+" paused="+backgroundWasPaused);
+                boolean wantPaused=!isEmbeddedPlaybackHost() && backgroundWasPaused;
+                paused=wantPaused;
+                restorePaused=wantPaused;
+                ink.pengfei.lvguo.media.PlaybackDiagnostics.event("player_reinit_background","positionMs="+backgroundResumePosition+" paused="+wantPaused);
                 restartEpisode(backgroundResumePosition,null,0);
                 return;
             }
+        }
+        if(isEmbeddedPlaybackHost() && !failed && !destroyed && episodes!=null && !episodes.isEmpty() && player==null && pendingStream==null && pendingFile==null){
+            paused=false;
+            restorePaused=false;
+            restartEpisode(Math.max(0,backgroundResumePosition),null,0);
+            return;
         }
         resumeAfterSurfaceReady();
     }
@@ -2930,7 +2945,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         embeddedActive=true;
         ink.pengfei.lvguo.media.PlaybackDiagnostics.event("feed_show","player="+(player!=null)+" live="+ink.pengfei.lvguo.media.CompatMediaPlayer.liveCount());
         ink.pengfei.lvguo.remote.PlaybackControl.attach(this);
-        setFeedMask(true);
+        setFeedMask(!feedFullscreen);
         resumePlayback();
     }
     protected final void hideEmbeddedPlayback(){
@@ -2986,7 +3001,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         LinearLayout.LayoutParams introLp=Ui.lp(-1,-2);introLp.topMargin=dp(6);info.addView(feedIntro,introLp);
         info.setBackground(scrim(false));
         // 背景铺满整宽并贴到屏幕底，文字用内边距缩进，避免底边/左右露出视频。
-        Ui.padding(info,dp(20),dp(16),dp(20),dp(20));
+        Ui.padding(info,20,16,20,20);
         FrameLayout.LayoutParams infoLp=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
         infoLp.leftMargin=0;infoLp.rightMargin=0;infoLp.bottomMargin=0;
         feedLayer.addView(info,infoLp);
@@ -3335,39 +3350,57 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         App.io().execute(()->{
             List<Bullet> found=new ArrayList<>();
             boolean timed=false;
+            // 1. 先查缓存；未命中则先快速拉取首窗立即上屏，随后后台拉全量无感替换
+            org.json.JSONObject cached=ink.pengfei.lvguo.net.Browse.danmakuCached(sid,vid);
+            if(cached==null){
+                try{
+                    int startMs=Math.max(0,restorePosition);
+                    org.json.JSONObject first=ink.pengfei.lvguo.net.Browse.danmakuPage(sid,vid,startMs,durSec);
+                    List<Bullet> quick=parseBullets(first);
+                    if(!quick.isEmpty()){
+                        ui.post(()->applyLoadedBullets(vid,quick,false));
+                    }
+                }catch(Exception ignored){}
+            }
             try{
-                org.json.JSONObject dm=ink.pengfei.lvguo.net.Browse.danmaku(sid,vid,durSec);
-                org.json.JSONArray arr=dm!=null?dm.optJSONArray("items"):null;
-                if(arr!=null && arr.length()>0){
-                    for(int n=0;n<arr.length();n++){
-                        org.json.JSONObject it=arr.optJSONObject(n);if(it==null)continue;
-                        String text=it.optString("text","").trim();if(text.isEmpty())continue;
-                        int off=(int)Math.max(0L,it.optLong("offsetMs",-1L));
-                        long likes=Math.max(0L,it.optLong("likes",0L));
-                        found.add(new Bullet(text,off,likes));
-                    }
-                    if(!found.isEmpty()){
-                        java.util.Collections.sort(found,(a,b)->Integer.compare(a.offsetMs,b.offsetMs));
-                        timed=true;
-                    }
-                }
+                org.json.JSONObject dm=cached!=null?cached:ink.pengfei.lvguo.net.Browse.danmaku(sid,vid,durSec);
+                found=parseBullets(dm);
+                timed=!found.isEmpty();
             }catch(Exception error){android.util.Log.w("Danmaku","native danmaku failed",error);}
-            final boolean isTimed=timed;
-            ui.post(()->{
-                if(destroyed || !vid.equals(bulletVid))return;
-                bullets.clear();bullets.addAll(found);bulletsTimed=isTimed;bulletNext=0;
-                int pos=0;
-                if(prepared && player!=null){try{pos=firstFrame?player.getCurrentPosition():startupPosition;}catch(Exception ignored){}}
-                bulletLastPosition=pos;
-                if(isTimed){
-                    int target=Math.max(0,pos-2000);
-                    while(bulletNext<bullets.size() && bullets.get(bulletNext).offsetMs<target)bulletNext++;
-                }else if(!bullets.isEmpty() && lastKnownDuration>0 && pos>3000){
-                    int spacing=Math.max(900,(lastKnownDuration-6000)/Math.max(1,bullets.size()));
-                    bulletNext=Math.max(0,Math.min(bullets.size(),(pos-2000)/spacing));
-                }
-            });
+            final List<Bullet> full=found;
+            ui.post(()->applyLoadedBullets(vid,full,true));
         });
+    }
+    private static List<Bullet> parseBullets(org.json.JSONObject dm){
+        List<Bullet> out=new ArrayList<>();
+        org.json.JSONArray arr=dm!=null?dm.optJSONArray("items"):null;
+        if(arr!=null && arr.length()>0){
+            for(int n=0;n<arr.length();n++){
+                org.json.JSONObject it=arr.optJSONObject(n);if(it==null)continue;
+                String text=it.optString("text","").trim();if(text.isEmpty())continue;
+                int off=(int)Math.max(0L,it.optLong("offsetMs",-1L));
+                long likes=Math.max(0L,it.optLong("likes",0L));
+                out.add(new Bullet(text,off,likes));
+            }
+            if(!out.isEmpty()) java.util.Collections.sort(out,(a,b)->Integer.compare(a.offsetMs,b.offsetMs));
+        }
+        return out;
+    }
+    private void applyLoadedBullets(String vid,List<Bullet> loaded,boolean isFull){
+        if(destroyed || !vid.equals(bulletVid))return;
+        if(isFull && loaded.isEmpty() && !bullets.isEmpty())return;
+        int pos=0,dur=lastKnownDuration;
+        if(prepared && player!=null){
+            try{pos=firstFrame?player.getCurrentPosition():startupPosition; int d=player.getDuration(); if(d>0)dur=d;}catch(Exception ignored){}
+        }
+        int prevCursorMs=bulletNext>0 && bulletNext<=bullets.size()?bullets.get(bulletNext-1).offsetMs:-1;
+        bullets.clear();bullets.addAll(loaded);bulletsTimed=!loaded.isEmpty();bulletNext=0;
+        bulletLastPosition=pos;
+        if(bulletsTimed){
+            int target=prevCursorMs>=0?prevCursorMs+1:Math.max(0,pos-3000);
+            while(bulletNext<bullets.size() && bullets.get(bulletNext).offsetMs<target)bulletNext++;
+            if(!paused && firstFrame && dur>0) feedDanmaku(pos,dur);
+        }
     }
     /** 按播放位置发弹幕：原生弹幕按 offsetMs 精准投放（仅 likes>0 显示点赞数）。 */
     private void feedDanmaku(int position,int duration){
