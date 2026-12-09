@@ -2649,6 +2649,8 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         if(releasedForBackground){
             releasedForBackground=false;
             if(!failed && !destroyed && episodes!=null && !episodes.isEmpty()){
+                // 从正式播放返回刷剧层：先按 Store 校正集数，再恢复，避免退回离开时的旧集。
+                if(isEmbeddedPlaybackHost() && feedMode)resyncFeedEpisodeFromStore();
                 boolean wantPaused=!isEmbeddedPlaybackHost() && backgroundWasPaused;
                 paused=wantPaused;
                 restorePaused=wantPaused;
@@ -2664,6 +2666,29 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             return;
         }
         resumeAfterSurfaceReady();
+    }
+    /**
+     * 从正式播放返回刷剧层时，用 Store 里的进度校正本实例的 index 与恢复位置。
+     * 刷剧层与独立播放器是两个 Activity 实例：正式播放中前进的集数只写进了 Store，
+     * 刷剧层实例内存里的 index/backgroundResumePosition 仍是进入正式播放前的旧值。
+     * 只按 seriesId 查本剧、用 0-based 的 episodeIndex，跨季时第一季不会被第二季覆盖。
+     */
+    private void resyncFeedEpisodeFromStore(){
+        if(seriesId==null || seriesId.isEmpty() || episodes==null || episodes.isEmpty())return;
+        Store.Item seen=Store.watched(seriesId);
+        if(seen==null)return;
+        int target=Math.max(0,Math.min(seen.episodeIndex,episodes.size()-1));
+        // 同集内也可能在正式播放里拖动/前进了时间点，恢复位置必须一并校正，不能只在换集时更新。
+        backgroundResumePosition=Math.max(0,seen.positionMs);
+        if(target!=index){
+            feedHistoryCommitted=true;
+            feedHadHistory=true;
+            index=target;
+            feedShownKey="";
+            refreshFeedInfo();
+        }
+        ink.pengfei.lvguo.media.PlaybackDiagnostics.event("feed_resume_resync",
+                "series="+seriesId+" index="+index+" pos="+backgroundResumePosition);
     }
     @Override protected void onPause() {
         if(root!=null)pausePlayback();
