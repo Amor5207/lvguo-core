@@ -2660,6 +2660,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             }
         }
         if(isEmbeddedPlaybackHost() && !failed && !destroyed && episodes!=null && !episodes.isEmpty() && player==null && pendingStream==null && pendingFile==null){
+            if(feedMode)resyncFeedEpisodeFromStore();
             paused=false;
             restorePaused=false;
             restartEpisode(Math.max(0,backgroundResumePosition),null,0);

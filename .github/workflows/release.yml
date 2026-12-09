@@ -40,9 +40,9 @@ jobs:
             EFFECTIVE_TAG="${{ inputs.release_tag }}"
           fi
 
-          VER="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_NAME\",\s*\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.2.4")')"
-          CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3029")')"
-          CORE_VER="$(python3 -c 'import re,pathlib; m=re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", pathlib.Path("core/Cargo.toml").read_text()); print(m.group(1) if m else "1.2.3")')"
+          VER="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_NAME\",\s*\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.2.5")')"
+          CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3030")')"
+          CORE_VER="$(python3 -c 'import re,pathlib; m=re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", pathlib.Path("core/Cargo.toml").read_text()); print(m.group(1) if m else "1.2.4")')"
 
           KIND="all"
           if [[ "${EFFECTIVE_TAG}" == core-v* ]]; then
@@ -640,10 +640,10 @@ jobs:
 
           ### 本次更新
 
-          - **PC / Web 画面卡顿与 GPU 合成优化**：移除独立播放器顶部常驻收藏/下载按钮上的 \`backdrop-filter\` 实时模糊回读；为 Canvas 弹幕启用独立合成层（\`will-change: transform\`）、收敛高分屏 DPR、仅清理有效弹幕高度带并采用整数像素绘制；为刷剧隐藏预载 \`<video>\` 移除 \`140px\` 阴影与多余绘制开销，完整保留多路预载与顺滑切剧体验。
-          - **Web / PC 清晰度防误降级**：统一 HEVC 探测同时兼容 \`hvc1\` 与 \`hev1\`；起播偶发抖动时先以 \`1080p\` 重试 1 次不再秒降 \`720p\`；单集丢帧仅临时切换当集清晰度，不再锁定整场刷剧会话为 \`720p\`。
-          - **播放器顶部按钮对齐**：将顶部下载按钮（\`.ptop-acts .cbtn\`）尺寸调整为与收藏/追剧按钮（\`.pfav\`）一致的 \`32×32\`。
-          - **内置 Core \`${CORE_VER}\`**：详情页后台预热与默认清晰度对齐为 \`1080p\`，提升首帧预热命中率。
+          - **Core 融合搜索联想（内置 Core \`${CORE_VER}\`）**：\`suggest_rich\` 在核心层并发融合 App 签名联想与官网联想接口（1.5s 独立超时 + 连续失败熔断保护），单次请求即可返回丰富的直达剧集卡片与联想词；感谢 [@heyvye](https://github.com/heyvye) 在 #25 中提供的官网联想思路。
+          - **Android TV 快搜交互与视觉优化**：接入单次 \`suggest_rich\` 调用，首字母输入即在右侧展示丰富直达剧卡并在顶部展示横向联想词条；左侧字母键盘固定不动，右侧结果列表独立裁切滚动，彻底避免滚动内容穿透搜索栏。
+          - **Android TV 刷剧层返回集数同步（#27）**：从刷剧层进入正式播放并切集或拖动进度后返回时，按本地进度记录自动校正刷剧层的当前集数与恢复时间点，且跨季返回不会误覆盖原季；感谢 [@heyvye](https://github.com/heyvye) 贡献。
+          - **Android TV Windows 构建兼容性修复**：\`build_apk.py\` 打包阶段先将编译产物归档为 \`app-classes.jar\` 再传入 \`d8\`，修复 Windows 下命令行超长导致的构建失败。
 
           ### 附件说明
 
@@ -699,7 +699,7 @@ jobs:
 
           ### 本次更新
 
-          - **详情页预热清晰度对齐**：详情页后台预热首集首片与 CENC 索引由 \`720p\` 调整为 \`1080p\`，与客户端默认清晰度保持一致，消除缓存错位并减少无效预热流量。
+          - **搜索联想双源并发融合**：\`suggest_rich\` 改为 \`tokio::join!\` 并发请求 App 签名联想与官网联想接口（独立 1.5s 超时 + 3 次失败 60s 熔断保护），合并输出最多 20 张带封面与集数的直达剧集卡片及 10 条联想词；官网接口异常时无感降级回 App 签名源，全端单次调用即享更丰富的搜索建议。
 
           ### 附件说明
 

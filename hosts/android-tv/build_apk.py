@@ -89,8 +89,8 @@ def main():
     repo = here.parent.parent
 
     parser = argparse.ArgumentParser(description="构建绿果 TV APK（支持全架构或分架构输出）")
-    parser.add_argument("--version-code", type=int, default=int(os.environ.get("LVGUO_VERSION_CODE", "3029")))
-    parser.add_argument("--version-name", default=os.environ.get("LVGUO_VERSION_NAME", "3.2.4"))
+    parser.add_argument("--version-code", type=int, default=int(os.environ.get("LVGUO_VERSION_CODE", "3030")))
+    parser.add_argument("--version-name", default=os.environ.get("LVGUO_VERSION_NAME", "3.2.5"))
     parser.add_argument("--core-version", default=os.environ.get("LVGUO_CORE_VERSION", ""))
     parser.add_argument("--abi", choices=("all", "arm64-v8a", "armeabi-v7a"), default=os.environ.get("LVGUO_APK_ABI", "all"))
     parser.add_argument("--arm64-so", default=os.environ.get("LVGUO_ARM64_SO", str(repo / "target/aarch64-linux-android/release/liblvguo_core.so")))
@@ -200,7 +200,11 @@ def main():
         f"@{javac_args_file}",
     )
 
-    class_files = list((build_dir / "classes").rglob("*.class"))
+    app_classes_jar = build_dir / "app-classes.jar"
+    classes_root = build_dir / "classes"
+    with zipfile.ZipFile(app_classes_jar, "w", compression=zipfile.ZIP_STORED) as zf:
+        for cf in classes_root.rglob("*.class"):
+            zf.write(cf, cf.relative_to(classes_root).as_posix())
     run(
         exe(java_bin, "java"),
         "-Xmx512m", "-XX:MaxMetaspaceSize=192m", "-XX:CompressedClassSpaceSize=96m",
@@ -210,7 +214,7 @@ def main():
         "--min-api", "23",
         "--lib", platform_jar,
         "--output", build_dir / "dexout",
-        *class_files,
+        app_classes_jar,
         *jars,
     )
 

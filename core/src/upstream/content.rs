@@ -313,6 +313,7 @@ pub struct Content {
     playback_identity: tokio::sync::Mutex<Option<(MiniReelDevice, Instant)>>,
     last_route: Mutex<Option<(String, Instant)>>,
     suggest_cache: Mutex<HashMap<String, (Instant, SuggestResult)>>,
+    web_suggest_cb: Mutex<(u32, Option<Instant>)>,
     danmaku_cache: Mutex<HashMap<String, (Instant, DanmakuPage)>>,
     danmaku_pool: tokio::sync::Mutex<Option<Vec<Device>>>,
 }
@@ -333,6 +334,7 @@ impl Content {
             playback_identity: tokio::sync::Mutex::new(None),
             last_route: Mutex::new(None),
             suggest_cache: Mutex::new(HashMap::new()),
+            web_suggest_cb: Mutex::new((0, None)),
             danmaku_cache: Mutex::new(HashMap::new()),
             danmaku_pool: tokio::sync::Mutex::new(None),
         })
@@ -2841,7 +2843,8 @@ impl Content {
         self.suggest_rich(acct, query).await.items
     }
 
-    /// 搜索联想：仅走稳定的 App 签名联想接口，解析关键词与直达剧集卡片并带 120s 内存缓存。
+    /// 搜索联想：并发请求 App 签名联想与官网公开联想（短超时 + 熔断降级），
+    /// 单次调用同时返回精准联想词与完整直达剧集卡片（最多 20 部），带 120s 内存缓存。
     pub async fn suggest_rich(&self, acct: &Account, query: &str) -> SuggestResult {
         let query = normalize_suggest_query(query);
         if query.is_empty() || query.chars().count() > 50 {
@@ -2865,10 +2868,15 @@ impl Content {
         let mut series = Vec::new();
         let mut seen_s = HashSet::new();
 
-        // 仅走原生 App 签名联想（移除不稳定的网页联想），保证低延迟与高可靠性
-        let app_res = self.app_suggest(acct, &query).await;
+        // 并发拉取原生 App 签名联想（稳 + 联想词准）与官网公开联想（完整剧集卡片多，1.5s 超时 + 熔断）
+        let (app_res, web_series) = tokio::join!(self.app_suggest(acct, &query), self.web_suggest(&query));
         for s in app_res.series {
-            if seen_s.insert(s.id.clone()) && series.len() < 12 {
+            if seen_s.insert(s.id.clone()) && series.len() < 20 {
+                series.push(s);
+            }
+        }
+        for s in web_series {
+            if seen_s.insert(s.id.clone()) && series.len() < 20 {
                 series.push(s);
             }
         }
@@ -2992,6 +3000,106 @@ impl Content {
             }
         }
         out
+    }
+
+    /// 官网公开联想补齐：单次并发请求直接返回带封面/集数的完整剧集卡片，
+    /// 超时 1.5s，连续失败 3 次熔断 60s，绝不阻塞主联想链路。
+    async fn web_suggest(&self, query: &str) -> Vec<Series> {
+        {
+            let g = self.web_suggest_cb.lock().unwrap();
+            if let Some(until) = g.1 {
+                if Instant::now() < until {
+                    return Vec::new();
+                }
+            }
+        }
+        let req = self
+            .http
+            .get("https://hongguoduanju.com/incent_resource/suggestion")
+            .query(&[("app_id", "8662"), ("count", "20"), ("query", query)])
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36",
+            )
+            .header("Accept", "application/json")
+            .header("Accept-Language", "zh-CN,zh;q=0.9")
+            .header("Referer", "https://hongguoduanju.com/")
+            .timeout(Duration::from_millis(1500));
+
+        let resp = match req.send().await {
+            Ok(r) if r.status().is_success() => r,
+            _ => {
+                self.record_web_suggest_failure();
+                return Vec::new();
+            }
+        };
+        let Ok(m) = resp.json::<Value>().await else {
+            self.record_web_suggest_failure();
+            return Vec::new();
+        };
+        {
+            let mut g = self.web_suggest_cb.lock().unwrap();
+            g.0 = 0;
+            g.1 = None;
+        }
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        if let Some(rows) = m["suggest_list"].as_array() {
+            for row in rows {
+                if row["word_type"].as_str() != Some("short_play_name") {
+                    continue;
+                }
+                let v = &row["video_data"];
+                let sid = first_val_str(&[&v["series_id"]]);
+                let title = first_val_str(&[&v["series_title"]]).trim().to_string();
+                if !is_digits(&sid) || title.is_empty() || !seen.insert(sid.clone()) {
+                    continue;
+                }
+                let cover = img_url(&first_val_str(&[&v["series_cover"]]));
+                let episodes = jnum(&v["episode_cnt"]) as i32;
+                let intro = first_val_str(&[&v["series_intro"]]).trim().to_string();
+                let category = v["category_list"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|c| c["name"].as_str().map(str::trim).filter(|s| !s.is_empty()))
+                            .take(3)
+                            .collect::<Vec<_>>()
+                            .join("/")
+                    })
+                    .unwrap_or_default();
+                let first_vid = v["vid_list"]
+                    .as_array()
+                    .and_then(|a| a.first())
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                out.push(Series {
+                    id: sid,
+                    title,
+                    cover,
+                    intro,
+                    category,
+                    episodes,
+                    plays: 0,
+                    first_vid,
+                    rank: 0,
+                });
+                if out.len() >= 20 {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    fn record_web_suggest_failure(&self) {
+        let mut g = self.web_suggest_cb.lock().unwrap();
+        g.0 = g.0.saturating_add(1);
+        if g.0 >= 3 {
+            g.1 = Some(Instant::now() + Duration::from_secs(60));
+            g.0 = 0;
+        }
     }
 
     /// 播放用匿名设备身份：落盘复用（有效期 2 小时），进程重启不重新注册——

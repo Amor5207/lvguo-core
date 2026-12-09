@@ -46,7 +46,9 @@ public class FastSearchPage extends Page {
     private LinearLayout mKeyboardRow;
     private TextView mResultTitle, mHint;
     private CardGrid mGrid;
+    private android.widget.HorizontalScrollView mSuggestRow;
     private LetterKeyboard mKeyboard;
+    private List<String> mSuggestWords = new ArrayList<>();
 
     private final List<Series> mHotPicks = new ArrayList<>();
     private boolean mHotLoaded;
@@ -56,6 +58,7 @@ public class FastSearchPage extends Page {
     private final List<String> mHistory = new ArrayList<>();
 
     private String mQuery = "";
+    private String mPickedWord = "";
     private int mGen;
     private boolean mBusy;                 // 有一次联想在跑
     private boolean mQueued;               // 跑的同时又输入了，跑完再补一次
@@ -74,17 +77,11 @@ public class FastSearchPage extends Page {
                 new int[]{Ui.alpha(Ui.BG, 0xF4), Ui.alpha(Ui.BG, 0xFA), Ui.BG}));
         root.addView(shade, new FrameLayout.LayoutParams(-1, -1));
 
-        mScroll = new FocusScrollView(ctx);
-        mScroll.setVerticalScrollBarEnabled(false);
-        mScroll.setFillViewport(true);
-        mScroll.setClipChildren(false);
-
         LinearLayout col = Ui.column(ctx);
-        col.setPadding(Ui.dp(ctx, 48), Ui.dp(ctx, 28), Ui.dp(ctx, 48), Ui.dp(ctx, 40));
+        col.setPadding(Ui.dp(ctx, 48), Ui.dp(ctx, 28), Ui.dp(ctx, 48), 0);
         col.setClipChildren(false);
         col.setClipToPadding(false);
-        mScroll.addView(col, new FrameLayout.LayoutParams(-1, -2));
-        root.addView(mScroll, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(col, new FrameLayout.LayoutParams(-1, -1));
 
         col.addView(Ui.text(ctx, "搜索", 26, Ui.TEXT, true), Ui.lp(-1, -2));
 
@@ -125,7 +122,7 @@ public class FastSearchPage extends Page {
         searchRowLp.topMargin = Ui.dp(ctx, 18);
         col.addView(searchRow, searchRowLp);
 
-        // ---- 键盘 + 右侧结果栏（同一行；结果栏宽度在布局后一次性算死）
+        // ---- 左侧固定键盘 + 右侧独立滚动结果栏（滚动右侧不带动左侧键盘）
         mKeyboardRow = Ui.row(ctx);
         mKeyboardRow.setGravity(Gravity.TOP);
         mKeyboardRow.setClipChildren(false);
@@ -133,11 +130,27 @@ public class FastSearchPage extends Page {
         mKeyboardRow.addView(mKeyboard,
                 Ui.lp(Ui.dp(ctx, LetterKeyboard.WIDTH_DP), Ui.dp(ctx, LetterKeyboard.HEIGHT_DP)));
 
+        mScroll = new FocusScrollView(ctx);
+        mScroll.setVerticalScrollBarEnabled(false);
+        mScroll.setFillViewport(true);
+        // 必须裁剪溢出边界，避免右侧内容向上滚动时盖到顶部搜索框上
+        mScroll.setClipChildren(true);
+        mScroll.setClipToPadding(true);
+
         mResultsColumn = Ui.column(ctx);
+        mResultsColumn.setPadding(Ui.dp(ctx, 4), Ui.dp(ctx, 4), Ui.dp(ctx, 4), Ui.dp(ctx, 40));
         mResultsColumn.setClipChildren(false);
-        LinearLayout.LayoutParams resultsLp = Ui.lp(0, -2);
+        mResultsColumn.setClipToPadding(false);
+        mScroll.addView(mResultsColumn, new FrameLayout.LayoutParams(-1, -2));
+
+        FrameLayout resultsBox = new FrameLayout(ctx);
+        resultsBox.setClipChildren(true);
+        resultsBox.setClipToPadding(true);
+        resultsBox.addView(mScroll, new FrameLayout.LayoutParams(-1, -1));
+
+        LinearLayout.LayoutParams resultsLp = Ui.lp(0, -1);
         resultsLp.leftMargin = Ui.dp(ctx, GAP_DP);
-        mKeyboardRow.addView(mResultsColumn, resultsLp);
+        mKeyboardRow.addView(resultsBox, resultsLp);
 
         // 搜索历史放在右栏顶部：它的显隐只会让右栏内容下移，键盘位置始终不变
         mHistoryHead = Ui.row(ctx);
@@ -162,6 +175,16 @@ public class FastSearchPage extends Page {
         historyRowLp.bottomMargin = Ui.dp(ctx, 20);
         mResultsColumn.addView(mHistoryRow, historyRowLp);
 
+        // 顶部紧凑联想词切换条（横向单行 chips）：默认自动以第 1 个联想词发正式搜索，点其他词可一键切换
+        mSuggestRow = new android.widget.HorizontalScrollView(ctx);
+        mSuggestRow.setHorizontalScrollBarEnabled(false);
+        mSuggestRow.setClipChildren(false);
+        mSuggestRow.setClipToPadding(false);
+        LinearLayout.LayoutParams sugRowLp = Ui.lp(-1, -2);
+        sugRowLp.bottomMargin = Ui.dp(ctx, 14);
+        mSuggestRow.setVisibility(View.GONE);
+        mResultsColumn.addView(mSuggestRow, sugRowLp);
+
         mResultTitle = Ui.text(ctx, "热搜榜", 16, Ui.TEXT, true);
         mResultsColumn.addView(mResultTitle, Ui.lp(-1, -2));
 
@@ -174,13 +197,13 @@ public class FastSearchPage extends Page {
         mGrid = new CardGrid(ctx, Ui.GRID_CARD_W, Ui.GRID_CARD_H, 12);
         mGrid.setLeftAligned(true);
         mGrid.setOnPick(s -> {
-            String q = normalize(mQuery);
+            String q = !mPickedWord.isEmpty() ? mPickedWord : normalize(mQuery);
             if (!q.isEmpty()) remember(q);   // 只在点开结果时记历史
             host.openDetail(s);
         });
         mResultsColumn.addView(mGrid, Ui.lp(-1, -2));
 
-        LinearLayout.LayoutParams rowLp = Ui.lp(-1, -2);
+        LinearLayout.LayoutParams rowLp = Ui.lp(-1, 0, 1f);
         rowLp.topMargin = Ui.dp(ctx, 22);
         col.addView(mKeyboardRow, rowLp);
         mKeyboardRow.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
@@ -192,6 +215,7 @@ public class FastSearchPage extends Page {
             @Override public void onBackspace() { delete(); }
             @Override public void onClear() {
                 mQuery = "";
+                mPickedWord = "";
                 syncQueryView();
                 schedule(0);
                 mKeyboard.focusLetterM();
@@ -209,6 +233,7 @@ public class FastSearchPage extends Page {
 
     private void append(char c) {
         if (mQuery.length() >= MAX_QUERY) return;
+        mPickedWord = "";
         mQuery += c;
         syncQueryView();
         schedule(SUGGEST_DELAY_MS);
@@ -216,6 +241,7 @@ public class FastSearchPage extends Page {
 
     private void delete() {
         if (mQuery.isEmpty()) return;
+        mPickedWord = "";
         mQuery = mQuery.substring(0, mQuery.length() - 1);
         syncQueryView();
         schedule(SUGGEST_DELAY_MS);
@@ -253,28 +279,107 @@ public class FastSearchPage extends Page {
         if (mBusy) { mQueued = true; return; }
         mBusy = true;
         App.io().execute(() -> {
-            // Core 的 suggest：签名联想 + 120s 缓存 + 失败熔断，直接返回可播放剧集
+            // 单次调用 Core 并发双源联想（120s 缓存 + 官网熔断兜底），一次直接返回联想词与最多 20 部完整剧集卡
             OnlineSearch.SuggestResult hit = null;
             try {
                 hit = OnlineSearch.suggestRich(q);
             } catch (Exception ignored) {
             }
             final List<Series> found = hit == null ? new ArrayList<>() : hit.series;
+            final List<String> words = hit == null ? new ArrayList<>() : hit.words;
             host.runOnUiThread(() -> {
                 mBusy = false;
                 if (gen == mGen) {
-                    if (found.isEmpty()) {
-                        // 没命中：回到热搜，同时说明一句，避免用户以为输入没生效
+                    if (found.isEmpty() && words.isEmpty()) {
+                        clearSuggestWords();
                         renderHot("没有找到相关短剧，已显示热搜");
                     } else {
+                        mSuggestWords = new ArrayList<>(words);
+                        mPickedWord = "";
+                        renderSuggestWords(mSuggestWords, "");
                         mResultTitle.setText("搜索结果");
-                        mHint.setText("共 " + found.size() + " 部");
+                        mHint.setText(found.isEmpty() ? "请点选上方联想词搜索" : ("共 " + found.size() + " 部"));
                         applyResults(found);
+                        if (mScroll != null) mScroll.scrollTo(0, 0);
                     }
                 }
                 if (mQueued) {
                     mQueued = false;
                     schedule(SUGGEST_DELAY_MS);
+                }
+            });
+        });
+    }
+
+    private void clearSuggestWords() {
+        mSuggestWords.clear();
+        if (mSuggestRow != null) {
+            mSuggestRow.removeAllViews();
+            mSuggestRow.setVisibility(View.GONE);
+        }
+    }
+
+    /** 顶部单行横向联想词切换条：高亮当前词，点选任意词立即切换正式搜索。 */
+    private void renderSuggestWords(List<String> words, String activeWord) {
+        if (mSuggestRow == null) return;
+        mSuggestRow.removeAllViews();
+        if (words == null || words.isEmpty()) {
+            mSuggestRow.setVisibility(View.GONE);
+            return;
+        }
+        LinearLayout row = Ui.row(ctx);
+        row.setClipChildren(false);
+        row.setClipToPadding(false);
+        int leftExit = mKeyboard == null || mKeyboard.letterM() == null ? mNavId : mKeyboard.letterM().getId();
+        for (int i = 0; i < words.size(); i++) {
+            final String kw = words.get(i);
+            final boolean active = kw.equals(activeWord);
+            TextView chip = Ui.text(ctx, kw, 14, Ui.TEXT, active);
+            chip.setGravity(Gravity.CENTER);
+            chip.setSingleLine(true);
+            chip.setPadding(Ui.dp(ctx, 16), 0, Ui.dp(ctx, 16), 0);
+            chip.setFocusable(true);
+            chip.setFocusableInTouchMode(true);
+            Ui.tile(chip, false, active, 100);
+            chip.setOnFocusChangeListener((v, f) -> Ui.tile(chip, f, active, 100));
+            if (i == 0 && leftExit != 0) chip.setNextFocusLeftId(leftExit);
+            chip.setOnClickListener(v -> searchByKeyword(kw));
+            LinearLayout.LayoutParams lp = Ui.lp(-2, Ui.dp(ctx, 38));
+            lp.rightMargin = Ui.dp(ctx, 10);
+            row.addView(chip, lp);
+        }
+        mSuggestRow.addView(row);
+        mSuggestRow.setVisibility(View.VISIBLE);
+    }
+
+    /** 点击联想建议词后，保持联想词条高亮切换，并以该词发起正式搜索。 */
+    private void searchByKeyword(final String kw) {
+        if (kw == null || kw.trim().isEmpty()) return;
+        final String keyword = kw.trim();
+        mPickedWord = keyword;
+        remember(keyword);
+        final int gen = ++mGen;
+        mQueued = false;
+        renderSuggestWords(mSuggestWords, keyword);
+        mResultTitle.setText("搜索「" + keyword + "」");
+        mHint.setText("正在搜索…");
+        applyResults(new ArrayList<>());
+        if (mScroll != null) mScroll.scrollTo(0, 0);
+        App.io().execute(() -> {
+            List<Series> found = new ArrayList<>();
+            try {
+                OnlineSearch.Page page = OnlineSearch.page(keyword, 1);
+                if (page != null && page.items != null) found.addAll(page.items);
+            } catch (Exception ignored) {
+            }
+            final List<Series> result = found;
+            host.runOnUiThread(() -> {
+                if (gen != mGen) return;
+                if (result.isEmpty()) {
+                    mHint.setText("未找到相关短剧");
+                } else {
+                    mHint.setText("共 " + result.size() + " 部");
+                    applyResults(result);
                 }
             });
         });
@@ -357,6 +462,10 @@ public class FastSearchPage extends Page {
     private void renderHot(String hint) {
         if (mResultTitle == null) return;
         if (!normalize(mQuery).isEmpty()) return;   // 有输入时交给联想
+        clearSuggestWords();
+        mResultTitle.setVisibility(View.VISIBLE);
+        mHint.setVisibility(View.VISIBLE);
+        mGrid.setVisibility(View.VISIBLE);
         renderHistory();
         mResultTitle.setText("热搜榜");
         if (mHotPicks.isEmpty()) {
@@ -435,6 +544,7 @@ public class FastSearchPage extends Page {
             Ui.tile(chip, false, false, 100);
             chip.setOnFocusChangeListener((v, f) -> Ui.tile(chip, f, false, 100));
             chip.setOnClickListener(v -> {
+                mPickedWord = "";
                 mQuery = text;
                 syncQueryView();
                 schedule(0);
@@ -492,8 +602,9 @@ public class FastSearchPage extends Page {
             mKeyboard.focusDelete();
             return true;
         }
-        if (!mQuery.isEmpty()) {
+        if (!mQuery.isEmpty() || !mPickedWord.isEmpty()) {
             mQuery = "";
+            mPickedWord = "";
             syncQueryView();
             schedule(0);
             mKeyboard.focusLetterM();
@@ -505,7 +616,7 @@ public class FastSearchPage extends Page {
     private boolean insideResults(View view) {
         View current = view;
         while (current != null) {
-            if (current == mGrid) return true;
+            if (current == mGrid || current == mSuggestRow) return true;
             if (!(current.getParent() instanceof View)) return false;
             current = (View) current.getParent();
         }
