@@ -89,6 +89,10 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private GridView episodeGrid;
     private int lastControlId,episodePage;
     private TextView favoriteButton,commentButton,danmakuButton;
+    private TextView clockView;
+    private ProgressBar miniProgress;
+    private long lastBackExitAt;
+    private final java.text.SimpleDateFormat clockFmt=new java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault());
     private ink.pengfei.lvguo.ui.widget.DanmakuView danmaku;
     /** 本集弹幕源（本集评论），按集时长均匀铺开。 */
     private static final class Bullet{
@@ -251,6 +255,24 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         updateSettingsLabels();
         root.addView(deck,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
 
+        clockView=text("",18,0xE6FFFFFF,true);
+        clockView.setBackground(Ui.round(this,0x55000000,12));
+        Ui.padding(clockView,12,4,12,4);
+        clockView.setShadowLayer(dp(4),0,dp(1),0xCC000000);
+        clockView.setFocusable(false);clockView.setClickable(false);
+        clockView.setVisibility(View.GONE);
+        FrameLayout.LayoutParams clockLp=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.END);
+        clockLp.topMargin=dp(24);clockLp.rightMargin=dp(32);
+        root.addView(clockView,clockLp);
+
+        miniProgress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        miniProgress.setMax(1000);
+        miniProgress.setProgressTintList(ColorStateList.valueOf(0xCC22C55E));
+        miniProgress.setProgressBackgroundTintList(ColorStateList.valueOf(0x33FFFFFF));
+        miniProgress.setFocusable(false);miniProgress.setClickable(false);
+        miniProgress.setVisibility(View.GONE);
+        root.addView(miniProgress,new FrameLayout.LayoutParams(-1,dp(3),Gravity.BOTTOM));
+
         centerToggle=new FrameLayout(this);
         centerToggle.setFocusable(true);centerToggle.setFocusableInTouchMode(true);centerToggle.setClickable(true);centerToggle.setContentDescription("播放或暂停");
         centerToggle.setBackground(Ui.roundStroke(this,0x59000000,36,0x40FFFFFF,1));
@@ -315,6 +337,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             deck.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
             centerToggle.setVisibility(View.INVISIBLE);
         }else revealControls();
+        refreshPlayerOverlays();
     }
     private TextView addControl(LinearLayout row,String label,int icon,boolean primary,Runnable action) {
         TextView button=Ui.action(this,label,icon,primary);
@@ -370,6 +393,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         top.animate().alpha(1).setDuration(160).start();
         deck.animate().alpha(1).setDuration(160).start();
         centerToggle.animate().cancel();if(opening){centerToggle.setAlpha(0f);centerToggle.animate().alpha(1f).setDuration(160).start();}else centerToggle.setAlpha(1f);
+        refreshPlayerOverlays();
         scheduleHide();
     }
     private void revealControls(){showChrome();refreshPauseState();if(centerToggle.getVisibility()==View.VISIBLE)centerToggle.requestFocus();else playButton.requestFocus();}
@@ -399,6 +423,26 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         centerToggle.animate().alpha(0).setDuration(180).withEndAction(()->{
             if(!chromeVisible)centerToggle.setVisibility(View.INVISIBLE);
         }).start();
+        refreshPlayerOverlays();
+    }
+    /** 正式播放页右上角实时时间与底部常驻迷你进度条，按播放设置开关控制显示。 */
+    private void refreshPlayerOverlays(){
+        boolean formal=!isEmbeddedPlaybackHost() && !feedMode;
+        if(clockView!=null){
+            boolean showClock=formal && App.prefs().getBoolean("player_clock",false);
+            clockView.setVisibility(showClock?View.VISIBLE:View.GONE);
+            if(showClock)updateClockText();
+        }
+        if(miniProgress!=null){
+            boolean showMini=formal && !chromeVisible && !isEpisodeOpen() && !errorVisible()
+                    && App.prefs().getBoolean("player_mini_progress",false);
+            miniProgress.setVisibility(showMini?View.VISIBLE:View.GONE);
+        }
+    }
+    private void updateClockText(){
+        if(clockView==null || clockView.getVisibility()!=View.VISIBLE)return;
+        String now=clockFmt.format(new java.util.Date());
+        if(!now.equals(clockView.getText().toString()))clockView.setText(now);
     }
 
     private void loadSeries() {
@@ -1264,8 +1308,13 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             try {
                 int duration=player.getDuration(),position=firstFrame?player.getCurrentPosition():startupPosition;
                 if(duration>0)lastKnownDuration=duration;
-                if(duration>0 && seekPreview<0) timeline.setProgress((int)(position*1000L/duration));
+                if(duration>0 && seekPreview<0){
+                    int permille=(int)(position*1000L/duration);
+                    timeline.setProgress(permille);
+                    if(miniProgress!=null)miniProgress.setProgress(permille);
+                }
                 if(seekPreview<0)setTimes(position,duration);
+                updateClockText();
                 refreshFeedInfo();
                 // 片尾「即将播放」倒计时卡已按需求去掉，播完直接连播下一集
                 if(!paused && firstFrame)feedDanmaku(position,duration);
@@ -2262,8 +2311,11 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         if(commentsDialog!=null && commentsDialog.isShowing()){ink.pengfei.lvguo.ui.widget.CommentsDialog.back(commentsDialog);return;}
         if(settingsDialog!=null && settingsDialog.isShowing()){settingsDialog.dismiss();return;}
         if(isEpisodeOpen()){if(keypad!=null){closeKeypad();return;}if(!jumpBuffer.isEmpty()){clearJump();return;}closeEpisodes();return;}
-        if(!chromeVisible){revealControls();return;}
-        exitPlayback();
+        if(chromeVisible){hideChrome();lastBackExitAt=0;return;}
+        long now=android.os.SystemClock.elapsedRealtime();
+        if(now-lastBackExitAt<=2000){exitPlayback();return;}
+        lastBackExitAt=now;
+        notice("再按一次返回退出播放",1800);
     }
     @Override public void onBackPressed(){handleBack();}
     private boolean loadingRequested;
@@ -2637,6 +2689,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         ink.pengfei.lvguo.media.PlaybackDiagnostics.event("lifecycle_resume","player="+(player!=null)+" prepared="+prepared);
         if(root!=null && (!isEmbeddedPlaybackHost() || embeddedActive)){
             ink.pengfei.lvguo.remote.PlaybackControl.attach(this);resumePlayback();
+            refreshPlayerOverlays();
             if(feedMode && !feedMasked)showFeedOverlay();
         }
     }
