@@ -4,7 +4,7 @@ Gradle resolves these normally. The standalone builder also merges AAR resources
 and generates their R classes; it must not silently drop AndroidX resources.
 """
 from pathlib import Path
-import io, json, re, urllib.request, zipfile
+import io, json, re, time, urllib.error, urllib.request, zipfile
 import xml.etree.ElementTree as ET
 
 VERSION = '1.5.1'
@@ -18,12 +18,33 @@ def prepare(root, cache):
                 'error_prone_annotations', 'j2objc-annotations', 'animal-sniffer-annotations'}
     def download(group, artifact, version, suffix):
         name = f'{artifact}-{version}.{suffix}'; target = cache / name
-        base = 'https://dl.google.com/dl/android/maven2/' if group.startswith('androidx.') else 'https://repo.maven.apache.org/maven2/'
-        url = base + group.replace('.', '/') + f'/{artifact}/{version}/{name}'
-        if not target.exists():
-            data = urllib.request.urlopen(url, timeout=40).read()
-            target.write_bytes(data)
-        return target
+        if target.exists():
+            return target
+        rel = group.replace('.', '/') + f'/{artifact}/{version}/{name}'
+        bases = (
+            ['https://dl.google.com/dl/android/maven2/', 'https://maven.google.com/']
+            if group.startswith('androidx.')
+            else [
+                'https://maven-central.storage-download.googleapis.com/maven2/',
+                'https://repo1.maven.org/maven2/',
+                'https://repo.maven.apache.org/maven2/',
+            ]
+        )
+        last_err = None
+        for attempt in range(4):
+            for base in bases:
+                url = base + rel
+                req = urllib.request.Request(url, headers={'User-Agent': 'lvguo-core-build/1.0'})
+                try:
+                    data = urllib.request.urlopen(req, timeout=40).read()
+                    target.write_bytes(data)
+                    return target
+                except (urllib.error.HTTPError, urllib.error.URLError) as err:
+                    last_err = err
+                    if isinstance(err, urllib.error.HTTPError) and err.code == 404:
+                        continue
+            time.sleep(min(2 ** attempt, 8))
+        raise last_err
     def version_key(v): return tuple(int(n) for n in re.findall(r'\d+', v))
     while queue:
         group, artifact, version, kind = queue.pop(0)
