@@ -28,6 +28,8 @@ public final class CompatMediaPlayer extends MediaPlayer {
     private boolean ready, released, pendingSeek, frameSeen, frameNotified;
     private long initialPositionMs;
     private SurfaceHolder holder;
+    /** TextureView 模式下 holder 为空，常亮改由 View 承担。 */
+    private android.view.TextureView textureView;
     private OnPreparedListener preparedListener;
     private OnCompletionListener completionListener;
     private OnErrorListener errorListener;
@@ -243,8 +245,15 @@ public final class CompatMediaPlayer extends MediaPlayer {
         if(released)return;int current=backend.getCurrentMediaItemIndex();
         if(current>0)backend.removeMediaItems(0,current);
     }
-    @Override public void setDisplay(SurfaceHolder surface){holder=surface;backend.setVideoSurfaceHolder(surface);}
-    @Override public void setScreenOnWhilePlaying(boolean enabled){if(holder!=null)holder.setKeepScreenOn(enabled);}
+    @Override public void setDisplay(SurfaceHolder surface){textureView=null;holder=surface;backend.setVideoSurfaceHolder(surface);}
+    /** 视频输出到 TextureView，画面尺寸与裁切由 Activity 层的 View 布局决定。 */
+    public void setVideoTextureView(android.view.TextureView view){textureView=view;holder=null;backend.setVideoTextureView(view);}
+    /** TextureView 销毁时清空视频输出。 */
+    public void clearVideoSurface(){textureView=null;backend.setVideoSurface(null);}
+    @Override public void setScreenOnWhilePlaying(boolean enabled){
+        if(holder!=null)holder.setKeepScreenOn(enabled);
+        else if(textureView!=null)textureView.setKeepScreenOn(enabled);
+    }
     public void setInitialPosition(long ms){initialPositionMs=Math.max(0L,ms);}
     @Override public void prepareAsync(){
         resetLagWindow();backend.setVolume(0f);
@@ -270,5 +279,5 @@ public final class CompatMediaPlayer extends MediaPlayer {
     @Override public void setPlaybackParams(PlaybackParams params){backend.setPlaybackParameters(new PlaybackParameters(params.getSpeed(),params.getPitch()));}
     @Override public PlaybackParams getPlaybackParams(){PlaybackParameters p=backend.getPlaybackParameters();return new PlaybackParams().setSpeed(p.speed).setPitch(p.pitch);}
     @Override public void reset(){if(!released){backend.stop();backend.clearMediaItems();ready=false;pendingSeek=false;frameSeen=false;frameNotified=false;}}
-    @Override public void release(){if(released)return;released=true;LIVE.decrementAndGet();if(holder!=null)holder.setKeepScreenOn(false);try{backend.release();}catch(Throwable ignored){}try{super.release();}catch(Throwable ignored){}}
+    @Override public void release(){if(released)return;released=true;LIVE.decrementAndGet();if(holder!=null)holder.setKeepScreenOn(false);if(textureView!=null){textureView.setKeepScreenOn(false);textureView=null;}try{backend.release();}catch(Throwable ignored){}try{super.release();}catch(Throwable ignored){}}
 }

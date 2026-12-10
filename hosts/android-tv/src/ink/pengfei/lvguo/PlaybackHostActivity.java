@@ -3,6 +3,7 @@ package ink.pengfei.lvguo;
 import android.app.Activity;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -25,7 +26,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /** TV playback with bounded streaming buffers and one episode of opening-data lookahead. */
-public class PlaybackHostActivity extends Activity implements SurfaceHolder.Callback {
+public class PlaybackHostActivity extends Activity implements SurfaceHolder.Callback,TextureView.SurfaceTextureListener {
     public static final String EXTRA_SERIES="series_id", EXTRA_INDEX="index",
             EXTRA_TITLE="title", EXTRA_COVER="cover", EXTRA_VID="vid", EXTRA_EPISODE_NO="episode_no";
     private final Handler ui=new Handler(Looper.getMainLooper());
@@ -94,6 +95,8 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private long lastBackExitAt;
     private final java.text.SimpleDateFormat clockFmt=new java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault());
     private ink.pengfei.lvguo.ui.widget.DanmakuView danmaku;
+    /** 氛围背景：沿用放大分支的 TextureView 取帧，铺成 root 全屏背景。 */
+    private PlaybackAmbientBackground ambientBackground;
     /** 本集弹幕源（本集评论），按集时长均匀铺开。 */
     private static final class Bullet{
         final String text;final int offsetMs;final long likes;
@@ -112,7 +115,14 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private int pendingSlideDir,feedSwitchToken;
     private final List<TextView> rangeTabs=new ArrayList<>();
     private final Runnable commitSeek=()->commitPendingSeek();
-    private SurfaceView surface;
+    /** 当前渲染表面：竖屏视频体验进阶开启时是 TextureView，否则 SurfaceView（更省 GPU）。 */
+    private View surface;
+    private boolean portraitAdvanced;
+    /** recreate() 会沿用原 intent，进度与集数只能通过进程内静态量交接一次。 */
+    private static int PENDING_RESTART_POSITION=-1,PENDING_RESTART_INDEX=-1,PENDING_RESTART_EPISODE_NO=0;
+    private static String PENDING_RESTART_VID=null,PENDING_RESTART_SERIES=null;
+    private String restartVidOverride;
+    private int restartEpisodeNoOverride;
     private MediaPlayer player;
     private StreamingSource stream;
     private StreamingSource pendingStream;
@@ -167,10 +177,22 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         seriesTitle=playbackIntent().getStringExtra(EXTRA_TITLE);
         index=playbackIntent().getIntExtra(EXTRA_INDEX,0);
         pendingResumePosition=playbackIntent().getIntExtra("position_ms",0);
+        // 播放器内切换进阶后 recreate：intent 还是旧的，用静态量把当前集与进度接过来。
+        // 只接受同一部剧的交接，避免重建被取消/进程复用时串到别的剧。
+        if(PENDING_RESTART_POSITION>=0 && PENDING_RESTART_SERIES!=null && PENDING_RESTART_SERIES.equals(seriesId)){
+            if(PENDING_RESTART_INDEX>=0)index=PENDING_RESTART_INDEX;
+            pendingResumePosition=PENDING_RESTART_POSITION;
+            restartVidOverride=PENDING_RESTART_VID;
+            restartEpisodeNoOverride=PENDING_RESTART_EPISODE_NO;
+        }
+        PENDING_RESTART_POSITION=-1;PENDING_RESTART_INDEX=-1;PENDING_RESTART_VID=null;
+        PENDING_RESTART_EPISODE_NO=0;PENDING_RESTART_SERIES=null;
         prefer=App.prefs().getString("quality","720p");if(prefer==null)prefer="720p";
 
         speedLocked=App.prefs().getBoolean("speed_lock",false);
         playbackSpeed=speedLocked?App.prefs().getFloat("play_speed",1f):1f;
+        portraitAdvanced=App.prefs().getBoolean("portrait_advanced",false);
+        portraitZoom=portraitAdvanced?Math.max(0,Math.min(2,App.prefs().getInt("portrait_zoom",0))):0;
         feedMode=playbackIntent().getBooleanExtra(EXTRA_FEED,false) && (seriesId==null || seriesId.isEmpty());
         ink.pengfei.lvguo.media.PlaybackDiagnostics.event("playback_open","embedded="+embedded+" feed="+feedMode+" index="+index);
         buildUi();
@@ -186,12 +208,30 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private TextView text(String value,int size,int color,boolean bold) {
         return Ui.text(this,value,size,color,bold);
     }
+    /** 内嵌播放器的 surface 类型是否和当前 pref 不一致：改过进阶后，刷剧层需要重建一次。 */
+    protected final boolean embeddedSurfaceModeStale(){
+        return isEmbeddedPlaybackHost() && root!=null
+                && portraitAdvanced!=App.prefs().getBoolean("portrait_advanced",false);
+    }
+    /** 当前 surface 的 TextureView 视图；SurfaceView 模式下为 null。 */
+    private TextureView textureSurface(){return surface instanceof TextureView?(TextureView)surface:null;}
+    /** 当前 surface 的 SurfaceView 视图；TextureView 模式下为 null。 */
+    private SurfaceView surfaceView(){return surface instanceof SurfaceView?(SurfaceView)surface:null;}
     private void buildUi() {
         root=new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         root.setFocusableInTouchMode(true);
-        surface=new SurfaceView(this);
-        surface.getHolder().addCallback(this);
+        // 隐藏控制栏时焦点会回到全屏 root；默认 focus highlight 会盖住整个画面（发灰发白）。
+        if(android.os.Build.VERSION.SDK_INT>=26)root.setDefaultFocusHighlightEnabled(false);
+        if(portraitAdvanced){
+            TextureView texture=new TextureView(this);
+            texture.setSurfaceTextureListener(this);
+            surface=texture;
+        }else{
+            SurfaceView view=new SurfaceView(this);
+            view.getHolder().addCallback(this);
+            surface=view;
+        }
         surface.setOnClickListener(v->{ if(feedMode){showFeedInfo();return;} if(chromeVisible) hideChrome(); else revealControls(); });
         root.addView(surface,new FrameLayout.LayoutParams(-1,-1));
         danmaku=new ink.pengfei.lvguo.ui.widget.DanmakuView(this);
@@ -330,6 +370,9 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         switchCover.setBackgroundColor(Color.BLACK);
         switchCover.setVisibility(View.GONE);
         root.addView(switchCover,3,new FrameLayout.LayoutParams(-1,-1));
+        // 氛围色是 root 的背景 drawable，不是独立 View，不占用过场层的 1/2/3 索引。
+        ambientBackground=new PlaybackAmbientBackground(this,root,textureSurface());
+        ambientBackground.setEnabled(portraitAdvanced && App.prefs().getBoolean("ambient_bg",false));
         if(isEmbeddedPlaybackHost()){
             chromeVisible=false;
             top.setVisibility(View.INVISIBLE);
@@ -446,8 +489,9 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     }
 
     private void loadSeries() {
-        final String id=seriesId,vid=playbackIntent().getStringExtra(EXTRA_VID);
-        final int selected=index,episodeNo=playbackIntent().getIntExtra(EXTRA_EPISODE_NO,1),request=++sequence;
+        // recreate 后 intent 里的 vid 还是切换前那一集的，用 override 保证落在当前集。
+        final String id=seriesId,vid=restartVidOverride!=null?restartVidOverride:playbackIntent().getStringExtra(EXTRA_VID);
+        final int selected=index,episodeNo=restartVidOverride!=null?restartEpisodeNoOverride:playbackIntent().getIntExtra(EXTRA_EPISODE_NO,1),request=++sequence;
         Repo.Detail memory=Repo.memoryDetail(id);
         if(memory!=null){applyLoadedSeries(memory,selected,vid,episodeNo);return;}
         setLoading(true,"正在载入剧集…");
@@ -506,6 +550,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 episodes=new ArrayList<>();episodes.add(exact);index=0;degraded=true;
             }
         }
+        restartVidOverride=null;restartEpisodeNoOverride=0;
         playAt(Math.max(0,Math.min(index,episodes.size()-1)));
     }
     private List<Gear> gearsFor(Episode episode) throws Exception {
@@ -547,6 +592,9 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private int recoveryPosition;
     private String recoveryVid;
     private boolean retainRung,usingMedia3;
+    /** 竖屏放大裁切：0=完整画幅，1=2:3，2=3:4；只对 vh>vw 的视频生效，横屏始终走完整画幅。 */
+    private int portraitZoom;
+    private int lastVideoWidth,lastVideoHeight;
     // 「首帧迟迟不出」多半是网络慢（1080p 一集 8MB 左右），不一定是解码不了：这种降档只算数本集，
     // 连续两集都这样才记成「这台设备 1080p 不行」（记 30 分钟）。真正的解码报错仍然立即记。
     private boolean rungFromTimeout;
@@ -993,9 +1041,22 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         fitVideoSize(activeGear.width,activeGear.height);
         surface.post(this::attachPending);
     }
+    /** 当前 surface 是否已经可以挂载播放器。 */
+    private boolean surfaceAttachable(){
+        TextureView texture=textureSurface();
+        if(texture!=null)return texture.getSurfaceTexture()!=null;
+        SurfaceView view=surfaceView();
+        return view!=null && view.getHolder().getSurface()!=null && view.getHolder().getSurface().isValid();
+    }
+    private void bindPlayerSurface(ink.pengfei.lvguo.media.CompatMediaPlayer media){
+        TextureView texture=textureSurface();
+        if(texture!=null){media.setVideoTextureView(texture);return;}
+        SurfaceView view=surfaceView();
+        if(view!=null)media.setDisplay(view.getHolder());
+    }
     private void attachPending() {
         if((pendingFile==null && pendingStream==null) || pendingSequence!=sequence || !surfaceReady
-                || !surface.getHolder().getSurface().isValid()) return;
+                || !surfaceAttachable()) return;
         final int seq=pendingSequence;
         File source=pendingFile; pendingFile=null;
         StreamingSource incoming=pendingStream;pendingStream=null;
@@ -1011,7 +1072,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 ink.pengfei.lvguo.media.PlaybackDiagnostics.event("player_create","live="+ink.pengfei.lvguo.media.CompatMediaPlayer.liveCount());
                 ink.pengfei.lvguo.media.PlaybackDiagnostics.source(activeGear,"Media3 hardware-only video rung="+rung);
                 configurePlayer(media);
-                media.setDisplay(surface.getHolder());
+                bindPlayerSurface(media);
                 media.setScreenOnWhilePlaying(true);
             }
             String mediaId=episodes.get(index).vid;
@@ -1205,6 +1266,8 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             return;
         }
         firstFrame=true;buffering=false;bufferingStartedAt=0;lastTickPosition=-1;lastTickAdvanceAt=android.os.SystemClock.elapsedRealtime();feedErrors=0;decodeBusyRetries=0;media.setVolume(1f,1f);setLoading(false,null);hideEpisodeCard();paintFeedActions();
+        // 首帧直接铺氛围底，避免正式播放从黑色慢慢渐变。
+        if(ambientBackground!=null)ambientBackground.primeFirstFrame();
         // 取消延时封面（或淡出已展示的封面）；若还在推拉滑入中则淡出黑遮罩直接露出新剧视频
         int slideDir=pendingSlideDir;pendingSlideDir=0;
         if(switchCover!=null && switchCover.getVisibility()==View.VISIBLE){
@@ -1291,16 +1354,53 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         };
         ui.postDelayed(startMonitor,350);
     }
+    private int zoomBufferW=0,zoomBufferH=0;
     private void fitVideoSize(int vw,int vh) {
         if(vw<=0 || vh<=0 || surface==null) return;
+        lastVideoWidth=vw;lastVideoHeight=vh;
         int sw=root.getWidth(),sh=root.getHeight();
         if(sw<=0 || sh<=0) return;
-        float scale=(float)sh/vh;
-        int width=Math.round(vw*scale),height=Math.round(vh*scale);
+        // View 宽高比始终等于视频宽高比 → 解码画面等比填满，绝不拉伸。
+        // 竖屏放大裁切时把 View 按视频比例放大到超出屏幕，靠屏幕边界裁出目标画幅（无黑边）。
+        // 视窗相对画面上移 = 画面下移：下移量为总裁切高度的 1/6，
+        // 例如 810×1440 裁到 810×1080（上下各 180px）→ 上 120px / 下 240px。
+        int width,height,topOffset=0;
+        // 裁切只能靠屏幕切上下，因此仅当视频比目标画幅更瘦（target >= 视频宽高比）时才成立；
+        // 正方形/3:4 选 2:3 这类情况会退化为完整画幅，避免画面被缩小。
+        float target=portraitZoom==2?3f/4f:portraitZoom==1?2f/3f:0f;
+        boolean canCrop=portraitZoom>0 && vh>vw && target>=(float)vw/vh;
+        if(canCrop){
+            width=Math.round(sh*target);
+            height=Math.round(width*(float)vh/vw);
+            topOffset=Math.round(Math.max(0,height-sh)/6f);
+        }else{
+            float scale=(float)sh/vh;
+            width=Math.round(vw*scale);height=Math.round(vh*scale);
+        }
+        // 交给氛围背景：只有留下黑边时才需要采样，铺满屏幕时省掉每 3 秒一次取帧。
+        if(ambientBackground!=null){
+            ambientBackground.setLetterboxed(width<sw-1 || height<sh-1);
+            if(firstFrame)ambientBackground.primeFirstFrame();
+        }
         ViewGroup.LayoutParams current=surface.getLayoutParams();
-        if(current instanceof FrameLayout.LayoutParams && current.width==width && current.height==height
-                && ((FrameLayout.LayoutParams)current).gravity==Gravity.CENTER) return;
-        surface.setLayoutParams(new FrameLayout.LayoutParams(width,height,Gravity.CENTER));
+        if(!(current instanceof FrameLayout.LayoutParams) || current.width!=width || current.height!=height
+                || ((FrameLayout.LayoutParams)current).gravity!=Gravity.CENTER
+                || ((FrameLayout.LayoutParams)current).topMargin!=topOffset){
+            FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(width,height,Gravity.CENTER);
+            lp.topMargin=topOffset;   // Gravity.CENTER 下 topMargin 直接把画面往下推
+            surface.setLayoutParams(lp);
+        }
+        // buffer 尺寸对齐 View：解码画面与 View 同比例，TextureView 填充时不会拉伸。
+        TextureView textureView=textureSurface();
+        android.graphics.SurfaceTexture texture=textureView==null?null:textureView.getSurfaceTexture();
+        if(texture!=null && (width!=zoomBufferW || height!=zoomBufferH)){
+            texture.setDefaultBufferSize(width,height);
+            zoomBufferW=width;zoomBufferH=height;
+        }
+    }
+    /** 切换竖屏放大裁切后按已知视频尺寸立刻重排，不重启播放。 */
+    private void reapplyPortraitZoom(){
+        if(lastVideoWidth>0 && lastVideoHeight>0)fitVideoSize(lastVideoWidth,lastVideoHeight);
     }
     private final Runnable tick=new Runnable() {
         @Override public void run() {
@@ -1573,9 +1673,30 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         updateSettingsLabels();
     }
     private interface ChoiceAction { void accept(int index); }
-    private void options(String heading,List<String> labels,int selected,ChoiceAction action){options(heading,labels,selected,selected,action);}
-    /** selected：打勾的当前值（-1 表示这是一级菜单，不打勾）；focus：打开时焦点所在项。 */
-    private void options(String heading,List<String> labels,int selected,int focus,ChoiceAction action){
+    private void options(String heading,List<String> labels,int selected,ChoiceAction action){options(heading,null,labels,selected,selected,action);}
+    private void options(String heading,List<String> labels,int selected,int focus,ChoiceAction action){options(heading,null,labels,selected,focus,action);}
+    /** selected：打勾的当前值（-1 表示这是一级菜单，不打勾）；focus：打开时焦点所在项；hint：标题下的一行说明，null 不显示。 */
+    private void options(String heading,String hint,List<String> labels,int selected,int focus,ChoiceAction action){
+        // 「氛围背景」在这一层追加、按 label 拦截；竖屏视频体验进阶关闭时不出现。
+        final List<String> items;final ChoiceAction chosen;
+        if("更多".equals(heading) && portraitAdvanced){
+            items=new ArrayList<>(labels);
+            final int ambientIndex=items.size();
+            boolean ambientOn=App.prefs().getBoolean("ambient_bg",false);
+            items.add("竖屏视频氛围背景\t"+(ambientOn?"开启":"关闭"));
+            final ChoiceAction delegate=action;
+            chosen=n->{
+                String label=n>=0 && n<items.size()?items.get(n):"";
+                if(!label.startsWith("竖屏视频氛围背景")){delegate.accept(n);return;}
+                boolean on=App.prefs().getBoolean("ambient_bg",false);
+                options("竖屏视频氛围背景",Arrays.asList("开启","关闭"),on?0:1,k->{
+                    boolean next=k==0;
+                    App.prefs().edit().putBoolean("ambient_bg",next).apply();
+                    if(ambientBackground!=null)ambientBackground.setEnabled(next);
+                    openPlaybackSettings(ambientIndex);
+                });
+            };
+        }else{items=labels;chosen=action;}
         if(settingsDialog!=null)settingsDialog.dismiss();
         final boolean visibleBefore=chromeVisible;final View focusedBefore=focusedView();
         ui.removeCallbacks(hideTask);
@@ -1583,27 +1704,33 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         Ui.closeOnBack(dialog);
         LinearLayout panel=Ui.column(this);Ui.padding(panel,24,20,24,20);panel.setBackground(Ui.round(this,Ui.SURFACE,16));
         panel.addView(text(heading,22,Ui.TEXT,true));
+        if(hint!=null && !hint.isEmpty()){
+            TextView tip=text(hint,13,Ui.TEXT_2,false);
+            tip.setMaxLines(2);tip.setLineSpacing(dp(2),1f);
+            LinearLayout.LayoutParams tipLp=Ui.lp(-1,-2);tipLp.topMargin=dp(6);
+            panel.addView(tip,tipLp);
+        }
         ScrollView scroll=new ink.pengfei.lvguo.ui.widget.FocusScrollView(this);scroll.setFillViewport(false);LinearLayout list=Ui.column(this);Ui.padding(list,0,16,0,0);scroll.addView(list);panel.addView(scroll,Ui.lp(-1,0,1));
         // 选项行：左边文字，右边只有「当前选中」才有对勾；不再给每一行放含义不明的箭头图标
         List<View> buttons=new ArrayList<>();
-        for(int n=0;n<labels.size();n++){
+        for(int n=0;n<items.size();n++){
             final int choice=n;final boolean on=n==selected;
             LinearLayout row=Ui.row(this);row.setGravity(Gravity.CENTER_VERTICAL);row.setFocusable(true);Ui.padding(row,18,0,14,0);
             if(android.os.Build.VERSION.SDK_INT>=26)row.setDefaultFocusHighlightEnabled(false);
             // 「名称\t当前值」：名称在左，当前值在右（灰色），和设置页一致
-            String[] parts=labels.get(n).split("\t",2);
+            String[] parts=items.get(n).split("\t",2);
             TextView label=text(parts[0],17,Ui.TEXT,on);row.addView(label,Ui.lp(0,-2,1));
             final TextView value=parts.length>1?text(parts[1],15,Ui.TEXT_3,false):null;
             if(value!=null){LinearLayout.LayoutParams vl=Ui.lp(-2,-2);vl.rightMargin=dp(8);row.addView(value,vl);}
             IconView check=new IconView(this,IconView.CHECK,18);check.setVisibility(on?View.VISIBLE:value!=null?View.GONE:View.INVISIBLE);row.addView(check,Ui.lp(dp(18),dp(18)));
             Runnable paint=()->{boolean f=row.hasFocus();row.setBackground(f?Ui.round(this,Ui.FOCUS_FILL,12):null);int fg=f?Ui.ON_FOCUS:on?Ui.ACCENT_TEXT:Ui.TEXT;label.setTextColor(fg);check.setColor(fg);if(value!=null)value.setTextColor(f?Ui.ON_FOCUS:Ui.TEXT_3);};
             paint.run();row.setOnFocusChangeListener((v,f)->paint.run());
-            row.setOnClickListener(v->{dialog.dismiss();action.accept(choice);});
+            row.setOnClickListener(v->{dialog.dismiss();chosen.accept(choice);});
             LinearLayout.LayoutParams lp=Ui.lp(-1,dp(50));lp.bottomMargin=dp(4);list.addView(row,lp);buttons.add(row);
         }
         dialog.setOnDismissListener(d->{if(settingsDialog==dialog)settingsDialog=null;if(!destroyed)restoreChrome(visibleBefore,focusedBefore);});
         dialog.setContentView(panel);ink.pengfei.lvguo.ui.Ui.popIn(panel);dialog.show();Window w=dialog.getWindow();
-        if(w!=null){w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);w.getDecorView().setSystemUiVisibility(getWindow().getDecorView().getSystemUiVisibility());w.setBackgroundDrawableResource(android.R.color.transparent);w.setLayout(Math.min(dp(440),root.getWidth()-dp(48)),Math.min(root.getHeight()-dp(48),dp(80+labels.size()*56)));}
+        if(w!=null){w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);w.getDecorView().setSystemUiVisibility(getWindow().getDecorView().getSystemUiVisibility());w.setBackgroundDrawableResource(android.R.color.transparent);w.setLayout(Math.min(dp(440),root.getWidth()-dp(48)),Math.min(root.getHeight()-dp(48),dp(80+(hint==null||hint.isEmpty()?0:44)+items.size()*56)));}
         if(!buttons.isEmpty())buttons.get(Math.max(0,Math.min(focus,buttons.size()-1))).requestFocus();
     }
     private void openSpeed(){
@@ -1639,19 +1766,63 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     /** 「更多」：一级菜单显示当前状态，进入后再选（二级），关闭后焦点回到「更多」。 */
     private void openPlaybackSettings(int focus){
         boolean auto=App.prefs().getBoolean("autoplay_next",true);
+        final String[] zoomNames={"完整画幅","2:3","3:4"};
+        // 按 label 分发，条目是否出现不影响其它项的下标。
+        final String comment="本集评论",review="整部剧的剧评",autoNext="自动连播下一集",
+                advancedLabel="竖屏视频体验进阶",zoomLabel="竖屏视频放大裁切",remote="手机遥控";
         List<String> labels=new ArrayList<>(Arrays.asList(
-                "本集评论",
-                "整部剧的剧评",
-                "自动连播下一集\t"+(auto?"开启":"关闭"),
-                "手机遥控\t扫码连接"));
+                comment,
+                review,
+                autoNext+"\t"+(auto?"开启":"关闭")));
+        labels.add(remote+"\t扫码连接");
         if(seriesDetail!=null && seriesDetail.multiSeason)labels.add("切换季"+(seriesDetail.seasonIndex>0?"\t当前第 "+seriesDetail.seasonIndex+" 季":""));
+        labels.add(advancedLabel+"\t"+(portraitAdvanced?"开启":"关闭"));
+        if(portraitAdvanced)labels.add(zoomLabel+"\t"+zoomNames[portraitZoom]);
         options("更多",labels,-1,focus,n->{
-            if(n==0)showComments(true);
-            else if(n==1)showComments(false);
-            else if(n==2)options("自动连播下一集",Arrays.asList("开启","关闭"),auto?0:1,k->{setAutoNext(k==0);openPlaybackSettings(2);});
-            else if(n==3)ink.pengfei.lvguo.remote.Pairing.show(this);
+            String label=n>=0 && n<labels.size()?labels.get(n):"";
+            if(label.startsWith(comment))showComments(true);
+            else if(label.startsWith(review))showComments(false);
+            else if(label.startsWith(autoNext))options("自动连播下一集",Arrays.asList("开启","关闭"),auto?0:1,k->{setAutoNext(k==0);openPlaybackSettings(labelIndex(labels,autoNext));});
+            else if(label.startsWith(advancedLabel)){
+                boolean on=portraitAdvanced;
+                options(advancedLabel,"开启放大画幅及氛围背景，会稍加性能负载",Arrays.asList("开启","关闭"),on?0:1,on?0:1,k->{
+                    boolean next=k==0;
+                    if(next==on)openPlaybackSettings(labelIndex(labels,advancedLabel));
+                    else restartWithAdvanced(next);
+                });
+            }
+            else if(label.startsWith(zoomLabel))options("竖屏视频放大裁切",Arrays.asList("完整画幅","2:3","3:4"),portraitZoom,k->{
+                portraitZoom=k;App.prefs().edit().putInt("portrait_zoom",k).apply();
+                reapplyPortraitZoom();openPlaybackSettings(labelIndex(labels,zoomLabel));});
+            else if(label.startsWith(remote))ink.pengfei.lvguo.remote.Pairing.show(this);
             else openSeasons();
         });
+    }
+    private static int labelIndex(List<String> labels,String prefix){
+        for(int i=0;i<labels.size();i++)if(labels.get(i).startsWith(prefix))return i;
+        return -1;
+    }
+    /**
+     * 播放器内切换「竖屏视频体验进阶」：SurfaceView ⇄ TextureView 无法原地换，用 recreate() 原地重建，
+     * 当前集与进度通过静态量交接；不 finish，避免退出到上一层页面。
+     */
+    private void restartWithAdvanced(boolean on){
+        App.prefs().edit().putBoolean("portrait_advanced",on).apply();
+        if(on){
+            if(!App.prefs().contains("portrait_zoom"))App.prefs().edit().putInt("portrait_zoom",2).apply();
+            if(!App.prefs().contains("ambient_bg"))App.prefs().edit().putBoolean("ambient_bg",true).apply();
+        }
+        int position=0;
+        try{if(prepared && player!=null)position=Math.max(0,player.getCurrentPosition());}catch(RuntimeException ignored){}
+        savePlaybackPosition();
+        PENDING_RESTART_POSITION=position;
+        PENDING_RESTART_INDEX=index;
+        PENDING_RESTART_SERIES=seriesId;
+        if(episodes!=null && index>=0 && index<episodes.size()){
+            PENDING_RESTART_VID=episodes.get(index).vid;
+            PENDING_RESTART_EPISODE_NO=episodes.get(index).index;
+        }else{PENDING_RESTART_VID=null;PENDING_RESTART_EPISODE_NO=0;}
+        recreate();
     }
     /** 工具条上的「追剧」：一键加入 / 取消，按钮文字和图标随状态变化。 */
     private void toggleFavorite(){
@@ -2663,14 +2834,20 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         catch(IllegalStateException error){ink.pengfei.lvguo.media.PlaybackDiagnostics.event("surface_resume_failed",error.getClass().getSimpleName());}
         resumeAfterPause=false;refreshPauseState();scheduleHide();
     }
+    /** SurfaceView 模式（竖屏视频体验进阶关闭）的表面回调。 */
     @Override public void surfaceCreated(SurfaceHolder holder) {
         surfaceReady=true;
         ink.pengfei.lvguo.media.PlaybackDiagnostics.event("surface_created","player="+(player!=null));
+        if(lastVideoWidth>0 && lastVideoHeight>0) fitVideoSize(lastVideoWidth,lastVideoHeight);
         if(pendingFile!=null || pendingStream!=null) attachPending();
-        else if(player!=null) try { player.setDisplay(holder); } catch(IllegalStateException ignored) { }
+        else if(player!=null && player instanceof ink.pengfei.lvguo.media.CompatMediaPlayer)
+            try { ((ink.pengfei.lvguo.media.CompatMediaPlayer)player).setDisplay(holder); } catch(IllegalStateException ignored) { }
         resumeAfterSurfaceReady();
     }
-    @Override public void surfaceChanged(SurfaceHolder holder,int format,int width,int height) { attachPending(); }
+    @Override public void surfaceChanged(SurfaceHolder holder,int format,int width,int height) {
+        if(lastVideoWidth>0 && lastVideoHeight>0) fitVideoSize(lastVideoWidth,lastVideoHeight);
+        attachPending();
+    }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
         surfaceReady=false;
         ink.pengfei.lvguo.media.PlaybackDiagnostics.event("surface_destroyed","player="+(player!=null));
@@ -2684,6 +2861,38 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             try { player.setDisplay(null); } catch(IllegalStateException ignored) { }
         }
     }
+    @Override public void onSurfaceTextureAvailable(SurfaceTexture texture,int width,int height) {
+        surfaceReady=true;
+        ink.pengfei.lvguo.media.PlaybackDiagnostics.event("surface_created","player="+(player!=null));
+        if(lastVideoWidth>0 && lastVideoHeight>0) fitVideoSize(lastVideoWidth,lastVideoHeight);
+        if(pendingFile!=null || pendingStream!=null) attachPending();
+        else if(player!=null && player instanceof ink.pengfei.lvguo.media.CompatMediaPlayer)
+            try { bindPlayerSurface((ink.pengfei.lvguo.media.CompatMediaPlayer)player); } catch(IllegalStateException ignored) { }
+        resumeAfterSurfaceReady();
+    }
+    @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture,int width,int height) {
+        if(lastVideoWidth>0 && lastVideoHeight>0) fitVideoSize(lastVideoWidth,lastVideoHeight);
+        attachPending();
+    }
+    @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
+        surfaceReady=false;
+        ink.pengfei.lvguo.media.PlaybackDiagnostics.event("surface_destroyed","player="+(player!=null));
+        if(player!=null) {
+            boolean shouldResume=foreground && !paused && !commentsOpen && !ended && !failed;
+            if(shouldResume){
+                resumeAfterPause=true;
+                try{player.pause();ink.pengfei.lvguo.media.PlaybackDiagnostics.event("surface_lost_paused","positionMs="+(prepared?player.getCurrentPosition():-1));}
+                catch(RuntimeException error){ink.pengfei.lvguo.media.PlaybackDiagnostics.event("surface_lost_pause_failed",error.getClass().getSimpleName());}
+            }
+            try {
+                if(player instanceof ink.pengfei.lvguo.media.CompatMediaPlayer)
+                    ((ink.pengfei.lvguo.media.CompatMediaPlayer)player).clearVideoSurface();
+                else player.setDisplay(null);
+            } catch(IllegalStateException ignored) { }
+        }
+        return true;
+    }
+    @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) { }
     @Override protected void onResume() {
         super.onResume();
         ink.pengfei.lvguo.media.PlaybackDiagnostics.event("lifecycle_resume","player="+(player!=null)+" prepared="+prepared);
@@ -2691,6 +2900,10 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             ink.pengfei.lvguo.remote.PlaybackControl.attach(this);resumePlayback();
             refreshPlayerOverlays();
             if(feedMode && !feedMasked)showFeedOverlay();
+        }
+        if(ambientBackground!=null && (!isEmbeddedPlaybackHost() || embeddedActive)){
+            ambientBackground.onResume();
+            if(firstFrame)ambientBackground.primeFirstFrame();
         }
     }
     private void resumePlayback(){
@@ -2745,6 +2958,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 "series="+seriesId+" index="+index+" pos="+backgroundResumePosition);
     }
     @Override protected void onPause() {
+        if(ambientBackground!=null)ambientBackground.onPause();
         if(root!=null)pausePlayback();
         super.onPause();
     }
@@ -2779,6 +2993,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
      * 小米/红米电视只有 1 路 HEVC 硬解，内嵌刷剧/预览不释放，独立播放器就申请不到。
      */
     public final void releaseForExternalPlayback(){
+        if(ambientBackground!=null)ambientBackground.onPause();
         if(destroyed || failed || player==null){releasedForBackground=false;return;}
         savePlaybackPosition();
         backgroundWasPaused=paused || !prepared;
@@ -2809,6 +3024,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         if(settingsDialog!=null)settingsDialog.dismiss();if(commentsDialog!=null)commentsDialog.dismiss();
         if(pendingStream!=null){pendingStream.close();pendingStream=null;}
         cancelSlideTransition();clearOutgoingFrame();hideIncomingMask(true);
+        if(ambientBackground!=null){ambientBackground.destroy();ambientBackground=null;}
         preload.shutdownNow(); ui.removeCallbacksAndMessages(null); releasePlayer();
         super.onDestroy();
     }
@@ -2821,7 +3037,21 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private String pendingSwitchCover;
     private static final class Api24 {
         interface CopyCallback { void onBitmap(android.graphics.Bitmap bitmap); }
-        static void copySurface(SurfaceView view,Handler handler,CopyCallback callback){
+        /** TextureView 走 getBitmap；SurfaceView 走 PixelCopy，两条路径都异步/同步回同一回调。 */
+        static void copySurface(View view,Handler handler,CopyCallback callback){
+            if(view instanceof TextureView)copyTexture((TextureView)view,callback);
+            else if(view instanceof SurfaceView)copySurfaceView((SurfaceView)view,handler,callback);
+            else callback.onBitmap(null);
+        }
+        private static void copyTexture(TextureView view,CopyCallback callback){
+            int w=view.getWidth(),h=view.getHeight();
+            if(w<=0 || h<=0 || !view.isAvailable()){callback.onBitmap(null);return;}
+            try {
+                android.graphics.Bitmap bmp=view.getBitmap(w,h);
+                callback.onBitmap(bmp);
+            }catch(Throwable error){callback.onBitmap(null);}
+        }
+        private static void copySurfaceView(SurfaceView view,Handler handler,CopyCallback callback){
             int w=view.getWidth(),h=view.getHeight();
             if(w<=0 || h<=0 || !view.getHolder().getSurface().isValid()){callback.onBitmap(null);return;}
             final android.graphics.Bitmap bmp=android.graphics.Bitmap.createBitmap(w,h,android.graphics.Bitmap.Config.ARGB_8888);
@@ -2932,6 +3162,9 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         context.startActivity(new android.content.Intent(context,ink.pengfei.lvguo.ui.RootActivity.class).putExtra("open_tab",ink.pengfei.lvguo.ui.RootActivity.TAB_FEED).addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP|android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP));
     }
     private boolean feedMode,feedReturn,feedSwitching,feedLoading,feedMore=true,feedSourceBoard;
+    /** 刷剧层因 surface 类型变更重建时，记住当前在看的剧，重建后找回。 */
+    private static ink.pengfei.lvguo.model.Series PENDING_FEED_SERIES;
+    private static int PENDING_FEED_PAGES;
     private final List<ink.pengfei.lvguo.model.Series> feedList=new ArrayList<>();
     private final List<ink.pengfei.lvguo.model.Series> feedFallback=new ArrayList<>();
     private final java.util.Set<String> feedSeen=new java.util.HashSet<>();
@@ -3026,10 +3259,12 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         ink.pengfei.lvguo.remote.PlaybackControl.attach(this);
         setFeedMask(!feedFullscreen);
         resumePlayback();
+        if(ambientBackground!=null)ambientBackground.onResume();
     }
     protected final void hideEmbeddedPlayback(){
         if(feedFullscreen)setFeedFullscreen(false);
         embeddedActive=false;
+        if(ambientBackground!=null)ambientBackground.onPause();
         ink.pengfei.lvguo.media.PlaybackDiagnostics.event("feed_hide","player="+(player!=null)+" live="+ink.pengfei.lvguo.media.CompatMediaPlayer.liveCount());pausePlayback();
         setFeedMask(true);
         pendingSlideDir=0;cancelSlideTransition();clearOutgoingFrame();hideIncomingMask(true);
@@ -3275,7 +3510,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                     loadFeed();
                     return;
                 }
-                if(feedIndex<0 && !feedList.isEmpty())feedShow(0,0);
+                if(feedIndex<0)startFeedOrResume();
                 else if(feedWant>=0){int want=feedWant,dir=feedWantDir;feedWant=-1;if(want<feedList.size())feedShow(want,dir);else notice("没有更多了");}
                 else refreshFeedInfo();
                 if(feedIndex>=0){
@@ -3286,6 +3521,43 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             });
         });
     }
+    /** 重建刷剧层前记住当前在看的剧，重建后按 seriesId 找回。 */
+    protected final void captureFeedRestartState(){
+        if(!isEmbeddedPlaybackHost())return;
+        if(feedList.isEmpty() || feedIndex<0 || feedIndex>=feedList.size())return;
+        PENDING_FEED_SERIES=feedList.get(feedIndex);
+        PENDING_FEED_PAGES=0;
+    }
+
+    private static void clearPendingFeed(){
+        PENDING_FEED_SERIES=null;PENDING_FEED_PAGES=0;
+    }
+
+    /** 首屏加载完成后：优先回到重建前那一部；找不到就多翻几页，仍找不到则把它插到最前。 */
+    private void startFeedOrResume(){
+        if(feedIndex>=0 || feedList.isEmpty())return;
+        if(PENDING_FEED_SERIES!=null && PENDING_FEED_SERIES.seriesId!=null){
+            String wanted=PENDING_FEED_SERIES.seriesId;
+            for(int i=0;i<feedList.size();i++){
+                if(wanted.equals(feedList.get(i).seriesId)){clearPendingFeed();feedShow(i,0);return;}
+            }
+            if(feedMore && PENDING_FEED_PAGES<3){
+                PENDING_FEED_PAGES++;
+                loadFeed();
+                return;
+            }
+            ink.pengfei.lvguo.model.Series saved=PENDING_FEED_SERIES;
+            clearPendingFeed();
+            if(saved.seriesId!=null && feedSeen.add(saved.seriesId)){
+                feedList.add(0,saved);
+                feedShow(0,0);
+                return;
+            }
+        }
+        clearPendingFeed();
+        feedShow(0,0);
+    }
+
     /** 换到推荐流里的第 target 部；dir>0 新封面自下而上滑入，dir<0 自上而下。 */
     private void feedShow(int target,int dir){
         if(!feedMode)return;
