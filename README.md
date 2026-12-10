@@ -16,7 +16,7 @@
 [![Arch](https://img.shields.io/badge/arch-ARMv7%20%7C%20ARM64%20%7C%20x86%20%7C%20x86__64-0d9488?style=flat-square)](#下载与安装)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
 
-[下载 v3.2.5](https://github.com/Amor5207/lvguo-core/releases/tag/v3.2.5) · [Core 与 SDK 发布](https://github.com/Amor5207/lvguo-core/releases) · [功能特性](#功能特性) · [幕间 AI 演示](#ai-项目演示幕间-mujian) · [果冻小程序](#衍生作品果冻-guodong微信小程序) · [界面预览](#界面预览) · [架构设计](#架构设计) · [SDK 接入与 AI 构建](#sdk-接入与-ai-协同开发) · [构建项目](#构建项目) · [致谢](#致谢)
+[下载 v3.2.5](https://github.com/Amor5207/lvguo-core/releases/tag/v3.2.5) · [Core 与 SDK 发布](https://github.com/Amor5207/lvguo-core/releases) · [功能特性](#功能特性) · [绿果移动版](#衍生作品绿果移动版-lvguo-mobile) · [界面预览](#界面预览) · [架构设计](#架构设计) · [SDK 接入与 AI 构建](#sdk-接入与-ai-协同开发) · [构建项目](#构建项目) · [致谢](#致谢)
 
 <br>
 
@@ -62,44 +62,22 @@
 
 ---
 
-## AI 项目演示：幕间 MUJIAN
+## 衍生作品：绿果移动版 lvguo-mobile
 
-[幕间 MUJIAN](https://github.com/Amor5207/mujian) 是面向桌面浏览器的影院风格短剧界面。[在线体验](https://mj.pengfei.ink/) · [项目源码与部署说明](https://github.com/Amor5207/mujian)
+[绿果移动版 lvguo-mobile](https://github.com/Amor5207/lvguo-mobile) 是基于 **Flutter** 与 **`lvguo-core`** 构建的跨端短剧客户端（自用开源，不提供长期维护，欢迎 Fork 自行定制）。[项目源码与说明](https://github.com/Amor5207/lvguo-mobile) · [Releases 下载](https://github.com/Amor5207/lvguo-mobile/releases)
 
-项目使用 **WorkBuddy + GLM-5.4** 辅助设计与开发，基于 **lvguo-core 1.2.4（ABI v1）** 和 **Web 宿主 3.2.5** 构建。浏览器通过宿主提供的 HTTP 接口获取内容、管理账号与观看进度，并使用媒体接口播放剧集。
-
-界面围绕影院舞台组织首页推荐、分类与榜单、剧集详情和播放器，以 Three.js 呈现封面与场景转场，结合骨架屏、连续加载、下一集预加载和浏览器本地手势识别，探索独立 UI 的交互方式。移动设备访问时会引导使用电脑打开。
-
-幕间展示了共享核心与独立界面的协作方式：开发者可以让 AI 辅助梳理需求、生成原型与实现代码，在稳定的核心接口之上快速构建并持续打磨具有不同视觉风格的客户端。完整设计提示词、后端文件和多平台部署方法见 [幕间 README](https://github.com/Amor5207/mujian#readme)。
+项目通过后台 Isolate + `dart:ffi` 直接内嵌 `liblvguo_core.so`（Android）与 `LvguoCore.xcframework`（iOS / iPadOS），**完全单机本地运行、无需自建后端服务器**，并支持 `lvguo-core` 单文件热更新。界面采用液态玻璃（Liquid Glass）浅 / 深双主题与手机 / 平板自适应布局，集成一键跳转红果授权、短信二次验证预填、多线程离线缓存、画中画（PiP）与 6 项弹幕调节等功能，可供社区作为移动端接入 `lvguo-core` 的完整参考。
 
 <table>
   <tr>
-    <td width="50%"><img src="https://raw.githubusercontent.com/Amor5207/mujian/main/docs/screenshots/home.png" alt="幕间首页"></td>
-    <td width="50%"><img src="https://raw.githubusercontent.com/Amor5207/mujian/main/docs/screenshots/rank.png" alt="幕间榜单"></td>
-  </tr>
-  <tr><td align="center"><sub>幕间首页与影院舞台</sub></td><td align="center"><sub>榜单与剧集浏览</sub></td></tr>
-</table>
-
----
-
-## 衍生作品：果冻 GUODONG（微信小程序）
-
-[果冻 GUODONG](https://github.com/Amor5207/guodong) 是基于 **lvguo-core** 与 **`lvguo-web` 服务端** 构建的短剧微信小程序客户端。[项目源码与部署说明](https://github.com/Amor5207/guodong)
-
-项目采用原生微信小程序框架开发，支持浅色 / 深色双主题与液态玻璃质感界面，提供首页推荐与继续观看、沉浸式竖屏刷剧流、三容器预载滑切、原生横屏全屏播放、全功能弹幕与评论互动，以及扫码 / 短信登录与跨端观看进度云同步。
-
-果冻为纯前端小程序客户端，部署自建 `lvguo-web` 服务端并在 `utils/api.js` 中配置后端域名即可运行，完整配置与反向代理参考见 [果冻 README](https://github.com/Amor5207/guodong#readme)。
-
-<table>
-  <tr>
-    <td align="center" width="33%"><img src="https://raw.githubusercontent.com/Amor5207/guodong/main/docs/screenshots/home.webp" width="240" alt="果冻首页"></td>
-    <td align="center" width="33%"><img src="https://raw.githubusercontent.com/Amor5207/guodong/main/docs/screenshots/feed.webp" width="240" alt="果冻沉浸式竖屏刷剧"></td>
-    <td align="center" width="33%"><img src="https://raw.githubusercontent.com/Amor5207/guodong/main/docs/screenshots/me.webp" width="240" alt="果冻个人中心"></td>
+    <td align="center" width="33%"><img src="https://raw.githubusercontent.com/Amor5207/lvguo-mobile/main/docs/screenshots/01_home.jpg" width="240" alt="绿果移动版首页"></td>
+    <td align="center" width="33%"><img src="https://raw.githubusercontent.com/Amor5207/lvguo-mobile/main/docs/screenshots/02_rank.jpg" width="240" alt="绿果移动版榜单"></td>
+    <td align="center" width="33%"><img src="https://raw.githubusercontent.com/Amor5207/lvguo-mobile/main/docs/screenshots/03_browse.jpg" width="240" alt="绿果移动版分类"></td>
   </tr>
   <tr>
     <td align="center"><sub>首页推荐与继续观看</sub></td>
-    <td align="center"><sub>沉浸式竖屏刷剧流</sub></td>
-    <td align="center"><sub>个人中心与云端同步</sub></td>
+    <td align="center"><sub>榜单浏览</sub></td>
+    <td align="center"><sub>分类筛选</sub></td>
   </tr>
 </table>
 
