@@ -84,9 +84,11 @@ public final class LibrarySync implements Store.Sync {
         boolean ok = false;
         long gen = Session.generation();
         try {
-            List<Account.Entry> hist = Account.history(120);
-            Store.replaceFromCloudIfCurrent("history", hist, gen);
+            // 未登录时不要用 Core 的本地历史整表替换 App 的 Store：两边来源不同，
+            // 空列表会把刚记录的历史冲掉。访客以 Store 为准。
             if (Session.loggedIn()) {
+                List<Account.Entry> hist = Account.history(120);
+                Store.replaceFromCloudIfCurrent("history", hist, gen);
                 List<Account.Entry> favs = Account.favorites();
                 Store.replaceFromCloudIfCurrent("fav", favs, gen);
             }
