@@ -112,12 +112,20 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         buildShell();
         ink.pengfei.lvguo.net.Browse.preloadFilters();
         startService(new Intent(this,ink.pengfei.lvguo.remote.LocalService.class));
-        switchTab(TAB_HOME,true);
-        focusNav(TAB_HOME);
-        // 导航默认收起：启动后把焦点交给内容区（首页数据到达后会再落到第一张卡）。
-        mPages[TAB_HOME].focusFirst();
+        boolean toFeed=sRecreateToFeed;
+        sRecreateToFeed=false;
+        if(toFeed){
+            // 进阶开关变更后的重建：直接回到刷剧层，用新的 surface 类型重建内嵌播放器。
+            switchTab(TAB_FEED,true);
+            loginPromptChecked=true;
+        }else{
+            switchTab(TAB_HOME,true);
+            focusNav(TAB_HOME);
+            // 导航默认收起：启动后把焦点交给内容区（首页数据到达后会再落到第一张卡）。
+            mPages[TAB_HOME].focusFirst();
+        }
         reportStartupDrawn();
-        maybeShowLoginPrompt();
+        if(!toFeed)maybeShowLoginPrompt();
         // 启动续播：上次没看完的剧（弹窗询问 / 直接续播 / 不提示，见设置 → 播放）
         // 强制休息结束回到首页时不续播（需求：休息结束不自动恢复之前的视频）
         if(!getIntent().getBooleanExtra(ink.pengfei.lvguo.care.RestActivity.EXTRA_AFTER_REST,false))
@@ -168,6 +176,13 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
 
     @Override protected void onResume(){
         super.onResume();
+        // 从正式播放器回到刷剧层时，进阶开关可能已经变了：重建一次，回到刷剧层。
+        if(!sRecreateToFeed && mRoot!=null && mCur==TAB_FEED && embeddedSurfaceModeStale()){
+            captureFeedRestartState();
+            sRecreateToFeed=true;
+            recreate();
+            return;
+        }
         Ui.enforceLandscape(this);
         mResumed=true;
         if(ink.pengfei.lvguo.care.RestMode.enforce(this))return;
@@ -284,6 +299,8 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
 
     private View mRailScrim;
     private static java.lang.ref.WeakReference<RootActivity> sCurrent = new java.lang.ref.WeakReference<>(null);
+    /** 刷剧层的内嵌播放器 surface 类型过期：重建 Activity 后直接回到刷剧层。 */
+    private static boolean sRecreateToFeed=false;
     /** 当前打开的主界面（手机改电视设置时用来原地生效），可能为空。 */
     public static RootActivity current() { return sCurrent.get(); }
     private TextView mRailWordmark;
@@ -471,6 +488,13 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
     public void switchTab(int index, boolean force) {
         ink.pengfei.lvguo.media.PlaybackWarmup.cancel();
         if (index < 0 || index >= mPages.length) return;
+        // 进阶开关改过之后，内嵌播放器还是旧的 surface 类型：重建一次，重建后直接回到刷剧层。
+        if (index == TAB_FEED && !sRecreateToFeed && mPages[TAB_FEED] != null && embeddedSurfaceModeStale()) {
+            captureFeedRestartState();
+            sRecreateToFeed = true;
+            recreate();
+            return;
+        }
         if (index == mCur && !force) return;
         boolean leavingFeed=mCur==TAB_FEED;
         if (mCur >= 0 && mPages[mCur] != null) mPages[mCur].onHide();
@@ -869,8 +893,16 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
 
     @Override protected boolean isEmbeddedPlaybackHost(){return true;}
     public View feedView(){return embeddedFeedView();}
-    public void showFeed(){showEmbeddedPlayback();}
-    public void hideFeed(){if(feedIsFullscreen())onPlaybackFullscreenChanged(false);hideEmbeddedPlayback();}
+    public void showFeed(){
+        // 刷剧层不该透出首页的大封面：进入时收掉背景画布，视频层自己负责氛围背景。
+        if(mCoverBackdrop!=null)mCoverBackdrop.setVisibility(View.GONE);
+        showEmbeddedPlayback();
+    }
+    public void hideFeed(){
+        if(feedIsFullscreen())onPlaybackFullscreenChanged(false);
+        hideEmbeddedPlayback();
+        if(mCoverBackdrop!=null)mCoverBackdrop.setVisibility(View.VISIBLE);
+    }
     public void focusFeed(){focusEmbeddedPlayback();}
     @Override protected void focusPlaybackNavigation(){focusNav(TAB_FEED);}
     @Override protected void onPlaybackFullscreenChanged(boolean fullscreen){

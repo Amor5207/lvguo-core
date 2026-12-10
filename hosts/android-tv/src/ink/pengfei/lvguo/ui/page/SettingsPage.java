@@ -39,16 +39,25 @@ public class SettingsPage extends Page {
 
     private interface Value { String get(); }
     private interface Action { void run(View row); }
+    private interface Bool { boolean get(); }
     private static final class Item {
         final String key, label; final Value value; final Action action; final boolean danger;
-        Item(String key, String label, Value value, Action action) { this(key, label, value, action, false); }
-        Item(String key, String label, Value value, Action action, boolean danger) { this.key = key; this.label = label; this.value = value; this.action = action; this.danger = danger; }
+        /** 可选：为 false 时条目置灰、不可聚焦。 */
+        final Bool enabled;
+        Item(String key, String label, Value value, Action action) { this(key, label, value, action, false, null); }
+        Item(String key, String label, Value value, Action action, boolean danger) { this(key, label, value, action, danger, null); }
+        Item(String key, String label, Value value, Action action, Bool enabled) { this(key, label, value, action, false, enabled); }
+        Item(String key, String label, Value value, Action action, boolean danger, Bool enabled) {
+            this.key = key; this.label = label; this.value = value; this.action = action; this.danger = danger; this.enabled = enabled;
+        }
+        boolean isEnabled() { return enabled == null || enabled.get(); }
     }
     private static final class Section {
         final String key, title, note; final int icon; final List<Item> items = new ArrayList<>();
         Section(String key, String title, int icon, String note) { this.key = key; this.title = title; this.icon = icon; this.note = note; }
     }
 
+    private static final String[] ZOOM_LABELS = {"完整画幅", "2:3", "3:4"};
     private static final String[] QUALITIES = {"1080p", "720p", "540p", "480p", "360p"};
     private static final String[] QUALITY_LABEL = {"1080P 超清", "720P 高清", "540P 标清", "480P 流畅", "360P 省流"};
     private static final String[] THEME_LABEL = {"跟随系统", "浅色", "深色", "按时间段"};
@@ -189,6 +198,21 @@ public class SettingsPage extends Page {
         play.items.add(new Item("player_mini_progress", "底部迷你进度条", () -> App.prefs().getBoolean("player_mini_progress", false) ? "开启" : "关闭", row ->
                 choiceOnOff(row, "底部迷你进度条", "在正式播放页隐藏控制栏时底部常驻细进度条", App.prefs().getBoolean("player_mini_progress", false),
                         on -> App.prefs().edit().putBoolean("player_mini_progress", on).apply())));
+        // 竖屏视频体验进阶：关闭时用 SurfaceView（更省 GPU）；开启后启用下方两项，并改用 TextureView 渲染。
+        play.items.add(new Item("portrait_advanced", "竖屏视频体验进阶",
+                () -> advanced() ? "开启" : "关闭", row ->
+                choiceOnOff(row, "竖屏视频体验进阶", "开启放大画幅及氛围背景，会稍加性能负载", advanced(), on -> {
+                    App.prefs().edit().putBoolean("portrait_advanced", on).apply();
+                    if (on) seedAdvancedIfUnset();
+                })));
+        play.items.add(new Item("portrait_zoom", "竖屏视频放大裁切",
+                () -> ZOOM_LABELS[zoomIndex()], row ->
+                TvDialog.choose(host, "竖屏视频放大裁切", null, ZOOM_LABELS, zoomIndex(), row, i -> {
+                    App.prefs().edit().putInt("portrait_zoom", i).apply(); refreshRows(); }), () -> advanced()));
+        play.items.add(new Item("ambient_bg", "竖屏视频氛围背景",
+                () -> App.prefs().getBoolean("ambient_bg", false) ? "开启" : "关闭", row ->
+                choiceOnOff(row, "竖屏视频氛围背景", null, App.prefs().getBoolean("ambient_bg", false),
+                        on -> App.prefs().edit().putBoolean("ambient_bg", on).apply()), () -> advanced()));
         sections.add(play);
 
         Section danmaku = new Section("danmaku", "弹幕", IconView.DANMAKU, null);
@@ -491,6 +515,15 @@ public class SettingsPage extends Page {
         TvDialog.choose(host, title, hint, new String[]{"开启", "关闭"}, on ? 0 : 1, row, i -> { apply.set(i == 0); refreshRows(); });
     }
 
+    private static boolean advanced() { return App.prefs().getBoolean("portrait_advanced", false); }
+    private static int zoomIndex() { return Math.max(0, Math.min(2, App.prefs().getInt("portrait_zoom", 0))); }
+    /** 首次开启进阶时给两个子项默认值（3:4 + 氛围开）；用户调过的值不覆盖。 */
+    private static void seedAdvancedIfUnset() {
+        android.content.SharedPreferences.Editor e = App.prefs().edit();
+        if (!App.prefs().contains("portrait_zoom")) e.putInt("portrait_zoom", 2);
+        if (!App.prefs().contains("ambient_bg")) e.putBoolean("ambient_bg", true);
+        e.apply();
+    }
     private static int resumeMode() { return Math.max(0, Math.min(2, App.prefs().getInt("resume_on_launch", 0))); }
     private static int qualityIndex() {
         String q = App.prefs().getString("quality", "720p");
@@ -525,15 +558,16 @@ public class SettingsPage extends Page {
     private LinearLayout.LayoutParams rowLp() { LinearLayout.LayoutParams lp = Ui.lp(-1, Ui.dp(ctx, 58)); lp.bottomMargin = Ui.dp(ctx, 8); return lp; }
 
     private View row(Item item) {
+        boolean usable = item.isEnabled();
         LinearLayout row = Ui.row(ctx);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setTag(item.key);
-        row.setFocusable(item.action != null);
+        row.setFocusable(usable && item.action != null);
         row.setId(View.generateViewId());
         Ui.padding(row, 22, 0, 18, 0);
-        TextView label = Ui.text(ctx, item.label, 17, item.danger ? 0xFFFF6B60 : Ui.TEXT, false);
+        TextView label = Ui.text(ctx, item.label, 17, !usable ? Ui.TEXT_3 : item.danger ? 0xFFFF6B60 : Ui.TEXT, false);
         row.addView(label, Ui.lp(0, -2, 1));
-        TextView value = Ui.text(ctx, item.value == null ? "" : item.value.get(), 15, Ui.TEXT_2, false);
+        TextView value = Ui.text(ctx, item.value == null ? "" : item.value.get(), 15, usable ? Ui.TEXT_2 : Ui.TEXT_3, false);
         value.setSingleLine(true);
         value.setEllipsize(android.text.TextUtils.TruncateAt.END);
         value.setMaxWidth(Ui.dp(ctx, 320));
@@ -542,14 +576,14 @@ public class SettingsPage extends Page {
         row.addView(value, vl);
         IconView chev = new IconView(ctx, IconView.CHEVRON_RIGHT, 16);
         LinearLayout.LayoutParams cl = Ui.lp(Ui.dp(ctx, 16), Ui.dp(ctx, 16)); cl.leftMargin = Ui.dp(ctx, 10);
-        chev.setVisibility(item.action == null ? View.GONE : View.VISIBLE);
+        chev.setVisibility(!usable || item.action == null ? View.GONE : View.VISIBLE);
         row.addView(chev, cl);
         Runnable paint = () -> {
-            boolean f = row.hasFocus();
+            boolean f = usable && row.hasFocus();
             row.setBackground(Ui.round(ctx, f ? Ui.FOCUS_FILL : Ui.FILL_2, 14));
-            label.setTextColor(f ? Ui.ON_FOCUS : item.danger ? 0xFFFF6B60 : Ui.TEXT);
+            label.setTextColor(!usable ? Ui.TEXT_3 : f ? Ui.ON_FOCUS : item.danger ? 0xFFFF6B60 : Ui.TEXT);
             label.setTypeface(null, f ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
-            value.setTextColor(f ? Ui.ON_FOCUS : Ui.TEXT_2);
+            value.setTextColor(!usable ? Ui.TEXT_3 : f ? Ui.ON_FOCUS : Ui.TEXT_2);
             chev.setColor(f ? Ui.ON_FOCUS : Ui.TEXT_3);
         };
         paint.run();
@@ -558,7 +592,7 @@ public class SettingsPage extends Page {
             if (e.getAction() == KeyEvent.ACTION_DOWN && code == KeyEvent.KEYCODE_DPAD_LEFT) { categoryViews.get(current).requestFocus(); return true; }
             return false;
         });
-        if (item.action != null) row.setOnClickListener(v -> { lastRowKey = item.key; item.action.run(row); });
+        if (usable && item.action != null) row.setOnClickListener(v -> { lastRowKey = item.key; item.action.run(row); });
         return row;
     }
 
