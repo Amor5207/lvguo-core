@@ -40,8 +40,8 @@ jobs:
             EFFECTIVE_TAG="${{ inputs.release_tag }}"
           fi
 
-          VER="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_NAME\",\s*\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.2.5")')"
-          CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3030")')"
+          VER="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_NAME\",\s*\"([^\"]+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3.2.6")')"
+          CODE="$(python3 -c 'import re,pathlib; m=re.search(r"LVGUO_VERSION_CODE\",\s*\"(\d+)\"", pathlib.Path("hosts/android-tv/build_apk.py").read_text()); print(m.group(1) if m else "3031")')"
           CORE_VER="$(python3 -c 'import re,pathlib; m=re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", pathlib.Path("core/Cargo.toml").read_text()); print(m.group(1) if m else "1.2.4")')"
 
           KIND="all"
@@ -640,10 +640,9 @@ jobs:
 
           ### 本次更新
 
-          - **Core 融合搜索联想（内置 Core \`${CORE_VER}\`）**：\`suggest_rich\` 在核心层并发融合 App 签名联想与官网联想接口（1.5s 独立超时 + 连续失败熔断保护），单次请求即可返回丰富的直达剧集卡片与联想词；感谢 [@heyvye](https://github.com/heyvye) 在 #25 中提供的官网联想思路。
-          - **Android TV 快搜交互与视觉优化**：接入单次 \`suggest_rich\` 调用，首字母输入即在右侧展示丰富直达剧卡并在顶部展示横向联想词条；左侧字母键盘固定不动，右侧结果列表独立裁切滚动，彻底避免滚动内容穿透搜索栏。
-          - **Android TV 刷剧层返回集数同步（#27）**：从刷剧层进入正式播放并切集或拖动进度后返回时，按本地进度记录自动校正刷剧层的当前集数与恢复时间点，且跨季返回不会误覆盖原季；感谢 [@heyvye](https://github.com/heyvye) 贡献。
-          - **Android TV Windows 构建兼容性修复**：\`build_apk.py\` 打包阶段先将编译产物归档为 \`app-classes.jar\` 再传入 \`d8\`，修复 Windows 下命令行超长导致的构建失败。
+          - **Android TV 竖屏视频体验进阶（#31）**：设置「播放偏好」新增「竖屏体验进阶」开关（默认关闭，开启后按需切换渲染路径）。开启后可在播控栏「画面」菜单选用 **2:3 / 3:4 放大画幅**，并在左右黑边区域叠加低负载动态模糊氛围背景，显著提升横屏电视观看竖屏短剧的沉浸感；感谢 [@heyvye](https://github.com/heyvye) 贡献。
+          - **Android TV 正式播放页时钟、迷你进度条与返回键优化（#30）**：设置新增「播放页显示时间」（右上角实时系统时钟，默认关闭）与「底部迷你进度条」（隐藏播控栏时底部保留细进度条，默认关闭）两个独立开关；同时优化返回键逻辑——播控栏显示时按返回键优先隐藏播控栏，隐藏状态下 2 秒内连续按两次返回键才退出播放器，彻底避免误退，菜单键仍保留一键开关播控栏；感谢 [@ChenML6](https://github.com/ChenML6) 的建议。
+          - **Android TV 游客模式本地历史修复（#32）**：修复未登录状态下返回首页时本地播放历史被 Core 空历史覆盖的问题，游客观看记录现可稳定持久保留；感谢 [@heyvye](https://github.com/heyvye) 贡献。
 
           ### 附件说明
 

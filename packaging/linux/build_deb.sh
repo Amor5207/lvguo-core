@@ -5,7 +5,7 @@ set -euo pipefail
 ARCH="amd64"
 BIN_PATH=""
 CORE_PATH=""
-APP_VERSION="3.2.5"
+APP_VERSION="3.2.6"
 OUT_DIR=""
 
 while [[ $# -gt 0 ]]; do
