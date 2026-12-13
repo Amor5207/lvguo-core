@@ -50,7 +50,7 @@ public class MePage extends Page {
     private HScrollRow historyRow, favoriteRow, reserveRow;
     private TextView historyCount, favoriteCount;
     private TextView historyEmpty, favoriteEmpty, reserveEmpty;
-    private View historyClear, historyClearCompleted, favoriteClear;
+    private View historyAll, historyClear, historyClearCompleted, favoriteAll, favoriteClear, reserveAll;
     private LinearLayout reserveSkeleton;
     private final TextView[] reserveTabs = new TextView[2];
     private int reserveTab = -1;                       // 0 已上线 / 1 待上线；-1 = 尚未决定
@@ -59,6 +59,7 @@ public class MePage extends Page {
     private int onlineTotal, offlineTotal;
     private int navId;
     private long reservationsLoadedAt;
+    private long lastSessionGen = -1L;
     private final Store.Listener libraryListener = () -> { if (root != null && root.isShown()) renderLibrary(); };
 
     @Override protected View build() {
@@ -110,18 +111,19 @@ public class MePage extends Page {
         actionTiles = Ui.row(ctx);
         View logout = exitButton(v -> {
             scrollPageToTop();
-            if (!Session.loggedIn()) {   // 匿名：这个按钮是「登录」入口
-                host.startActivity(new android.content.Intent(host, ink.pengfei.lvguo.ui.LoginActivity.class));
-                return;
-            }
-            TvDialog.confirm(host, "退出登录？", "退出后需重新登录。", "退出登录", () -> {
-                scrollPageToTop();
-                String cookie = Session.cookieHeader();
-                App.io().execute(() -> ink.pengfei.lvguo.net.Account.logoutRemote(cookie));
-                Session.logout();
-                clearReservations();
-                renderProfile();
-                renderReservationArea();
+            App.io().execute(() -> {
+                List<Session.SavedAccount> saved = Session.listAccounts();
+                host.runOnUiThread(() -> {
+                    if (!Session.loggedIn()) {
+                        if (saved.isEmpty()) {
+                            openLoginActivity(false);
+                        } else {
+                            openAccountPicker();
+                        }
+                        return;
+                    }
+                    showAccountExitDialog(saved);
+                });
             });
         }, this::scrollPageToTop);
         actionTiles.addView(logout, Ui.lp(Ui.dp(ctx, 88), Ui.dp(ctx, 76)));
@@ -138,6 +140,10 @@ public class MePage extends Page {
         // ---------- 观看历史
         historyRow = new HScrollRow(ctx, 14);
         historyCount = sectionHead(col, "观看历史");
+        historyAll = clearButton((LinearLayout) historyCount.getParent(), "查看全部", -1, 14, () -> {
+            List<Store.Item> list = Store.history();
+            if (!list.isEmpty()) openAllLibrary("观看历史", list, true);
+        });
         historyClearCompleted = clearButton((LinearLayout) historyCount.getParent(), "清空已看完", IconView.CHECK, 14, () -> {
             int doneCount = Store.completedHistory().size();
             if (doneCount <= 0) { host.toast("暂无已看完的剧"); return; }
@@ -155,6 +161,10 @@ public class MePage extends Page {
         // ---------- 我的收藏
         favoriteRow = new HScrollRow(ctx, 14);
         favoriteCount = sectionHead(col, "我的收藏");
+        favoriteAll = clearButton((LinearLayout) favoriteCount.getParent(), "查看全部", -1, 14, () -> {
+            List<Store.Item> list = Store.favorites();
+            if (!list.isEmpty()) openAllLibrary("我的收藏", list, false);
+        });
         favoriteClear = clearButton((LinearLayout) favoriteCount.getParent(), "清空收藏", () ->
                 TvDialog.confirm(host, "清空全部收藏？", "将同步取消红果 App 的收藏。", "清空", () -> {
                     List<String> ids = new ArrayList<>();
@@ -177,6 +187,14 @@ public class MePage extends Page {
         tabs.addView(reserveTabs[1], t1);
         LinearLayout.LayoutParams tabsLp = Ui.lp(-2, -2); tabsLp.leftMargin = Ui.dp(ctx, 20);
         reserveHead.addView(tabs, tabsLp);
+        View reserveSpacer = new View(ctx);
+        reserveHead.addView(reserveSpacer, Ui.lp(0, 1, 1));
+        reserveAll = clearButton(reserveHead, "查看全部", -1, 0, () -> {
+            boolean online = reserveTab == 0;
+            List<Account.Entry> items = online ? onlineItems : offlineItems;
+            if (!items.isEmpty()) openAllReservations(online ? "我的预约 · 已上线" : "我的预约 · 待上线", items);
+        });
+        reserveAll.setVisibility(View.GONE);
         LinearLayout.LayoutParams rhl = Ui.lp(-1, Ui.dp(ctx, 44)); rhl.topMargin = Ui.dp(ctx, 30);
         col.addView(reserveHead, rhl);
         reserveRow = new HScrollRow(ctx, 14);
@@ -210,7 +228,10 @@ public class MePage extends Page {
         t.setOnKeyListener((v, code, e) -> {
             if (e.getAction() != KeyEvent.ACTION_DOWN) return false;
             if (code == KeyEvent.KEYCODE_DPAD_LEFT && index == 0) { host.focusNav(RootActivity.TAB_ME); return true; }
-            if (code == KeyEvent.KEYCODE_DPAD_RIGHT && index == 1) return true;
+            if (code == KeyEvent.KEYCODE_DPAD_RIGHT && index == 1) {
+                if (reserveAll != null && reserveAll.getVisibility() == View.VISIBLE) { reserveAll.requestFocus(); }
+                return true;
+            }
             if (code == KeyEvent.KEYCODE_DPAD_DOWN && reserveRow.getVisibility() == View.VISIBLE && reserveRow.size() > 0) { reserveRow.focusFirst(); return true; }
             return false;
         });
@@ -278,6 +299,11 @@ public class MePage extends Page {
 
     @Override public void onShow() {
         root.setBackgroundColor(Ui.BG);   // 不透出首页的大封面背景
+        long gen = Session.generation();
+        if (lastSessionGen != gen) {
+            lastSessionGen = gen;
+            clearReservations();
+        }
         if (!Session.loggedIn()) {
             clearReservations();
         }
@@ -363,6 +389,7 @@ public class MePage extends Page {
         historyCount.setText(history.isEmpty() ? "" : history.size() + " 部");
         historyEmpty.setVisibility(history.isEmpty() ? View.VISIBLE : View.GONE);
         historyRow.setVisibility(history.isEmpty() ? View.GONE : View.VISIBLE);
+        historyAll.setVisibility(history.isEmpty() ? View.GONE : View.VISIBLE);
         historyClearCompleted.setVisibility(Store.completedHistory().isEmpty() ? View.GONE : View.VISIBLE);
         historyClear.setVisibility(history.isEmpty() ? View.GONE : View.VISIBLE);
         if (restoreHistoryFocus && historyRow.size() > 0 && !historyRow.focusRemembered()) historyRow.focusFirst();
@@ -375,6 +402,7 @@ public class MePage extends Page {
         favoriteCount.setText(favs.isEmpty() ? "" : favs.size() + " 部");
         favoriteEmpty.setVisibility(favs.isEmpty() ? View.VISIBLE : View.GONE);
         favoriteRow.setVisibility(favs.isEmpty() ? View.GONE : View.VISIBLE);
+        favoriteAll.setVisibility(favs.isEmpty() ? View.GONE : View.VISIBLE);
         favoriteClear.setVisibility(favs.isEmpty() ? View.GONE : View.VISIBLE);
         if (restoreFavoriteFocus && favoriteRow.size() > 0 && !favoriteRow.focusRemembered()) favoriteRow.focusFirst();
         renderStats();
@@ -384,26 +412,31 @@ public class MePage extends Page {
     /** 每行最多放 10 部，多出来的进「查看全部」页（网格，可长按删除）。 */
     private static final int ROW_MAX = 10;
 
-    private View moreTile(String title, List<Store.Item> items, boolean history) {
+    private void openAllLibrary(String title, List<Store.Item> items, boolean history) {
         final List<Series> all = new ArrayList<>();
         final java.util.Map<String, Store.Item> byId = new java.util.HashMap<>();
         for (Store.Item it : items) { all.add(series(it.seriesId, it.title, it.cover, it.vid)); byId.put(it.seriesId, it); }
-        return new ink.pengfei.lvguo.ui.widget.MoreTile(ctx, Ui.CARD_W, Ui.CARD_H, HomePage.coversAfter(all, ROW_MAX), items.size() - ROW_MAX, () -> {
-            final ListPage[] page = new ListPage[1];
-            page[0] = ListPage.of(title, all, (card, s) -> {
-                Store.Item it = byId.get(s.seriesId);
-                if (it == null) return;
-                if (history) card.setBadge(progress(it));
-                else if (it.progressTime > 0 && it.lastEpisode > 0) card.setBadge(progress(it));
-                else if (it.episodeCount > 0) card.setBadge("共 " + it.episodeCount + " 集");
-                card.enableRemove("移除", () -> {
-                    Store.remove(history ? "history" : "fav", it.seriesId);
-                    host.toast(history ? "已移除" : "已取消收藏，手机端同步");
-                    page[0].remove(it.seriesId);
-                });
+        final ListPage[] page = new ListPage[1];
+        page[0] = ListPage.of(title, all, (card, s) -> {
+            Store.Item it = byId.get(s.seriesId);
+            if (it == null) return;
+            if (history) card.setBadge(progress(it));
+            else if (it.progressTime > 0 && it.lastEpisode > 0) card.setBadge(progress(it));
+            else if (it.episodeCount > 0) card.setBadge("共 " + it.episodeCount + " 集");
+            card.enableRemove("移除", () -> {
+                Store.remove(history ? "history" : "fav", it.seriesId);
+                host.toast(history ? "已移除" : "已取消收藏，手机端同步");
+                page[0].remove(it.seriesId);
             });
-            host.openList(page[0]);
         });
+        host.openList(page[0]);
+    }
+
+    private View moreTile(String title, List<Store.Item> items, boolean history) {
+        final List<Series> all = new ArrayList<>();
+        for (Store.Item it : items) all.add(series(it.seriesId, it.title, it.cover, it.vid));
+        return new ink.pengfei.lvguo.ui.widget.MoreTile(ctx, Ui.CARD_W, Ui.CARD_H, HomePage.coversAfter(all, ROW_MAX), items.size() - ROW_MAX,
+                () -> openAllLibrary(title, items, history));
     }
 
     /** 进度角标（压在封面上）：已看/全部，纯数字，如 56/619；总集数未知时用缓存的详情补，再没有就只写已看集数。 */
@@ -487,6 +520,7 @@ public class MePage extends Page {
             reserveSkeleton.setVisibility(View.GONE);
             reserveRow.clear();
             reserveRow.setVisibility(View.GONE);
+            if (reserveAll != null) reserveAll.setVisibility(View.GONE);
             reserveEmpty.setText("暂无预约");
             reserveEmpty.setVisibility(View.VISIBLE);
             return;
@@ -497,6 +531,7 @@ public class MePage extends Page {
         reserveSkeleton.setVisibility(!reservationsReady && !reservationsFailed ? View.VISIBLE : View.GONE);
         if (!reservationsReady) {
             reserveRow.setVisibility(View.GONE);
+            if (reserveAll != null) reserveAll.setVisibility(View.GONE);
             reserveEmpty.setText("预约加载失败");
             reserveEmpty.setVisibility(reservationsFailed ? View.VISIBLE : View.GONE);
             return;
@@ -525,17 +560,24 @@ public class MePage extends Page {
             reserveRow.add(card);
         }
         reserveRow.setVisibility(items.isEmpty() ? View.GONE : View.VISIBLE);
+        if (reserveAll != null) reserveAll.setVisibility(items.isEmpty() ? View.GONE : View.VISIBLE);
         reserveEmpty.setText("暂无预约");
         reserveEmpty.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
         if (restoreFocus && reserveRow.size() > 0 && !reserveRow.focusRemembered()) reserveRow.focusFirst();
         bindNav(navId);
     }
 
+    private void openAllReservations(String title, List<Account.Entry> items) {
+        List<Series> all = new ArrayList<>();
+        for (Account.Entry e : items) all.add(series(e.seriesId, e.title, e.cover, e.vid));
+        host.openList(ListPage.of(title, all, null));
+    }
+
     private View reservationMore(String title, List<Account.Entry> items) {
         List<Series> all = new ArrayList<>();
         for (Account.Entry e : items) all.add(series(e.seriesId, e.title, e.cover, e.vid));
         return new ink.pengfei.lvguo.ui.widget.MoreTile(ctx, Ui.CARD_W, Ui.CARD_H, HomePage.coversAfter(all, ROW_MAX), items.size() - ROW_MAX,
-                () -> host.openList(ListPage.of(title, all, null)));
+                () -> openAllReservations(title, items));
     }
 
     private static String date(long t) {
@@ -573,6 +615,59 @@ public class MePage extends Page {
         navId = id;
         for (HScrollRow r : new HScrollRow[]{historyRow, favoriteRow, reserveRow})
             if (r != null && r.size() > 0) r.item(0).setNextFocusLeftId(id);
+    }
+
+    private void openLoginActivity(boolean addAccount) {
+        android.content.Intent intent = new android.content.Intent(host, ink.pengfei.lvguo.ui.LoginActivity.class);
+        if (addAccount) intent.putExtra(ink.pengfei.lvguo.ui.LoginActivity.EXTRA_ADD_ACCOUNT, true);
+        host.startActivity(intent);
+    }
+
+    private void openAccountPicker() {
+        android.content.Intent intent = new android.content.Intent(host, ink.pengfei.lvguo.ui.AccountPickerActivity.class);
+        host.startActivity(intent);
+    }
+
+    /** 点「退出账号」后弹出的主选项：切换其他账号（进大屏选号页） vs 退出当前账号。 */
+    private void showAccountExitDialog(List<Session.SavedAccount> saved) {
+        Session.Profile p = Session.profile();
+        String nick = (p.name == null || p.name.isEmpty()) ? "红果用户" : p.name;
+        String hint = saved.size() > 1
+                ? ("当前账号：" + nick + " · 已保存 " + saved.size() + " 个账号")
+                : ("当前账号：" + nick);
+        String switchLabel = saved.size() > 1
+                ? ("切换其他账号（已保存 " + saved.size() + " 个）")
+                : "切换其他账号";
+        String[] opts = new String[]{ switchLabel, "退出当前账号" };
+        TvDialog.choose(host, "账号选项", hint, opts, 0, phoneButton, idx -> {
+            if (idx == 0) {
+                openAccountPicker();
+            } else {
+                confirmLogoutCurrent(saved);
+            }
+        });
+    }
+
+    private void confirmLogoutCurrent(List<Session.SavedAccount> saved) {
+        int others = 0;
+        String activeId = Session.activeAccountId();
+        for (Session.SavedAccount a : saved) {
+            if (!a.active && (activeId.isEmpty() || !activeId.equals(a.id))) others++;
+        }
+        String msg = others > 0
+                ? ("仅退出当前账号，其余 " + others + " 个已保存账号不受影响。")
+                : "退出后需重新登录。";
+        TvDialog.confirm(host, "退出当前账号？", msg, "退出当前账号", () -> {
+            scrollPageToTop();
+            String cookie = Session.cookieHeader();
+            App.io().execute(() -> ink.pengfei.lvguo.net.Account.logoutRemote(cookie));
+            Session.logout();
+            clearReservations();
+            lastSessionGen = Session.generation();
+            renderProfile();
+            renderLibrary();
+            renderReservationArea();
+        });
     }
 
     /** 退出：只放在资料卡最右边，图标在上、「退出账号」在下；聚焦时红底白字。 */

@@ -70,7 +70,9 @@ public class DetailPage extends Page {
     private int mContinueIndex = 0;
     private ink.pengfei.lvguo.ui.widget.CoverBackdrop detailBackdrop;
     private int mNavId;
+    private static final long SEASON_LIST_TTL_MS = 60_000L;
     private final java.util.Map<String,java.util.List<Repo.Season>> knownSeasonLists=new java.util.HashMap<>();
+    private final java.util.Map<String,Long> knownSeasonListsTs=new java.util.HashMap<>();
 
     @Override
     protected View build() {
@@ -735,7 +737,8 @@ public class DetailPage extends Page {
         }
         final String id=mSeriesId,album=mDetail.relatedAlbumId;final int generation=loadGeneration;
         java.util.List<Repo.Season> known=knownSeasonLists.get(album);
-        if(known!=null){renderSeasonTabs(known);return false;}
+        Long knownTs=knownSeasonListsTs.get(album);
+        if(known!=null && knownTs!=null && System.currentTimeMillis()-knownTs<=SEASON_LIST_TTL_MS){renderSeasonTabs(known);return false;}
         if (album.equals(mSeasonRequestAlbum)) {
             if (mSeasonRequestPending) return true;
             if (mSeasonRequestResolved) {
@@ -755,7 +758,10 @@ public class DetailPage extends Page {
                     if(generation!=loadGeneration || !id.equals(mSeriesId))return;
                     mSeasonRequestPending=false;
                     mSeasonRequestResolved=true;
-                    if(seasons!=null&&!seasons.isEmpty())knownSeasonLists.put(album,new java.util.ArrayList<>(seasons));
+                    if(seasons!=null&&!seasons.isEmpty()){
+                        knownSeasonLists.put(album,new java.util.ArrayList<>(seasons));
+                        knownSeasonListsTs.put(album,System.currentTimeMillis());
+                    }
                     renderSeasonTabs(seasons);
                     // Publish the episode grid only after the season request has settled.
                     render();

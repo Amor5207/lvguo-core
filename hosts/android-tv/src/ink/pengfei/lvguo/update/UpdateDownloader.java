@@ -55,6 +55,7 @@ final class UpdateDownloader {
             part.delete(); have = 0; }
         HttpURLConnection h = (HttpURLConnection) new URL(info.url).openConnection();
         try {
+            UpdateTls.apply(h);
             h.setConnectTimeout(UpdateConfig.CONNECT_TIMEOUT_MS);
             h.setReadTimeout(UpdateConfig.READ_TIMEOUT_MS);
             h.setRequestProperty("User-Agent", UpdateChecker.userAgent());

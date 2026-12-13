@@ -31,18 +31,21 @@ public final class Repo {
     public static final int DEVICE_LEVEL_H265 = 2;
 
     private static final int MAX_MEM_CACHE = 256;
+    private static final long DETAIL_CACHE_TTL_MS = 60_000L;
     private static final Map<String, Detail> DETAIL_CACHE = new LinkedHashMap<String, Detail>(64, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, Detail> eldest) {
             return size() > MAX_MEM_CACHE;
         }
     };
+    private static final Map<String, Long> DETAIL_CACHE_TS = new java.util.HashMap<>();
     private static final Map<String, List<Season>> SEASON_CACHE = new LinkedHashMap<String, List<Season>>(64, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, List<Season>> eldest) {
             return size() > MAX_MEM_CACHE;
         }
     };
+    private static final Map<String, Long> SEASON_CACHE_TS = new java.util.HashMap<>();
     private static final Map<String, List<Gear>> PLAY_CACHE = new LinkedHashMap<String, List<Gear>>(64, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, List<Gear>> eldest) {
@@ -115,12 +118,19 @@ public final class Repo {
         return list;
     }
 
+    /** 允许陈旧缓存（仅供 Store / MePage 补封面与集数，不触发网络）。 */
     public static synchronized Detail cachedDetail(String seriesId) {
         return seriesId == null ? null : DETAIL_CACHE.get(seriesId);
     }
 
+    /** 带 60 秒 TTL 的内存缓存，过期自动回源拉取最新集数/季列表。 */
     public static synchronized Detail memoryDetail(String seriesId) {
-        return cachedDetail(seriesId);
+        if (seriesId == null) return null;
+        Detail d = DETAIL_CACHE.get(seriesId);
+        if (d == null) return null;
+        Long ts = DETAIL_CACHE_TS.get(seriesId);
+        if (ts == null || System.currentTimeMillis() - ts > DETAIL_CACHE_TTL_MS) return null;
+        return d;
     }
 
     public static Detail detail(String seriesId) throws Exception {
@@ -137,7 +147,9 @@ public final class Repo {
             Detail hit = memoryDetail(seriesId);
             if (hit != null && !hit.episodes.isEmpty()) return hit;
         }
-        JSONObject resp = CoreBridge.call("detail", new JSONObject().put("id", seriesId).put("lite", true));
+        JSONObject req = new JSONObject().put("id", seriesId).put("lite", true);
+        if (bypassMem) req.put("fresh", true);
+        JSONObject resp = CoreBridge.call("detail", req);
         JSONObject o = resp.optJSONObject("detail");
         if (o == null) throw new java.io.IOException("详情数据为空");
         Detail d = new Detail();
@@ -176,6 +188,7 @@ public final class Repo {
         if (d.episodeCount <= 0) d.episodeCount = d.episodes.size();
         synchronized (Repo.class) {
             DETAIL_CACHE.put(seriesId, d);
+            DETAIL_CACHE_TS.put(seriesId, System.currentTimeMillis());
         }
         return d;
     }
@@ -201,7 +214,12 @@ public final class Repo {
     }
 
     public static synchronized List<Season> cachedSeasonsQuick(String seriesId, String albumId) {
-        return seriesId == null ? null : SEASON_CACHE.get(seriesId);
+        if (seriesId == null) return null;
+        List<Season> hit = SEASON_CACHE.get(seriesId);
+        if (hit == null) return null;
+        Long ts = SEASON_CACHE_TS.get(seriesId);
+        if (ts == null || System.currentTimeMillis() - ts > DETAIL_CACHE_TTL_MS) return null;
+        return hit;
     }
 
     private static List<Season> fetchSeasons(String seriesId, boolean quick) throws Exception {
@@ -224,7 +242,10 @@ public final class Repo {
             }
         }
         if (!out.isEmpty() && seriesId != null) {
-            synchronized (Repo.class) { SEASON_CACHE.put(seriesId, out); }
+            synchronized (Repo.class) {
+                SEASON_CACHE.put(seriesId, out);
+                SEASON_CACHE_TS.put(seriesId, System.currentTimeMillis());
+            }
         }
         return out;
     }

@@ -49,6 +49,7 @@ final class UpdateChecker {
                     + "&versionCode=" + cur + "&channel=" + UpdateConfig.channel(c);
             HttpURLConnection h = (HttpURLConnection) new URL(url).openConnection();
             try {
+                UpdateTls.apply(h);
                 h.setConnectTimeout(UpdateConfig.CONNECT_TIMEOUT_MS);
                 h.setReadTimeout(UpdateConfig.READ_TIMEOUT_MS);
                 h.setRequestProperty("User-Agent", ua);
