@@ -721,6 +721,36 @@ pub fn default_api_configs() -> HashMap<String, ApiEndpointConfig> {
         },
     );
 
+    // 官方 book_data：用于原著页封面/简介/字数/章节数/完结状态。
+    // 查询参数由 Content::book_info 动态拼接。
+    m.insert(
+        "book_info".into(),
+        ApiEndpointConfig {
+            method: "GET".into(),
+            host: primary.clone(),
+            backup_host: backup.clone(),
+            path: "/reading/bookapi/plan/v".into(),
+            sign: "v5".into(),
+            query: HashMap::new(),
+            body: None,
+        },
+    );
+
+    // 官方相关作品：同系列季 + 同 IP 其它剧集。
+    // 查询参数由 Content::related_works 动态拼接。
+    m.insert(
+        "related_works".into(),
+        ApiEndpointConfig {
+            method: "GET".into(),
+            host: primary.clone(),
+            backup_host: backup.clone(),
+            path: "/reading/bookapi/plan/v:version/".into(),
+            sign: "v5".into(),
+            query: HashMap::new(),
+            body: None,
+        },
+    );
+
     m.insert(
         "comments_book".into(),
         ApiEndpointConfig {
