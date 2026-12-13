@@ -719,7 +719,7 @@ jobs:
 
           - **全平台热更新动态库**：Android（\`arm64-v8a\` / \`armeabi-v7a\`）、Windows（\`x86_64\` / \`x86\`）、macOS（\`aarch64\` / \`x86_64\`）、Linux（\`x86_64\` / \`x86\` / \`aarch64\` / \`armv7\`），附带 \`lvguo_core.h\` 与热更清单 \`core-manifest.json\`。
           - **iOS 预编译包**：\`lvguo-core-ios-xcframework.zip\`（内含 \`LvguoCore.xcframework\`，支持 iOS 15+ 真机 \`arm64\` 与模拟器，配套 \`sdk/ios/\` Swift/ModuleMap 封装）。
-          - **HarmonyOS NEXT（鸿蒙原生）**：\`lvguo-core-harmony-arm64-v8a.so\`、\`lvguo-core-harmony-x86_64.so\`（由 OpenHarmony 5.0 Native NDK 本地交叉编译产出，CI 发版完成后补传至本 Release，配合 \`lvguo_core.h\` 与仓库 \`sdk/harmony/\` ArkTS NAPI 桥接使用）。
+          - **HarmonyOS NEXT**：\`lvguo-core-harmony-arm64-v8a.so\`、\`lvguo-core-harmony-x86_64.so\`（配合 \`lvguo_core.h\` 与 \`sdk/harmony/\` 桥接使用）。
           EOF
           fi
       - uses: softprops/action-gh-release@v3
