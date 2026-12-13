@@ -49,6 +49,201 @@ pub enum UpdateChannelMode {
     Disabled,
 }
 
+/// HEVC 编码等级修正模式（用于应对上游虚标 Level 6.2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum HevcLevelPatchMode {
+    /// 默认：保持现行行为（对虚标 Level 做 hvcC + SPS 修正，兼容 Android Media3）。
+    #[default]
+    Auto,
+    /// 始终执行 HEVC 等级修正。
+    Always,
+    /// 跳过 HEVC 等级修正（适合 Apple VideoToolbox / 原样透传场景）。
+    Never,
+}
+
+impl HevcLevelPatchMode {
+    pub fn should_patch(self) -> bool {
+        !matches!(self, Self::Never)
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" | "default" => Some(Self::Auto),
+            "always" | "on" | "true" | "1" => Some(Self::Always),
+            "never" | "off" | "false" | "0" | "skip" => Some(Self::Never),
+            _ => None,
+        }
+    }
+}
+
+/// 搜索联想来源策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SuggestMode {
+    /// 默认：并发融合 App 签名联想与官网公开联想。
+    #[default]
+    Fused,
+    /// 仅走 App 签名联想接口。
+    App,
+    /// 仅走官网公开联想接口。
+    Web,
+}
+
+impl SuggestMode {
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "fused" | "both" | "default" => Some(Self::Fused),
+            "app" | "app_only" => Some(Self::App),
+            "web" | "web_only" => Some(Self::Web),
+            _ => None,
+        }
+    }
+}
+
+/// 可选设备画像局部覆盖（只填需要覆盖的字段，未填项沿用内置稳定基线）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceProfileOverride {
+    #[serde(default)]
+    pub version_code: Option<String>,
+    #[serde(default)]
+    pub version_name: Option<String>,
+    #[serde(default)]
+    pub device_brand: Option<String>,
+    #[serde(default)]
+    pub device_manufacturer: Option<String>,
+    #[serde(default)]
+    pub device_type: Option<String>,
+    #[serde(default)]
+    pub os_version: Option<String>,
+    #[serde(default)]
+    pub os_api: Option<String>,
+    #[serde(default)]
+    pub channel: Option<String>,
+    #[serde(default)]
+    pub resolution: Option<String>,
+    #[serde(default)]
+    pub dpi: Option<String>,
+    #[serde(default)]
+    pub rom_version: Option<String>,
+    #[serde(default)]
+    pub ua: Option<String>,
+}
+
+impl DeviceProfileOverride {
+    pub fn apply_to(&self, base: &DeviceProfile) -> DeviceProfile {
+        let mut out = base.clone();
+        let pick = |dst: &mut String, opt: &Option<String>| {
+            if let Some(v) = opt {
+                let t = v.trim();
+                if !t.is_empty() {
+                    *dst = t.to_string();
+                }
+            }
+        };
+        pick(&mut out.version_code, &self.version_code);
+        pick(&mut out.version_name, &self.version_name);
+        pick(&mut out.device_brand, &self.device_brand);
+        pick(&mut out.device_manufacturer, &self.device_manufacturer);
+        pick(&mut out.device_type, &self.device_type);
+        pick(&mut out.os_version, &self.os_version);
+        pick(&mut out.os_api, &self.os_api);
+        pick(&mut out.channel, &self.channel);
+        pick(&mut out.resolution, &self.resolution);
+        pick(&mut out.dpi, &self.dpi);
+        pick(&mut out.rom_version, &self.rom_version);
+        pick(&mut out.ua, &self.ua);
+        out
+    }
+}
+
+/// Core 可选策略参数（全部缺省即保持现行默认行为，支持下游按需定制而无需改 Core 源码）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CoreOptions {
+    /// HEVC Level 修正策略：auto（默认）/ always / never。
+    #[serde(default)]
+    pub hevc_level_patch: HevcLevelPatchMode,
+    /// 分类页单次请求最多串行翻页轮次（默认 4，手机端可设为 1 实现首轮秒返；范围 1..=8）。
+    #[serde(default)]
+    pub category_max_rounds: Option<u8>,
+    /// 搜索联想来源策略：fused（默认）/ app / web。
+    #[serde(default)]
+    pub suggest_mode: SuggestMode,
+    /// 官网联想接口独立超时毫秒数（默认 1500；范围 300..=10000）。
+    #[serde(default)]
+    pub suggest_web_timeout_ms: Option<u64>,
+    /// 搜索联想内存缓存 TTL 秒数（默认 120；0 表示禁用缓存；范围 0..=3600）。
+    #[serde(default)]
+    pub suggest_cache_ttl_secs: Option<u64>,
+    /// 弹幕内存缓存 TTL 秒数（默认 600；0 表示禁用缓存；范围 0..=3600）。
+    #[serde(default)]
+    pub danmaku_cache_ttl_secs: Option<u64>,
+    /// FastDNS 模式覆盖：auto / on / off（未填时沿用环境变量或默认策略）。
+    #[serde(default)]
+    pub fast_dns: Option<String>,
+    /// 上游 HTTP 客户端请求超时秒数（默认 30；范围 5..=120）。
+    #[serde(default)]
+    pub http_timeout_secs: Option<u64>,
+    /// 可选上游 HTTP/SOCKS 代理 URL（例如 `http://127.0.0.1:7890`）。
+    #[serde(default)]
+    pub proxy_url: Option<String>,
+    /// 本地流式媒体服务索引缓存 TTL 秒数（默认 90；范围 10..=600）。
+    #[serde(default)]
+    pub media_meta_ttl_secs: Option<u64>,
+    /// 可选设备画像局部覆盖。
+    #[serde(default)]
+    pub device_profile: Option<DeviceProfileOverride>,
+}
+
+impl CoreOptions {
+    pub const SUPPORTED_OPTION_NAMES: &'static [&'static str] = &[
+        "hevcLevelPatch",
+        "categoryMaxRounds",
+        "suggestMode",
+        "suggestWebTimeoutMs",
+        "suggestCacheTtlSecs",
+        "danmakuCacheTtlSecs",
+        "fastDns",
+        "httpTimeoutSecs",
+        "proxyUrl",
+        "mediaMetaTtlSecs",
+        "deviceProfile",
+    ];
+
+    pub fn effective_category_max_rounds(&self) -> usize {
+        self.category_max_rounds.unwrap_or(4).clamp(1, 8) as usize
+    }
+
+    pub fn effective_suggest_web_timeout_ms(&self) -> u64 {
+        self.suggest_web_timeout_ms.unwrap_or(1500).clamp(300, 10_000)
+    }
+
+    pub fn effective_suggest_cache_ttl_secs(&self) -> u64 {
+        self.suggest_cache_ttl_secs.unwrap_or(120).min(3600)
+    }
+
+    pub fn effective_danmaku_cache_ttl_secs(&self) -> u64 {
+        self.danmaku_cache_ttl_secs.unwrap_or(600).min(3600)
+    }
+
+    pub fn effective_http_timeout_secs(&self) -> u64 {
+        self.http_timeout_secs.unwrap_or(30).clamp(5, 120)
+    }
+
+    pub fn effective_media_meta_ttl_secs(&self) -> u64 {
+        self.media_meta_ttl_secs.unwrap_or(90).clamp(10, 600)
+    }
+
+    pub fn effective_proxy_url(&self) -> Option<&str> {
+        self.proxy_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+}
+
 /// Core 初始化配置（由宿主在调用 lvguo_init 时以 JSON 传入，可全部省略走默认值）。
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,6 +269,9 @@ pub struct CoreInitConfig {
     /// 自定义客户端安装包更新检查地址（留空使用官方默认地址）。
     #[serde(default)]
     pub app_update_url: String,
+    /// 可选策略参数（省略即保持现行默认行为）。
+    #[serde(default)]
+    pub options: CoreOptions,
 }
 
 /// 统一的设备画像配置（注册、v5 Query、UA、x-medusa、x-argus 共用同一份画像）。
@@ -672,5 +870,70 @@ mod tests {
         assert!(p.ua.contains(&p.device_type));
         assert!(p.ua.contains(&format!("Android {}", p.os_version)));
         assert_eq!(p.resolution_x(), "1920x1080");
+    }
+
+    #[test]
+    fn core_options_defaults_match_legacy_behavior() {
+        let cfg: CoreInitConfig = serde_json::from_str("{}").unwrap();
+        let opt = cfg.options;
+        assert_eq!(opt.hevc_level_patch, HevcLevelPatchMode::Auto);
+        assert!(opt.hevc_level_patch.should_patch());
+        assert_eq!(opt.effective_category_max_rounds(), 4);
+        assert_eq!(opt.suggest_mode, SuggestMode::Fused);
+        assert_eq!(opt.effective_suggest_web_timeout_ms(), 1500);
+        assert_eq!(opt.effective_suggest_cache_ttl_secs(), 120);
+        assert_eq!(opt.effective_danmaku_cache_ttl_secs(), 600);
+        assert_eq!(opt.effective_http_timeout_secs(), 30);
+        assert_eq!(opt.effective_media_meta_ttl_secs(), 90);
+        assert_eq!(opt.effective_proxy_url(), None);
+        assert_eq!(opt.fast_dns, None);
+    }
+
+    #[test]
+    fn core_options_custom_values_clamp_and_ignore_unknown_fields() {
+        let raw = r#"{
+            "dataDir": "/tmp/x",
+            "hostKind": "ios",
+            "unknownFutureTopField": 123,
+            "options": {
+                "hevcLevelPatch": "never",
+                "categoryMaxRounds": 1,
+                "suggestMode": "app",
+                "suggestWebTimeoutMs": 50,
+                "suggestCacheTtlSecs": 0,
+                "danmakuCacheTtlSecs": 99999,
+                "fastDns": "off",
+                "httpTimeoutSecs": 2,
+                "proxyUrl": " http://127.0.0.1:7890 ",
+                "mediaMetaTtlSecs": 5,
+                "unknownFutureOption": true,
+                "deviceProfile": {
+                    "deviceBrand": "APPLE_TEST",
+                    "osVersion": "14"
+                }
+            }
+        }"#;
+        let cfg: CoreInitConfig = serde_json::from_str(raw).unwrap();
+        let opt = cfg.options;
+        assert_eq!(opt.hevc_level_patch, HevcLevelPatchMode::Never);
+        assert!(!opt.hevc_level_patch.should_patch());
+        assert_eq!(opt.effective_category_max_rounds(), 1);
+        assert_eq!(opt.suggest_mode, SuggestMode::App);
+        assert_eq!(opt.effective_suggest_web_timeout_ms(), 300);
+        assert_eq!(opt.effective_suggest_cache_ttl_secs(), 0);
+        assert_eq!(opt.effective_danmaku_cache_ttl_secs(), 3600);
+        assert_eq!(opt.fast_dns.as_deref(), Some("off"));
+        assert_eq!(opt.effective_http_timeout_secs(), 5);
+        assert_eq!(opt.effective_proxy_url(), Some("http://127.0.0.1:7890"));
+        assert_eq!(opt.effective_media_meta_ttl_secs(), 10);
+
+        let merged = opt
+            .device_profile
+            .as_ref()
+            .unwrap()
+            .apply_to(&default_device_profile());
+        assert_eq!(merged.device_brand, "APPLE_TEST");
+        assert_eq!(merged.os_version, "14");
+        assert_eq!(merged.device_type, default_device_profile().device_type);
     }
 }

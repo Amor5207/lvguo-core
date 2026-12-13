@@ -669,7 +669,29 @@ fn patch_stbl(d: &mut [u8], stbl: BoxRef) {
     }
 }
 
+use crate::config::HevcLevelPatchMode;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static DEFAULT_PATCH_HEVC_LEVEL: AtomicBool = AtomicBool::new(true);
+
+/// 设置全局默认的 HEVC 等级修正开关（由 CoreInitConfig.options.hevcLevelPatch 初始化）。
+pub fn set_hevc_level_patch_mode(mode: HevcLevelPatchMode) {
+    DEFAULT_PATCH_HEVC_LEVEL.store(mode.should_patch(), Ordering::Relaxed);
+}
+
+pub fn hevc_level_patch_enabled() -> bool {
+    DEFAULT_PATCH_HEVC_LEVEL.load(Ordering::Relaxed)
+}
+
 pub fn decrypt_mp4(data: &mut [u8], key: &[u8; 16]) -> Result<(), String> {
+    decrypt_mp4_with_options(data, key, hevc_level_patch_enabled())
+}
+
+pub fn decrypt_mp4_with_options(
+    data: &mut [u8],
+    key: &[u8; 16],
+    patch_hevc: bool,
+) -> Result<(), String> {
     let moov = boxes(data, 0, data.len())
         .into_iter()
         .find(|b| b.typ == T_MOOV)
@@ -735,19 +757,21 @@ pub fn decrypt_mp4(data: &mut [u8], key: &[u8; 16]) -> Result<(), String> {
     for t in &traks {
         patch_stbl(data, t.stbl);
     }
-    if let Some((nal_len_size, level)) = patch_hevc_level(data) {
-        for t in &traks {
-            if !t.has_hvcc {
-                continue;
-            }
-            let offs = t.sample_offsets();
-            let n = offs.len().min(t.sizes.len());
-            for k in 0..n {
-                let off = offs[k];
-                let size = t.sizes[k];
-                if off >= 0 && (off as usize) + size <= data.len() {
-                    let s = off as usize;
-                    patch_inband_hevc_sample(&mut data[s..s + size], nal_len_size, level);
+    if patch_hevc {
+        if let Some((nal_len_size, level)) = patch_hevc_level(data) {
+            for t in &traks {
+                if !t.has_hvcc {
+                    continue;
+                }
+                let offs = t.sample_offsets();
+                let n = offs.len().min(t.sizes.len());
+                for k in 0..n {
+                    let off = offs[k];
+                    let size = t.sizes[k];
+                    if off >= 0 && (off as usize) + size <= data.len() {
+                        let s = off as usize;
+                        patch_inband_hevc_sample(&mut data[s..s + size], nal_len_size, level);
+                    }
                 }
             }
         }
@@ -774,6 +798,15 @@ pub struct CencIndex {
 
 impl CencIndex {
     pub fn new(moov: &[u8], offset: i64, key: &[u8; 16]) -> Result<Self, String> {
+        Self::new_with_options(moov, offset, key, hevc_level_patch_enabled())
+    }
+
+    pub fn new_with_options(
+        moov: &[u8],
+        offset: i64,
+        key: &[u8; 16],
+        patch_hevc: bool,
+    ) -> Result<Self, String> {
         let mut data = moov.to_vec();
         let top = find_box(&data, 0, data.len(), T_MOOV)
             .ok_or_else(|| "缺少视频索引".to_string())?;
@@ -815,7 +848,11 @@ impl CencIndex {
         for stbl in stbls {
             patch_stbl(&mut data, stbl);
         }
-        let hevc_patch = patch_hevc_level(&mut data);
+        let hevc_patch = if patch_hevc {
+            patch_hevc_level(&mut data)
+        } else {
+            None
+        };
         samples.sort_by_key(|s| s.off);
         Ok(Self {
             moov: data,
@@ -1074,5 +1111,89 @@ mod tests {
         assert_eq!(sample[4 + vps_init.len() - 1], 150);
         assert_eq!(sample[4 + vps_init.len() + 4 + sps_init.len() - 1], 150);
         assert_eq!(&sample[sample.len() - 4..], &vcl[..]);
+    }
+
+    #[test]
+    fn skips_hevc_patch_when_disabled() {
+        let sps_init = vec![
+            0x42, 0x01, 0x01, 0x01, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xBA,
+        ];
+        let vps_init = vec![
+            0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xBA,
+        ];
+        let mut hvcc_payload = vec![0u8; 23];
+        hvcc_payload[0] = 1;
+        hvcc_payload[1] = 1;
+        hvcc_payload[12] = 0xBA;
+        hvcc_payload[21] = 0x03;
+        hvcc_payload[22] = 2;
+        hvcc_payload.push(0x20);
+        hvcc_payload.extend_from_slice(&(1u16).to_be_bytes());
+        hvcc_payload.extend_from_slice(&(vps_init.len() as u16).to_be_bytes());
+        hvcc_payload.extend_from_slice(&vps_init);
+        hvcc_payload.push(0x21);
+        hvcc_payload.extend_from_slice(&(1u16).to_be_bytes());
+        hvcc_payload.extend_from_slice(&(sps_init.len() as u16).to_be_bytes());
+        hvcc_payload.extend_from_slice(&sps_init);
+        let hvcc = bx(b"hvcC", &hvcc_payload);
+
+        let mut entry_payload = vec![0u8; 78];
+        entry_payload[24..26].copy_from_slice(&1920u16.to_be_bytes());
+        entry_payload[26..28].copy_from_slice(&1080u16.to_be_bytes());
+        entry_payload.extend_from_slice(&hvcc);
+        let entry = bx(b"hev1", &entry_payload);
+
+        let mut stsd_payload = vec![0u8; 8];
+        stsd_payload[7] = 1;
+        stsd_payload.extend_from_slice(&entry);
+        let stsd = bx(b"stsd", &stsd_payload);
+
+        // Minimal stsz (1 sample, size 16), stsc (1 entry: first_chunk=1, samples=1, desc=1),
+        // stco (1 chunk at offset 1000), senc (1 sample with 8-byte IV)
+        let mut stsz_p = vec![0u8; 16];
+        stsz_p[8..12].copy_from_slice(&1u32.to_be_bytes());
+        stsz_p[12..16].copy_from_slice(&16u32.to_be_bytes());
+        let stsz = bx(b"stsz", &stsz_p);
+
+        let mut stsc_p = vec![0u8; 20];
+        stsc_p[4..8].copy_from_slice(&1u32.to_be_bytes());
+        stsc_p[8..12].copy_from_slice(&1u32.to_be_bytes());
+        stsc_p[12..16].copy_from_slice(&1u32.to_be_bytes());
+        stsc_p[16..20].copy_from_slice(&1u32.to_be_bytes());
+        let stsc = bx(b"stsc", &stsc_p);
+
+        let mut stco_p = vec![0u8; 12];
+        stco_p[4..8].copy_from_slice(&1u32.to_be_bytes());
+        stco_p[8..12].copy_from_slice(&1000u32.to_be_bytes());
+        let stco = bx(b"stco", &stco_p);
+
+        let mut senc_p = vec![0u8; 16];
+        senc_p[4..8].copy_from_slice(&1u32.to_be_bytes()); // sample_count = 1
+        // 8-byte IV all zeros
+        let senc = bx(b"senc", &senc_p);
+
+        let mut stbl_p = Vec::new();
+        stbl_p.extend_from_slice(&stsd);
+        stbl_p.extend_from_slice(&stsz);
+        stbl_p.extend_from_slice(&stsc);
+        stbl_p.extend_from_slice(&stco);
+        stbl_p.extend_from_slice(&senc);
+        let stbl = bx(b"stbl", &stbl_p);
+        let minf = bx(b"minf", &stbl);
+        let mdia = bx(b"mdia", &minf);
+        let trak = bx(b"trak", &mdia);
+        let moov = bx(b"moov", &trak);
+
+        let key = [0x11u8; 16];
+        let idx_off = CencIndex::new_with_options(&moov, 0, &key, false).expect("index without hevc patch");
+        assert!(idx_off.hevc_patch.is_none());
+        assert_eq!(idx_off.hevc_trailing_split(990, 20), 0);
+        let hv_off = idx_off.moov.windows(4).position(|w| w == b"hvcC").unwrap();
+        assert_eq!(idx_off.moov[hv_off + 4 + 12], 0xBA);
+
+        let idx_on = CencIndex::new_with_options(&moov, 0, &key, true).expect("index with hevc patch");
+        assert_eq!(idx_on.hevc_patch, Some((4, 150)));
+        let hv_on = idx_on.moov.windows(4).position(|w| w == b"hvcC").unwrap();
+        assert_eq!(idx_on.moov[hv_on + 4 + 12], 150);
     }
 }

@@ -353,14 +353,28 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
             Ok((200, json!({ "ok": true, "data": data })))
         }
 
-        // ---------------- 账号与登录（可选，无强制门禁） ----------------
+        // ---------------- 账号与登录（可选，无强制门禁，支持多账号切换） ----------------
         ("GET", "/api/me") => Ok((200, core.dispatch_session(sid, "me", json!({})).await.map_err(map_err)?)),
+        ("GET", "/api/accounts") => Ok((200, core.dispatch_session(sid, "accounts.list", json!({})).await.map_err(map_err)?)),
+        ("POST", "/api/accounts/switch") => Ok((
+            200,
+            core.dispatch_session(sid, "accounts.switch", body_json(req)).await.map_err(map_err)?,
+        )),
+        ("POST", "/api/accounts/remove") => Ok((
+            200,
+            core.dispatch_session(sid, "accounts.remove", body_json(req)).await.map_err(map_err)?,
+        )),
         ("POST", "/api/login/start") => {
             Ok((200, core.dispatch_session(sid, "login.qr.start", json!({})).await.map_err(map_err)?))
         }
         ("GET", "/api/login/poll") => {
+            let add_flag = qstr("addAccount") == "1" || qstr("addAccount") == "true";
             let data = core
-                .dispatch_session(sid, "login.qr.poll", json!({ "token": qstr("token") }))
+                .dispatch_session(
+                    sid,
+                    "login.qr.poll",
+                    json!({ "token": qstr("token"), "addAccount": add_flag }),
+                )
                 .await
                 .map_err(map_err)?;
             Ok((200, data))
@@ -429,20 +443,22 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
                     }
                 }
             }
+            let mut payload = json!({
+                "type": qstr("type"),
+                "board": qstr("board"),
+                "offset": qint("offset"),
+                "session": qstr("session"),
+                "selected": selected,
+            });
+            let mr = qint("maxRounds");
+            if mr > 0 {
+                payload["maxRounds"] = json!(mr);
+            }
             Ok((
                 200,
-                core.dispatch_session(sid, 
-                    "category.list",
-                    json!({
-                        "type": qstr("type"),
-                        "board": qstr("board"),
-                        "offset": qint("offset"),
-                        "session": qstr("session"),
-                        "selected": selected,
-                    }),
-                )
-                .await
-                .map_err(map_err)?,
+                core.dispatch_session(sid, "category.list", payload)
+                    .await
+                    .map_err(map_err)?,
             ))
         }
         ("GET", "/api/search") => Ok((
@@ -454,17 +470,35 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
             .await
             .map_err(map_err)?,
         )),
-        ("GET", "/api/suggest") => Ok((
-            200,
-            core.dispatch_session(sid, "suggest", json!({ "q": qstr("q") }))
-                .await
-                .map_err(map_err)?,
-        )),
+        ("GET", "/api/suggest") => {
+            let mut payload = json!({
+                "q": qstr("q"),
+                "mode": qstr("mode"),
+                "forceRefresh": qstr("forceRefresh") == "1" || qstr("forceRefresh") == "true",
+            });
+            let lim = qint("limit");
+            if lim > 0 {
+                payload["limit"] = json!(lim);
+            }
+            Ok((
+                200,
+                core.dispatch_session(sid, "suggest", payload)
+                    .await
+                    .map_err(map_err)?,
+            ))
+        }
         ("GET", "/api/detail") => Ok((
             200,
             core.dispatch_session(sid, 
                 "detail",
-                json!({ "id": qstr("id"), "lite": qstr("lite") == "1" }),
+                json!({
+                    "id": qstr("id"),
+                    "lite": qstr("lite") == "1",
+                    "forceRefresh": qstr("forceRefresh") == "1"
+                        || qstr("forceRefresh") == "true"
+                        || qstr("fresh") == "1"
+                        || qstr("fresh") == "true",
+                }),
             )
             .await
             .map_err(map_err)?,
@@ -507,7 +541,14 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
                 .dispatch_session(
                     sid,
                     "seasons",
-                    json!({ "id": qstr("id"), "quick": qstr("quick") == "1" }),
+                    json!({
+                        "id": qstr("id"),
+                        "quick": qstr("quick") == "1",
+                        "forceRefresh": qstr("forceRefresh") == "1"
+                            || qstr("forceRefresh") == "true"
+                            || qstr("fresh") == "1"
+                            || qstr("fresh") == "true",
+                    }),
                 )
                 .await
                 .map_err(map_err)?;

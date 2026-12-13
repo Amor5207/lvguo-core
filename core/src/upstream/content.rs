@@ -1,4 +1,7 @@
-use crate::config::{default_device_profile, default_playback_config, DeviceProfile, PlaybackConfig};
+use crate::config::{
+    default_device_profile, default_playback_config, CoreOptions, DeviceProfile, PlaybackConfig,
+    SuggestMode,
+};
 use crate::sign::passport::protocol_random;
 use crate::sign::v5::PlaybackSigner;
 use crate::sign::{encode_params, set_param, Params};
@@ -308,6 +311,7 @@ pub struct Content {
     pub http: Client,
     pub devices: Arc<DeviceStore>,
     cfg: PlaybackConfig,
+    options: CoreOptions,
     cache: Mutex<HashMap<String, CacheItem>>,
     selector: Mutex<Option<Value>>,
     playback_identity: tokio::sync::Mutex<Option<(MiniReelDevice, Instant)>>,
@@ -321,14 +325,24 @@ pub struct Content {
 impl Content {
     /// 创建内容通道实例；播放与接口路由直接采用 Core 内置基线配置，零外置配置依赖。
     pub fn new(http: Client, devices: Arc<DeviceStore>) -> Arc<Self> {
-        Self::new_with_config(http, devices, default_playback_config())
+        Self::new_with_config_and_options(http, devices, default_playback_config(), CoreOptions::default())
     }
 
     pub fn new_with_config(http: Client, devices: Arc<DeviceStore>, cfg: PlaybackConfig) -> Arc<Self> {
+        Self::new_with_config_and_options(http, devices, cfg, CoreOptions::default())
+    }
+
+    pub fn new_with_config_and_options(
+        http: Client,
+        devices: Arc<DeviceStore>,
+        cfg: PlaybackConfig,
+        options: CoreOptions,
+    ) -> Arc<Self> {
         Arc::new(Self {
             http,
             devices,
             cfg,
+            options,
             cache: Mutex::new(HashMap::new()),
             selector: Mutex::new(None),
             playback_identity: tokio::sync::Mutex::new(None),
@@ -338,6 +352,20 @@ impl Content {
             danmaku_cache: Mutex::new(HashMap::new()),
             danmaku_pool: tokio::sync::Mutex::new(None),
         })
+    }
+
+    pub fn forget_detail(&self, id: &str) {
+        let mut g = self.cache.lock().unwrap();
+        g.remove(&format!("detail:{id}"));
+        g.remove(&format!("seasons:{id}"));
+    }
+
+    pub fn invalidate_danmaku(&self, ep_vid: Option<&str>) {
+        self.invalidate_danmaku_cache(ep_vid);
+    }
+
+    pub fn forget_suggest(&self) {
+        self.suggest_cache.lock().unwrap().clear();
     }
 
     fn get_cached(&self, key: &str) -> Option<CacheVal> {
@@ -942,6 +970,24 @@ impl Content {
         offset: i32,
         session: &str,
     ) -> Result<Page, String> {
+        self.category_page_with_rounds(cookie, typ, board, selected, offset, session, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn category_page_with_rounds(
+        &self,
+        cookie: &str,
+        typ: &str,
+        board: &str,
+        selected: &HashMap<String, String>,
+        offset: i32,
+        session: &str,
+        max_rounds: Option<usize>,
+    ) -> Result<Page, String> {
+        let rounds = max_rounds
+            .unwrap_or_else(|| self.options.effective_category_max_rounds())
+            .clamp(1, 8);
         let typ = if typ.is_empty() { "all" } else { typ };
         let opts = self.category_options(cookie, typ).await?;
         let cur = opts
@@ -979,7 +1025,7 @@ impl Content {
             session: session.to_string(),
         };
         let mut seen = HashSet::new();
-        for _ in 0..4 {
+        for _ in 0..rounds {
             let part = match self
                 .page(cookie, typ, &board_id, &anchor, out.next, &out.session)
                 .await
@@ -2360,9 +2406,14 @@ impl Content {
     }
 
     fn get_cached_danmaku(&self, key: &str) -> Option<DanmakuPage> {
+        let ttl_secs = self.options.effective_danmaku_cache_ttl_secs();
+        if ttl_secs == 0 {
+            return None;
+        }
+        let ttl = Duration::from_secs(ttl_secs);
         let mut g = self.danmaku_cache.lock().unwrap();
         if let Some((at, page)) = g.get(key) {
-            if at.elapsed() <= DANMAKU_CACHE_TTL {
+            if at.elapsed() <= ttl {
                 return Some(page.clone());
             }
         }
@@ -2371,9 +2422,14 @@ impl Content {
     }
 
     fn put_cached_danmaku(&self, key: String, page: DanmakuPage) {
+        let ttl_secs = self.options.effective_danmaku_cache_ttl_secs();
+        if ttl_secs == 0 {
+            return;
+        }
+        let ttl = Duration::from_secs(ttl_secs);
         let mut g = self.danmaku_cache.lock().unwrap();
         if g.len() > 256 {
-            g.retain(|_, (at, _)| at.elapsed() <= DANMAKU_CACHE_TTL);
+            g.retain(|_, (at, _)| at.elapsed() <= ttl);
             if g.len() > 256 {
                 g.clear();
             }
@@ -2843,23 +2899,43 @@ impl Content {
         self.suggest_rich(acct, query).await.items
     }
 
-    /// 搜索联想：并发请求 App 签名联想与官网公开联想（短超时 + 熔断降级），
-    /// 单次调用同时返回精准联想词与完整直达剧集卡片（最多 20 部），带 120s 内存缓存。
+    /// 搜索联想：默认并发请求 App 签名联想与官网公开联想（短超时 + 熔断降级），
+    /// 单次调用同时返回精准联想词与完整直达剧集卡片（最多 20 部），带内存缓存。
     pub async fn suggest_rich(&self, acct: &Account, query: &str) -> SuggestResult {
+        self.suggest_rich_with_options(acct, query, None, None, false)
+            .await
+    }
+
+    pub async fn suggest_rich_with_options(
+        &self,
+        acct: &Account,
+        query: &str,
+        mode_override: Option<SuggestMode>,
+        limit_override: Option<usize>,
+        force_refresh: bool,
+    ) -> SuggestResult {
         let query = normalize_suggest_query(query);
         if query.is_empty() || query.chars().count() > 50 {
             return SuggestResult::default();
         }
-        let cache_key = query.to_lowercase();
-        {
+        let mode = mode_override.unwrap_or(self.options.suggest_mode);
+        let max_series = limit_override.unwrap_or(20).clamp(1, 30);
+        let ttl_secs = self.options.effective_suggest_cache_ttl_secs();
+        let cache_key = format!("{}|{}|{}", query.to_lowercase(), match mode {
+            SuggestMode::Fused => "f",
+            SuggestMode::App => "a",
+            SuggestMode::Web => "w",
+        }, max_series);
+        if !force_refresh && ttl_secs > 0 {
+            let ttl = Duration::from_secs(ttl_secs);
             let mut g = self.suggest_cache.lock().unwrap();
             if let Some((at, hit)) = g.get(&cache_key) {
-                if at.elapsed() <= Duration::from_secs(120) {
+                if at.elapsed() <= ttl {
                     return hit.clone();
                 }
             }
             if g.len() > 64 {
-                g.retain(|_, (at, _)| at.elapsed() <= Duration::from_secs(120));
+                g.retain(|_, (at, _)| at.elapsed() <= ttl);
             }
         }
 
@@ -2868,20 +2944,26 @@ impl Content {
         let mut series = Vec::new();
         let mut seen_s = HashSet::new();
 
-        // 并发拉取原生 App 签名联想（稳 + 联想词准）与官网公开联想（完整剧集卡片多，1.5s 超时 + 熔断）
-        let (app_res, web_series) = tokio::join!(self.app_suggest(acct, &query), self.web_suggest(&query));
+        let (app_res, web_series) = match mode {
+            SuggestMode::Fused => {
+                tokio::join!(self.app_suggest(acct, &query), self.web_suggest(&query))
+            }
+            SuggestMode::App => (self.app_suggest(acct, &query).await, Vec::new()),
+            SuggestMode::Web => (SuggestResult::default(), self.web_suggest(&query).await),
+        };
         for s in app_res.series {
-            if seen_s.insert(s.id.clone()) && series.len() < 20 {
+            if seen_s.insert(s.id.clone()) && series.len() < max_series {
                 series.push(s);
             }
         }
         for s in web_series {
-            if seen_s.insert(s.id.clone()) && series.len() < 20 {
+            if seen_s.insert(s.id.clone()) && series.len() < max_series {
                 series.push(s);
             }
         }
+        let max_words = limit_override.map(|n| n.clamp(1, 30)).unwrap_or(10);
         for w in app_res.items {
-            if seen_w.insert(w.clone()) && words.len() < 10 {
+            if seen_w.insert(w.clone()) && words.len() < max_words {
                 words.push(w);
             }
         }
@@ -2906,7 +2988,7 @@ impl Content {
             items: words,
             series,
         };
-        if !result.items.is_empty() || !result.series.is_empty() {
+        if ttl_secs > 0 && (!result.items.is_empty() || !result.series.is_empty()) {
             let mut g = self.suggest_cache.lock().unwrap();
             if g.len() >= 64 {
                 if let Some(oldest_k) = g
@@ -3024,7 +3106,9 @@ impl Content {
             .header("Accept", "application/json")
             .header("Accept-Language", "zh-CN,zh;q=0.9")
             .header("Referer", "https://hongguoduanju.com/")
-            .timeout(Duration::from_millis(1500));
+            .timeout(Duration::from_millis(
+                self.options.effective_suggest_web_timeout_ms(),
+            ));
 
         let resp = match req.send().await {
             Ok(r) if r.status().is_success() => r,
@@ -4594,7 +4678,6 @@ const DANMAKU_MAX_EMPTY_PAGES: usize = 5;
 const DANMAKU_POOL_SIZE: usize = 3;
 const DANMAKU_PROBE_CANDIDATES: usize = 6;
 const DANMAKU_RETRY_CANDIDATES: usize = 4;
-const DANMAKU_CACHE_TTL: Duration = Duration::from_secs(600);
 
 fn make_candidate_danmaku_device(base: &Device) -> Device {
     let mut rng = rand::thread_rng();

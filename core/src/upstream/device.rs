@@ -57,14 +57,22 @@ impl HttpResp {
 }
 
 pub fn build_http_client(timeout_secs: u64) -> Client {
-    Client::builder()
+    build_http_client_with_proxy(timeout_secs, None)
+}
+
+pub fn build_http_client_with_proxy(timeout_secs: u64, proxy_url: Option<&str>) -> Client {
+    let mut builder = Client::builder()
         .dns_resolver(crate::fast_dns::resolver())
         .timeout(Duration::from_secs(timeout_secs))
         .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
-        .pool_max_idle_per_host(32)
-        .build()
-        .expect("upstream reqwest client")
+        .pool_max_idle_per_host(32);
+    if let Some(raw) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(proxy) = reqwest::Proxy::all(raw) {
+            builder = builder.proxy(proxy);
+        }
+    }
+    builder.build().expect("upstream reqwest client")
 }
 
 pub async fn do_request(
@@ -690,6 +698,10 @@ impl UserJar {
         let mut g = self.jar.lock().unwrap();
         *g = jar;
         self.save_locked(&g);
+    }
+
+    pub fn snapshot(&self) -> HashMap<String, String> {
+        self.jar.lock().unwrap().clone()
     }
 
     pub fn clear(&self) {

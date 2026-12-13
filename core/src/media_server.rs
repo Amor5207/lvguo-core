@@ -119,20 +119,22 @@ struct MetaCache {
     entries: HashMap<String, Arc<StreamMeta>>,
     order: VecDeque<String>,
     inflight: HashMap<String, watch::Sender<bool>>,
+    ttl: Duration,
 }
 
 impl MetaCache {
-    fn new() -> Self {
+    fn new(ttl: Duration) -> Self {
         Self {
             entries: HashMap::new(),
             order: VecDeque::new(),
             inflight: HashMap::new(),
+            ttl,
         }
     }
 
     fn get(&mut self, key: &str) -> Option<Arc<StreamMeta>> {
         if let Some(item) = self.entries.get(key) {
-            if item.resolved_at.elapsed() >= META_TTL {
+            if item.resolved_at.elapsed() >= self.ttl {
                 self.entries.remove(key);
                 self.order.retain(|k| k != key);
                 return None;
@@ -199,6 +201,15 @@ impl MediaServer {
         http: Client,
         rt: &tokio::runtime::Handle,
     ) -> Result<Arc<Self>, String> {
+        Self::start_with_ttl(content, http, rt, META_TTL)
+    }
+
+    pub fn start_with_ttl(
+        content: Arc<Content>,
+        http: Client,
+        rt: &tokio::runtime::Handle,
+        meta_ttl: Duration,
+    ) -> Result<Arc<Self>, String> {
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0")
             .map_err(|e| format!("本地媒体服务绑定失败: {e}"))?;
         std_listener
@@ -214,7 +225,7 @@ impl MediaServer {
 
         let (stop_tx, mut stop_rx) = watch::channel(false);
         let (revive_tx, mut revive_rx) = watch::channel(0u64);
-        let cache = Arc::new(Mutex::new(MetaCache::new()));
+        let cache = Arc::new(Mutex::new(MetaCache::new(meta_ttl)));
         let stream_http = build_stream_client();
 
         let loop_content = content.clone();
@@ -1103,7 +1114,7 @@ mod tests {
 
     #[test]
     fn test_meta_cache_put_and_hit() {
-        let mut cache = MetaCache::new();
+        let mut cache = MetaCache::new(META_TTL);
         let meta = Arc::new(StreamMeta {
             urls: vec!["http://example.com/v.mp4".into()],
             total_size: 4096,

@@ -5,6 +5,7 @@
 //! 将全部上游协议签名、设备会话、流式 CENC 解密、多线程下载、历史进度融合与插槽式单文件自更新
 //! 收敛到单一动态库（`.so` / `.dll` / `.dylib`）中，对外提供稳定的 C-ABI 与可选 Android JNI 入口。
 
+pub mod accounts;
 pub mod cenc;
 pub mod config;
 pub mod downloader;

@@ -5,14 +5,18 @@
 //!   避免多套独立线程池叠加导致额外线程栈内存消耗与调度上下文切换；
 //! - 所有业务动作均通过统一 `dispatch(action, params)` 异步并发执行，C-ABI、JNI 与内嵌 HTTP 共用同一条代码路径。
 
-use crate::config::{default_playback_config, CoreInitConfig, UpdateChannelMode, CORE_ABI_VERSION, CORE_VERSION};
+use crate::accounts::AccountVault;
+use crate::config::{
+    default_playback_config, CoreInitConfig, CoreOptions, SuggestMode, UpdateChannelMode,
+    CORE_ABI_VERSION, CORE_VERSION,
+};
 use crate::downloader::DownloadManager;
 use crate::models::{AddDownloadRequest, DownloadActionRequest, DownloadSettings, HostCapabilities};
 use crate::media_server::MediaServer;
 use crate::upstream::account::Account;
 use crate::upstream::auth::{PhoneLogin, PhoneLoginOutcome, QrSession};
 use crate::upstream::content::Content;
-use crate::upstream::device::{build_http_client, now_secs, DeviceStore, UserJar};
+use crate::upstream::device::{build_http_client_with_proxy, now_secs, DeviceStore, UserJar};
 use crate::updater::CoreUpdater;
 use once_cell::sync::OnceCell;
 use reqwest::Client;
@@ -34,13 +38,13 @@ pub type StaticAssetLookup = Arc<dyn Fn(&str) -> Option<(&'static str, Vec<u8>)>
 pub struct AppCore {
     pub rt: Runtime,
     pub data_dir: PathBuf,
+    pub options: CoreOptions,
     pub http: Client,
     pub devices: Arc<DeviceStore>,
-    pub user: Arc<UserJar>,
     isolate_sessions: bool,
-    sessions: Mutex<HashMap<String, (Arc<Account>, Instant)>>,
+    sessions: Mutex<HashMap<String, (Arc<AccountVault>, Instant)>>,
     pub updater: Arc<CoreUpdater>,
-    pub account: Arc<Account>,
+    pub vault: Arc<AccountVault>,
     pub content: Arc<Content>,
     pub downloader: Arc<DownloadManager>,
     pub media_server: Arc<MediaServer>,
@@ -184,7 +188,18 @@ pub fn init_core(cfg: CoreInitConfig) -> Result<Arc<AppCore>, String> {
         .build()
         .map_err(|e| format!("启动核心异步运行时失败: {e}"))?;
 
-    let http = build_http_client(30);
+    let options = cfg.options.clone();
+    crate::cenc::set_hevc_level_patch_mode(options.hevc_level_patch);
+    if let Some(ref dns_mode) = options.fast_dns {
+        if !dns_mode.trim().is_empty() {
+            crate::fast_dns::set_mode(dns_mode);
+        }
+    }
+
+    let http = build_http_client_with_proxy(
+        options.effective_http_timeout_secs(),
+        options.effective_proxy_url(),
+    );
     let isolate_sessions = cfg.host_kind == "web";
     // Web 多会话隔离：把旧版根目录里的共享登录态/历史迁走，避免全局账号继续读到别人的数据。
     if isolate_sessions {
@@ -197,25 +212,37 @@ pub fn init_core(cfg: CoreInitConfig) -> Result<Arc<AppCore>, String> {
             }
         }
     }
-    let playback_config = default_playback_config();
+    let mut playback_config = default_playback_config();
+    if let Some(ref ov) = options.device_profile {
+        playback_config.device_profile = ov.apply_to(&playback_config.device_profile);
+    }
     let devices = Arc::new(DeviceStore::new_with_profile(
         &data_dir,
         http.clone(),
         playback_config.device_profile.clone(),
     ));
-    let user = Arc::new(UserJar::new(&data_dir));
     let updater = CoreUpdater::new(&data_dir, http.clone(), cfg.update_mode, &cfg.custom_update_url);
     updater.start_background(rt.handle());
 
-    let account = Account::new(&data_dir, http.clone(), devices.clone(), user.clone());
-    let content = Content::new_with_config(http.clone(), devices.clone(), playback_config);
+    let vault = AccountVault::new(data_dir.clone(), http.clone(), devices.clone());
+    let content = Content::new_with_config_and_options(
+        http.clone(),
+        devices.clone(),
+        playback_config,
+        options.clone(),
+    );
     let downloader = DownloadManager::new_with_mode(
         data_dir.clone(),
         content.clone(),
         rt.handle(),
         cfg.host_kind != "web",
     );
-    let media_server = MediaServer::start(content.clone(), http.clone(), rt.handle())?;
+    let media_server = MediaServer::start_with_ttl(
+        content.clone(),
+        http.clone(),
+        rt.handle(),
+        std::time::Duration::from_secs(options.effective_media_meta_ttl_secs()),
+    )?;
 
     let mut caps = HostCapabilities {
         core_version: CORE_VERSION.to_string(),
@@ -231,13 +258,13 @@ pub fn init_core(cfg: CoreInitConfig) -> Result<Arc<AppCore>, String> {
     let core = Arc::new(AppCore {
         rt,
         data_dir,
+        options,
         http,
         devices,
-        user,
         isolate_sessions,
         sessions: Mutex::new(HashMap::new()),
         updater,
-        account,
+        vault,
         content,
         downloader,
         media_server,
@@ -266,10 +293,11 @@ pub fn init_core(cfg: CoreInitConfig) -> Result<Arc<AppCore>, String> {
         let c2 = core.clone();
         core.rt.spawn(async move {
             let _ = c2.devices.get().await;
-            if c2.user.logged_in() {
-                c2.account.flush_dirty_progress().await;
+            let acct = c2.vault.active_account();
+            if acct.user.logged_in() {
+                acct.flush_dirty_progress().await;
             }
-            let _ = c2.content.for_you(&c2.account, "16", 0, "", "", "").await;
+            let _ = c2.content.for_you(&acct, "16", 0, "", "", "").await;
         });
     }
 
@@ -405,15 +433,15 @@ impl AppCore {
         self.isolate_sessions
     }
 
-    /// 按会话取账号通道：Web 每个浏览器 Cookie 一份独立登录态与本地历史；PC/TV 走默认单账号。
-    fn session_account(&self, sid: &str) -> Arc<Account> {
+    /// 按会话取多账号容器：Web 每个浏览器 Cookie 独立一套多账号容器；PC/TV 共享本地容器。
+    fn session_vault(&self, sid: &str) -> Arc<AccountVault> {
         if !self.isolate_sessions || sid.is_empty() {
-            return self.account.clone();
+            return self.vault.clone();
         }
         let mut map = self.sessions.lock().unwrap();
-        if let Some((a, at)) = map.get_mut(sid) {
+        if let Some((v, at)) = map.get_mut(sid) {
             *at = Instant::now();
-            return a.clone();
+            return v.clone();
         }
         let dir = self.data_dir.join("sessions").join(sid);
         let _ = std::fs::create_dir_all(&dir);
@@ -423,41 +451,54 @@ impl AppCore {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
         }
-        let user = Arc::new(UserJar::new(&dir));
-        let acct = Account::new(&dir, self.http.clone(), self.devices.clone(), user);
+        let v = AccountVault::new(dir, self.http.clone(), self.devices.clone());
         if map.len() >= 128 {
             if let Some(k) = map.iter().min_by_key(|(_, (_, t))| *t).map(|(k, _)| k.clone()) {
                 map.remove(&k);
             }
         }
-        map.insert(sid.to_string(), (acct.clone(), Instant::now()));
-        acct
+        map.insert(sid.to_string(), (v.clone(), Instant::now()));
+        v
     }
 
     /// 统一异步业务分发入口，供 C-ABI / Android JNI / HTTP 路由器共同调用。
     pub async fn dispatch(self: &Arc<Self>, action: &str, params: Value) -> Result<Value, String> {
-        let acct = self.account.clone();
-        self.dispatch_with(&acct, "", action, params).await
+        let vault = self.vault.clone();
+        self.dispatch_with(&vault, "", action, params).await
     }
 
-    /// 带会话的分发入口（HTTP Web 宿主使用）；sid 为空或未开启隔离时等价于默认账号。
+    /// 带会话的分发入口（HTTP Web 宿主使用）；sid 为空或未开启隔离时等价于默认容器。
     pub async fn dispatch_session(
         self: &Arc<Self>,
         sid: &str,
         action: &str,
         params: Value,
     ) -> Result<Value, String> {
-        let acct = self.session_account(sid);
-        self.dispatch_with(&acct, sid, action, params).await
+        let vault = self.session_vault(sid);
+        self.dispatch_with(&vault, sid, action, params).await
     }
 
     async fn dispatch_with(
         self: &Arc<Self>,
-        acct: &Arc<Account>,
+        vault: &Arc<AccountVault>,
         sid: &str,
         action: &str,
         params: Value,
     ) -> Result<Value, String> {
+        let override_acct_id = pstr(&params, "accountId");
+        let (slot_id, acct) = if !override_acct_id.is_empty()
+            && !action.starts_with("accounts.")
+            && action != "logout"
+        {
+            if let Some(a) = vault.account_by_id(&override_acct_id) {
+                (override_acct_id, a)
+            } else {
+                vault.active_pair()
+            }
+        } else {
+            vault.active_pair()
+        };
+
         match action {
             // ---------------- 基础信息与能力 ----------------
             "core.info" => Ok(json!({
@@ -468,52 +509,58 @@ impl AppCore {
                 "mediaBaseUrl": self.media_server.base_url(),
                 "dataDir": if self.isolate_sessions { String::new() } else { self.data_dir.to_string_lossy().into_owned() },
                 "capabilities": self.capabilities(),
+                "options": self.options,
+                "supportedOptions": CoreOptions::SUPPORTED_OPTION_NAMES,
+                "multiAccount": true,
             })),
 
-            // ---------------- 账号与可选同步（无强制登录门槛） ----------------
-            "me" => self.act_me(acct).await,
+            // ---------------- 账号与多账号管理（无强制登录门槛） ----------------
+            "me" => self.act_me(vault, &slot_id, &acct).await,
+            "accounts.list" => Ok(vault.list_json()),
+            "accounts.switch" => self.act_accounts_switch(vault, &params).await,
+            "accounts.remove" => self.act_accounts_remove(vault, &params).await,
             "login.qr.start" => self.act_qr_start(sid).await,
-            "login.qr.poll" => self.act_qr_poll(acct, sid, &params).await,
+            "login.qr.poll" => self.act_qr_poll(vault, sid, &params).await,
             "login.phone.send" => self.act_phone_send(sid, &params).await,
-            "login.phone.login" => self.act_phone_login(acct, sid, &params).await,
-            "login.phone.verify" => self.act_phone_verify(acct, sid, &params).await,
-            "logout" => self.act_logout(acct).await,
+            "login.phone.login" => self.act_phone_login(vault, sid, &params).await,
+            "login.phone.verify" => self.act_phone_verify(vault, sid, &params).await,
+            "logout" => self.act_logout(vault, &slot_id, &acct).await,
 
             // ---------------- 内容浏览、解析与弹幕 ----------------
-            "home" => self.act_home(acct, &params).await,
-            "foryou" => self.act_for_you(acct, &params).await,
-            "rank" => self.act_rank(acct, &params).await,
-            "category.options" => self.act_category_options(acct, &params).await,
-            "category.list" => self.act_category_list(acct, &params).await,
-            "search" => self.act_search(acct, &params).await,
-            "suggest" => self.act_suggest(acct, &params).await,
-            "detail" => self.act_detail(acct, &params).await,
-            "seasons" => self.act_seasons(acct, &params).await,
-            "creator.works" => self.act_creator_works(acct, &params).await,
-            "creator.profile" => self.act_creator_profile(acct, &params).await,
-            "comments" => self.act_comments(sid, acct, &params).await,
-            "comments.send" => self.act_comment_send(sid, acct, &params).await,
-            "comments.like" => self.act_comment_like(acct, &params).await,
-            "comments.delete" => self.act_comment_delete(acct, &params).await,
-            "comments.reply" => self.act_comment_reply(sid, acct, &params).await,
-            "comments.upload" => self.act_comment_upload(acct, &params).await,
-            "comments.replies" => self.act_comment_replies(sid, acct, &params).await,
-            "danmaku" | "danmaku.list" => self.act_danmaku(sid, acct, &params).await,
-            "danmaku.send" => self.act_danmaku_send(sid, acct, &params).await,
-            "danmaku.like" => self.act_danmaku_like(acct, &params).await,
+            "home" => self.act_home(&acct, &params).await,
+            "foryou" => self.act_for_you(&acct, &params).await,
+            "rank" => self.act_rank(&acct, &params).await,
+            "category.options" => self.act_category_options(&acct, &params).await,
+            "category.list" => self.act_category_list(&acct, &params).await,
+            "search" => self.act_search(&acct, &params).await,
+            "suggest" => self.act_suggest(&acct, &params).await,
+            "detail" => self.act_detail(&acct, &params).await,
+            "seasons" => self.act_seasons(&acct, &params).await,
+            "creator.works" => self.act_creator_works(&acct, &params).await,
+            "creator.profile" => self.act_creator_profile(&acct, &params).await,
+            "comments" => self.act_comments(sid, &acct, &params).await,
+            "comments.send" => self.act_comment_send(sid, &acct, &params).await,
+            "comments.like" => self.act_comment_like(&acct, &params).await,
+            "comments.delete" => self.act_comment_delete(&acct, &params).await,
+            "comments.reply" => self.act_comment_reply(sid, &acct, &params).await,
+            "comments.upload" => self.act_comment_upload(&acct, &params).await,
+            "comments.replies" => self.act_comment_replies(sid, &acct, &params).await,
+            "danmaku" | "danmaku.list" => self.act_danmaku(sid, &acct, &params).await,
+            "danmaku.send" => self.act_danmaku_send(sid, &acct, &params).await,
+            "danmaku.like" => self.act_danmaku_like(&acct, &params).await,
             "play" => self.act_play(&params).await,
             "share.resolve" => self.act_share_resolve(&params).await,
             "dns.probe" => self.act_dns_probe(&params).await,
             "dns.config" => self.act_dns_config(&params),
 
             // ---------------- 历史 / 收藏 / 预约 / 进度 ----------------
-            "history.list" => self.act_history_list(acct, &params).await,
-            "history.delete" => self.act_history_delete(acct, &params).await,
-            "favorites.list" => self.act_favorites_list(acct).await,
-            "favorite.set" => self.act_favorite_set(acct, &params).await,
-            "reservations.list" => self.act_reservations_list(acct, &params).await,
-            "reservation.set" => self.act_reservation_set(acct, &params).await,
-            "progress.report" => self.act_progress_report(acct, &params).await,
+            "history.list" => self.act_history_list(&acct, &params).await,
+            "history.delete" => self.act_history_delete(&acct, &params).await,
+            "favorites.list" => self.act_favorites_list(&acct).await,
+            "favorite.set" => self.act_favorite_set(&acct, &params).await,
+            "reservations.list" => self.act_reservations_list(&acct, &params).await,
+            "reservation.set" => self.act_reservation_set(&acct, &params).await,
+            "progress.report" => self.act_progress_report(&acct, &params).await,
 
             // ---------------- 多线程离线下载 ----------------
             "download.list" => self.act_download_list(),
@@ -573,11 +620,35 @@ impl AppCore {
         }
     }
 
-    async fn act_me(self: &Arc<Self>, acct: &Arc<Account>) -> Result<Value, String> {
+    async fn act_me(
+        self: &Arc<Self>,
+        vault: &Arc<AccountVault>,
+        slot_id: &str,
+        acct: &Arc<Account>,
+    ) -> Result<Value, String> {
         if !acct.user.logged_in() {
-            return Ok(json!({ "loggedIn": false }));
+            return Ok(json!({
+                "loggedIn": false,
+                "accountId": "",
+                "accountsCount": vault.list_json()["accounts"].as_array().map(|a| a.len()).unwrap_or(0),
+            }));
         }
-        let profile = acct.profile().await?;
+        let mut profile = acct.profile().await.unwrap_or_default();
+        if let Some(meta) = vault.slot_meta(slot_id) {
+            if profile.uid.is_empty() {
+                profile.uid = meta.uid;
+            }
+            if profile.name.is_empty() {
+                profile.name = meta.name;
+            }
+            if profile.avatar.is_empty() {
+                profile.avatar = meta.avatar;
+            }
+            if !profile.vip && meta.vip {
+                profile.vip = true;
+            }
+        }
+        vault.sync_profile(slot_id, &profile);
         let now = now_secs();
         let need_hb = {
             let mut last = self.last_heartbeat_at.lock().unwrap();
@@ -596,8 +667,60 @@ impl AppCore {
         }
         Ok(json!({
             "loggedIn": true,
+            "accountId": slot_id,
             "profile": profile,
             "daysLeft": acct.user.days_left(),
+        }))
+    }
+
+    async fn act_accounts_switch(
+        self: &Arc<Self>,
+        vault: &Arc<AccountVault>,
+        params: &Value,
+    ) -> Result<Value, String> {
+        let target_id = pstr(params, "accountId");
+        let (slot_id, acct) = vault.switch_to(&target_id)?;
+        let me = self.act_me(vault, &slot_id, &acct).await.unwrap_or_else(|_| {
+            json!({
+                "loggedIn": acct.user.logged_in(),
+                "accountId": slot_id,
+                "daysLeft": acct.user.days_left(),
+            })
+        });
+        Ok(json!({
+            "ok": true,
+            "activeId": slot_id,
+            "me": me,
+            "accounts": vault.list_json()["accounts"],
+        }))
+    }
+
+    async fn act_accounts_remove(
+        self: &Arc<Self>,
+        vault: &Arc<AccountVault>,
+        params: &Value,
+    ) -> Result<Value, String> {
+        let target_id = pstr(params, "accountId");
+        if let Some(acct) = vault.account_by_id(&target_id) {
+            if acct.user.logged_in() {
+                acct.flush_dirty_progress().await;
+            }
+        }
+        let (active_id, active_acct) = vault.remove_slot(&target_id)?;
+        let me = if active_acct.user.logged_in() {
+            self.act_me(vault, &active_id, &active_acct)
+                .await
+                .unwrap_or_else(|_| json!({ "loggedIn": true, "accountId": active_id }))
+        } else {
+            json!({ "loggedIn": false, "accountId": "" })
+        };
+        let list = vault.list_json();
+        Ok(json!({
+            "ok": true,
+            "removed": true,
+            "activeId": list["activeId"],
+            "me": me,
+            "accounts": list["accounts"],
         }))
     }
 
@@ -624,11 +747,12 @@ impl AppCore {
 
     async fn act_qr_poll(
         &self,
-        acct: &Arc<Account>,
+        vault: &Arc<AccountVault>,
         owner: &str,
         params: &Value,
     ) -> Result<Value, String> {
         let token = pstr(params, "token");
+        let add_account = params["addAccount"].as_bool().unwrap_or(false);
         let mut map = self.qr_sessions.lock().await;
         // 只允许轮询本会话自己发起的二维码；不带 token 时也只找本会话的
         let key = if token.is_empty() {
@@ -648,14 +772,20 @@ impl AppCore {
             return Ok(json!({ "state": "expired" }));
         };
         let (state, jar) = sess.poll().await?;
+        let mut account_id = String::new();
         if state == "confirmed" {
             if let Some(cookies) = jar {
-                acct.user.set(cookies);
-                acct.flush_dirty_progress().await;
+                let (mut sid_new, acct) = vault.commit_login(add_account, cookies, None);
+                if let Ok(profile) = acct.profile().await {
+                    sid_new = vault.sync_profile(&sid_new, &profile);
+                }
+                let final_acct = vault.account_by_id(&sid_new).unwrap_or(acct);
+                final_acct.flush_dirty_progress().await;
+                account_id = sid_new;
             }
             map.retain(|_, (o, _)| o != owner);
         }
-        Ok(json!({ "state": state }))
+        Ok(json!({ "state": state, "accountId": account_id }))
     }
 
     async fn act_phone_send(&self, owner: &str, params: &Value) -> Result<Value, String> {
@@ -686,12 +816,13 @@ impl AppCore {
 
     async fn act_phone_login(
         &self,
-        acct: &Arc<Account>,
+        vault: &Arc<AccountVault>,
         owner: &str,
         params: &Value,
     ) -> Result<Value, String> {
         let sid = pstr(params, "sessionId");
         let code = pstr(params, "code");
+        let add_account = params["addAccount"].as_bool().unwrap_or(false);
         let outcome = {
             let mut map = self.phone_sessions.lock().await;
             let sess = match map.get_mut(&sid) {
@@ -700,16 +831,17 @@ impl AppCore {
             };
             sess.login(&code).await?
         };
-        self.finish_phone_outcome(acct, &sid, outcome).await
+        self.finish_phone_outcome(vault, &sid, add_account, outcome).await
     }
 
     async fn act_phone_verify(
         &self,
-        acct: &Arc<Account>,
+        vault: &Arc<AccountVault>,
         owner: &str,
         params: &Value,
     ) -> Result<Value, String> {
         let sid = pstr(params, "sessionId");
+        let add_account = params["addAccount"].as_bool().unwrap_or(false);
         let outcome = {
             let mut map = self.phone_sessions.lock().await;
             let sess = match map.get_mut(&sid) {
@@ -718,22 +850,27 @@ impl AppCore {
             };
             sess.verify_mfa().await?
         };
-        self.finish_phone_outcome(acct, &sid, outcome).await
+        self.finish_phone_outcome(vault, &sid, add_account, outcome).await
     }
 
     async fn finish_phone_outcome(
         &self,
-        acct: &Arc<Account>,
+        vault: &Arc<AccountVault>,
         sid: &str,
+        add_account: bool,
         outcome: PhoneLoginOutcome,
     ) -> Result<Value, String> {
         match outcome {
             PhoneLoginOutcome::Ok { cookies, device } => {
                 self.devices.adopt(device).await;
-                acct.user.set(cookies);
-                acct.flush_dirty_progress().await;
+                let (mut slot_id, acct) = vault.commit_login(add_account, cookies, None);
+                if let Ok(profile) = acct.profile().await {
+                    slot_id = vault.sync_profile(&slot_id, &profile);
+                }
+                let final_acct = vault.account_by_id(&slot_id).unwrap_or(acct);
+                final_acct.flush_dirty_progress().await;
                 self.phone_sessions.lock().await.remove(sid);
-                Ok(json!({ "status": "ok" }))
+                Ok(json!({ "status": "ok", "accountId": slot_id }))
             }
             PhoneLoginOutcome::Mfa { number, content } => Ok(json!({
                 "status": "mfa",
@@ -744,14 +881,20 @@ impl AppCore {
         }
     }
 
-    async fn act_logout(&self, acct: &Arc<Account>) -> Result<Value, String> {
+    async fn act_logout(
+        &self,
+        vault: &Arc<AccountVault>,
+        slot_id: &str,
+        acct: &Arc<Account>,
+    ) -> Result<Value, String> {
         if acct.user.logged_in() {
             acct.flush_dirty_progress().await;
             acct.logout_remote().await;
         }
         acct.user.clear();
         acct.clear_local_library();
-        Ok(json!({ "ok": true }))
+        vault.finish_logout_slot(slot_id);
+        Ok(json!({ "ok": true, "accounts": vault.list_json()["accounts"] }))
     }
 
     async fn act_home(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
@@ -821,6 +964,7 @@ impl AppCore {
         let board = pstr(params, "board");
         let offset = params["offset"].as_i64().unwrap_or(0) as i32;
         let session = pstr(params, "session");
+        let max_rounds = params["maxRounds"].as_u64().map(|n| n as usize);
         let mut selected = HashMap::new();
         if let Some(obj) = params["selected"].as_object() {
             for (k, v) in obj {
@@ -831,7 +975,15 @@ impl AppCore {
         }
         let page = self
             .content
-            .category_page(&cookie_of(&acct.user), &typ, &board, &selected, offset, &session)
+            .category_page_with_rounds(
+                &cookie_of(&acct.user),
+                &typ,
+                &board,
+                &selected,
+                offset,
+                &session,
+                max_rounds,
+            )
             .await?;
         Ok(serde_json::to_value(page).unwrap())
     }
@@ -845,7 +997,13 @@ impl AppCore {
 
     async fn act_suggest(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
         let q = pstr(params, "q");
-        let res = self.content.suggest_rich(acct, &q).await;
+        let mode = SuggestMode::parse_str(&pstr(params, "mode"));
+        let limit = params["limit"].as_u64().map(|n| n as usize);
+        let force_refresh = params["forceRefresh"].as_bool().unwrap_or(false);
+        let res = self
+            .content
+            .suggest_rich_with_options(acct, &q, mode, limit, force_refresh)
+            .await;
         Ok(json!({ "items": res.items, "series": res.series }))
     }
 
@@ -1273,6 +1431,11 @@ impl AppCore {
     async fn act_detail(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
         let id = pstr(params, "id");
         let lite = params["lite"].as_bool().unwrap_or(false);
+        if params["forceRefresh"].as_bool().unwrap_or(false)
+            || params["fresh"].as_bool().unwrap_or(false)
+        {
+            self.content.forget_detail(&id);
+        }
         let cookie = cookie_of(&acct.user);
         let (detail_res, celeb_res) = tokio::join!(
             self.content.detail(&cookie, &id),
@@ -1377,6 +1540,11 @@ impl AppCore {
     async fn act_seasons(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
         let id = pstr(params, "id");
         let quick = params["quick"].as_bool().unwrap_or(false);
+        if params["forceRefresh"].as_bool().unwrap_or(false)
+            || params["fresh"].as_bool().unwrap_or(false)
+        {
+            self.content.forget_detail(&id);
+        }
         let list = self.content.seasons(&cookie_of(&acct.user), &id, quick).await?;
         Ok(json!({ "items": list }))
     }
