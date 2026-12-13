@@ -18,20 +18,57 @@ public final class Session {
     private static final String KEY_PROFILE = "acct_profile";
     private static final String KEY_LOGGED_IN = "acct_logged_in";
     private static final String KEY_EXPIRED = "acct_expired";
+    private static final String KEY_ACCOUNT_ID = "acct_id";
 
     private static volatile boolean loggedIn;
     private static volatile int daysLeft = 90;
     private static volatile long generation = 1L;
+    private static volatile String activeAccountId = "default";
     private static Profile profile;
     private static final List<Runnable> listeners = new ArrayList<>();
 
     static {
         try {
-            loggedIn = App.prefs() != null && App.prefs().getBoolean(KEY_LOGGED_IN, false);
+            if (App.prefs() != null) {
+                loggedIn = App.prefs().getBoolean(KEY_LOGGED_IN, false);
+                activeAccountId = App.prefs().getString(KEY_ACCOUNT_ID, "default");
+                ink.pengfei.lvguo.store.Store.switchAccount(activeAccountId);
+            }
         } catch (Throwable ignored) {}
     }
 
     public static long generation() { return generation; }
+
+    public static synchronized String activeAccountId() {
+        return activeAccountId == null ? "" : activeAccountId;
+    }
+
+    /** 已保存账号摘要（用于多账号切换弹窗）。 */
+    public static final class SavedAccount {
+        public String id = "", uid = "", name = "", avatar = "";
+        public boolean vip;
+        public boolean active;
+        public long updatedAt;
+
+        public String displayName() {
+            if (name != null && !name.isEmpty()) return name;
+            if (uid != null && !uid.isEmpty()) return "用户 " + uid;
+            return "红果用户";
+        }
+
+        static SavedAccount from(JSONObject o) {
+            SavedAccount a = new SavedAccount();
+            if (o == null) return a;
+            a.id = o.optString("id");
+            a.uid = o.optString("uid");
+            a.name = o.optString("name");
+            a.avatar = o.optString("avatar");
+            a.vip = o.optBoolean("vip");
+            a.active = o.optBoolean("active");
+            a.updatedAt = o.optLong("updatedAt");
+            return a;
+        }
+    }
 
     /** 账号资料实体。 */
     public static final class Profile {
@@ -103,7 +140,7 @@ public final class Session {
         synchronized (Session.class) {
             prev = loggedIn;
             loggedIn = true;
-            if (!prev) generation++;
+            generation++;
         }
         App.prefs().edit().putBoolean(KEY_LOGGED_IN, true).putBoolean(KEY_EXPIRED, false).apply();
         refreshFromCore();
@@ -114,14 +151,26 @@ public final class Session {
     public static void refreshFromCore() {
         JSONObject data = CoreBridge.callQuiet("me", null);
         if (data == null) return;
+        applyCoreState(data, true);
+    }
+
+    private static void applyCoreState(JSONObject data, boolean allowNotify) {
+        if (data == null) return;
         boolean nowLogged = data.optBoolean("loggedIn", false);
         int dl = data.optInt("daysLeft", 90);
+        String newAcctId = data.optString("accountId", "");
         Profile pf = Profile.from(data.optJSONObject("profile"));
         boolean changed;
+        boolean acctChanged;
         synchronized (Session.class) {
-            changed = (loggedIn != nowLogged);
+            String prevAcct = activeAccountId == null ? "" : activeAccountId;
+            String prevUid = profile == null ? "" : (profile.uid == null ? "" : profile.uid);
+            acctChanged = !newAcctId.equals(prevAcct);
+            changed = (loggedIn != nowLogged) || acctChanged
+                    || (nowLogged && !pf.uid.isEmpty() && !pf.uid.equals(prevUid));
             loggedIn = nowLogged;
             daysLeft = dl;
+            activeAccountId = newAcctId;
             if (nowLogged && (!pf.name.isEmpty() || !pf.uid.isEmpty())) {
                 profile = pf;
             } else if (!nowLogged) {
@@ -129,11 +178,76 @@ public final class Session {
             }
             if (changed) generation++;
         }
+        if (acctChanged) {
+            ink.pengfei.lvguo.store.Store.switchAccount(newAcctId);
+        }
         App.prefs().edit()
                 .putBoolean(KEY_LOGGED_IN, nowLogged)
+                .putBoolean(KEY_EXPIRED, false)
+                .putString(KEY_ACCOUNT_ID, newAcctId)
                 .putString(KEY_PROFILE, profile().toJson().toString())
                 .apply();
-        if (changed) notifyListeners();
+        if (changed && allowNotify) notifyListeners();
+    }
+
+    /** 列出已保存的全部账号。 */
+    public static List<SavedAccount> listAccounts() {
+        List<SavedAccount> out = new ArrayList<>();
+        JSONObject data = CoreBridge.callQuiet("accounts.list", null);
+        if (data == null) return out;
+        org.json.JSONArray arr = data.optJSONArray("accounts");
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o != null) out.add(SavedAccount.from(o));
+        }
+        return out;
+    }
+
+    /** 切换到指定已保存账号。 */
+    public static boolean switchAccount(String accountId) {
+        if (accountId == null || accountId.isEmpty()) return false;
+        try {
+            JSONObject data = CoreBridge.callQuiet("accounts.switch", new JSONObject().put("accountId", accountId));
+            if (data == null) return false;
+            JSONObject me = data.optJSONObject("me");
+            applyCoreState(me != null ? me : data, false);
+            notifyListeners();
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 移除一个已保存账号（若为当前账号则同时退出到游客态）。 */
+    public static boolean removeAccount(String accountId) {
+        if (accountId == null || accountId.isEmpty()) return false;
+        try {
+            boolean wasActive = accountId.equals(activeAccountId());
+            JSONObject data = CoreBridge.callQuiet("accounts.remove", new JSONObject().put("accountId", accountId));
+            if (data == null || !(data.optBoolean("ok", false) || data.optBoolean("removed", false))) return false;
+            if (wasActive) {
+                synchronized (Session.class) {
+                    loggedIn = false;
+                    activeAccountId = "";
+                    profile = new Profile();
+                    generation++;
+                }
+                App.prefs().edit()
+                        .putBoolean(KEY_LOGGED_IN, false)
+                        .putBoolean(KEY_EXPIRED, false)
+                        .putString(KEY_ACCOUNT_ID, "")
+                        .remove(KEY_PROFILE)
+                        .apply();
+                ink.pengfei.lvguo.store.Store.clearAccountData();
+                notifyListeners();
+            } else {
+                ink.pengfei.lvguo.store.Store.deleteAccountData(accountId);
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     public static void begin(Map<String, String> unused) {
@@ -153,12 +267,14 @@ public final class Session {
         CoreBridge.callQuiet("logout", null);
         synchronized (Session.class) {
             loggedIn = false;
+            activeAccountId = "";
             profile = new Profile();
             generation++;
         }
         App.prefs().edit()
                 .putBoolean(KEY_LOGGED_IN, false)
                 .putBoolean(KEY_EXPIRED, false)
+                .putString(KEY_ACCOUNT_ID, "")
                 .remove(KEY_PROFILE)
                 .apply();
         ink.pengfei.lvguo.store.Store.clearAccountData();

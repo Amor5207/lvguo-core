@@ -34,6 +34,10 @@ public final class PhoneLogin {
     }
 
     private volatile String sessionId = "";
+    private final boolean addAccount;
+
+    public PhoneLogin() { this(false); }
+    public PhoneLogin(boolean addAccount) { this.addAccount = addAccount; }
 
     public static boolean validCN(String phone) {
         return phone != null && phone.trim().matches("^1[3-9]\\d{9}$");
@@ -50,16 +54,19 @@ public final class PhoneLogin {
     }
 
     public Map<String, String> smsLogin(String phone, String code) throws Exception {
-        JSONObject res = CoreBridge.call("login.phone.login", new JSONObject()
+        JSONObject p = new JSONObject()
                 .put("sessionId", sessionId)
                 .put("phone", phone == null ? "" : phone.trim())
-                .put("code", code == null ? "" : code.trim()));
+                .put("code", code == null ? "" : code.trim());
+        if (addAccount) p.put("addAccount", true);
+        JSONObject res = CoreBridge.call("login.phone.login", p);
         return handleOutcome(res);
     }
 
     public Map<String, String> verifyMfa() throws Exception {
-        JSONObject res = CoreBridge.call("login.phone.verify", new JSONObject()
-                .put("sessionId", sessionId));
+        JSONObject p = new JSONObject().put("sessionId", sessionId);
+        if (addAccount) p.put("addAccount", true);
+        JSONObject res = CoreBridge.call("login.phone.verify", p);
         return handleOutcome(res);
     }
 

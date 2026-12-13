@@ -1965,3 +1965,20 @@ html[data-standalone="1"] #nav,html[data-standalone="1"] #topbar,html[data-stand
 /* 刷剧抽屉打开时可用宽度更窄：收紧控制栏间距并折叠弹幕设置，避免右侧按钮被抽屉遮挡 */
 #player.feed.cm-on .pbot .ctrl,#player.feed.dock-on .pbot .ctrl{gap:2px}
 #player.feed.cm-on .pbot .ctrl [data-a="dmset"],#player.feed.dock-on .pbot .ctrl [data-a="dmset"]{display:none}
+
+/* 多账号切换弹窗（PC 与 Web 共用） */
+.acct-card{width:min(420px,calc(100vw - 32px))}
+.acct-list{display:flex;flex-direction:column;gap:8px;margin:12px 0 16px;max-height:240px;overflow-y:auto}
+.acct-item{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:10px;border:1px solid var(--win-stroke);background:var(--fill-2);cursor:pointer;transition:background .15s,border-color .15s}
+.acct-item:hover{background:var(--fill-3);border-color:var(--primary)}
+.acct-item.is-active{border-color:var(--primary);background:var(--primary-soft)}
+.acct-av{position:relative;width:36px;height:36px;border-radius:50%;overflow:hidden;flex:none;background:var(--fill-3);display:inline-flex;align-items:center;justify-content:center;font-weight:700;color:var(--text-2)}
+.acct-av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.acct-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.acct-info b{font-size:13.5px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acct-info small{font-size:11.5px;color:var(--text-3)}
+.acct-tag{font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--primary);color:#fff;flex:none}
+.acct-rm{border:0;background:transparent;color:var(--text-3);font-size:12px;padding:4px 8px;border-radius:6px;cursor:pointer;flex:none}
+.acct-rm:hover{background:rgba(244,63,94,.12);color:#e11d48}
+.acct-acts{display:flex;flex-direction:column;gap:8px;margin-top:4px}
+.acct-acts .btn{width:100%;justify-content:center}

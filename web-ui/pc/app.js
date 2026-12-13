@@ -285,26 +285,135 @@
       b.innerHTML = '<span class="sb-av">' + (p.avatar ? LV.img(p.avatar, '', 120, true) : '') + '<em>' + esc((p.name || '绿')[0]) + '</em></span>' +
         '<span class="sb-meta"><b>' + esc(p.name || '红果用户') + '</b><small>' + (me.daysLeft >= 0 ? '有效期 ' + me.daysLeft + ' 天' : '已登录 · 数据同步中') + '</small></span>' +
         '<span class="sb-act danger">退出</span>';
-      b.title = (p.name || '账号') + ' · 点击退出登录';
+      b.title = (p.name || '账号') + ' · 点击切换账号或退出登录';
     } else {
       b.innerHTML = '<span class="sb-av guest">' + ic('user') + '</span>' +
         '<span class="sb-meta"><b>未登录</b><small>登录以同步数据</small></span>' +
         '<span class="sb-act primary">登录</span>';
-      b.title = '登录（可选）';
+      b.title = '登录或切换已保存账号';
     }
   }
   function closeMenu() { var m = $('.menu'); if (m) m.remove(); }
   var acctBtn = $('#acct');
-  if (acctBtn) acctBtn.onclick = function (e) {
+  if (acctBtn) acctBtn.onclick = async function (e) {
     e.stopPropagation();
-    if (!LV.loggedIn) return showLogin();
+    if (!LV.loggedIn) {
+      try {
+        var accRes = await api('/api/accounts');
+        if (accRes && Array.isArray(accRes.accounts) && accRes.accounts.length > 0) {
+          return openAccountMenu(accRes.accounts);
+        }
+      } catch (err) {}
+      return showLogin();
+    }
     logout();
   };
+  function applyAccountState(nextMe) {
+    me = nextMe && typeof nextMe === 'object' ? nextMe : { loggedIn: false };
+    LV.loggedIn = !!me.loggedIn;
+    hist = []; recentPlayback.clear(); historyLoaded = false; ++historyRequest; clearFavCache();
+    persist('me', me, 7 * 86400e3); persist('hist', [], 7 * 86400e3);
+    LV.dropCache();
+    renderAcct();
+    if (LV.loggedIn) loadHistory(true);
+    route();
+  }
+  async function openAccountMenu(prefetched) {
+    var accounts = Array.isArray(prefetched) ? prefetched : [];
+    if (!prefetched) {
+      try {
+        var r = await api('/api/accounts');
+        accounts = (r && Array.isArray(r.accounts)) ? r.accounts : [];
+      } catch (e) { accounts = []; }
+    }
+    var w = document.createElement('div'); w.className = 'cfm acct-modal';
+    function renderBody() {
+      var others = accounts.filter(function (a) { return !a.active; });
+      var listHtml = '';
+      if (accounts.length > 0) {
+        listHtml = '<div class="acct-list">' + accounts.map(function (a) {
+          var av = a.avatar ? LV.img(a.avatar, '', 96, true) : '';
+          return '<div class="acct-item' + (a.active ? ' is-active' : '') + '" data-switch="' + esc(a.id) + '">' +
+            '<span class="acct-av">' + av + '<em>' + esc((a.name || '红')[0]) + '</em></span>' +
+            '<span class="acct-info"><b>' + esc(a.name || '红果用户') + '</b><small>' + (a.active ? '当前使用中' : '点击一键切换') + '</small></span>' +
+            (a.active
+              ? '<span class="acct-tag">当前</span>'
+              : '<button type="button" class="acct-rm" data-remove="' + esc(a.id) + '" title="移除该账号">移除</button>') +
+          '</div>';
+        }).join('') + '</div>';
+      }
+      var title = LV.loggedIn ? '账号与切换' : '选择账号登录';
+      var sub = LV.loggedIn
+        ? (others.length ? '可直接点击下方已保存账号一键切换，或退出当前账号。' : '可添加并切换其他红果账号，或退出当前账号。')
+        : '选择已保存的账号一键登录，或添加新账号。';
+      w.innerHTML = '<div class="cfm-card acct-card" role="dialog" aria-modal="true">' +
+        '<h3>' + esc(title) + '</h3><p>' + esc(sub) + '</p>' + listHtml +
+        '<div class="acct-acts">' +
+          '<button type="button" class="btn primary" data-act="add">' + ic('user') + '切换其他账号（添加新号）</button>' +
+          (LV.loggedIn ? '<button type="button" class="btn danger" data-act="logout">退出当前账号</button>' : '') +
+          '<button type="button" class="btn" data-act="close">取消</button>' +
+        '</div></div>';
+    }
+    renderBody();
+    (document.fullscreenElement || document.body).appendChild(w);
+    requestAnimationFrame(function () { w.classList.add('on'); });
+    var done = false;
+    function close() {
+      if (done) return; done = true;
+      document.removeEventListener('keydown', key, true);
+      window.removeEventListener('lv:nav', close); window.removeEventListener('popstate', close);
+      w.classList.remove('on'); setTimeout(function () { w.remove(); }, 200);
+    }
+    function key(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }
+    window.addEventListener('lv:nav', close); window.addEventListener('popstate', close);
+    document.addEventListener('keydown', key, true);
+    w.addEventListener('click', async function (e) {
+      if (e.target === w) return close();
+      var rm = e.target.closest('[data-remove]');
+      if (rm) {
+        e.stopPropagation();
+        var rid = rm.dataset.remove;
+        try {
+          var res = await api('/api/accounts/remove', { body: { accountId: rid } });
+          accounts = (res && Array.isArray(res.accounts)) ? res.accounts : accounts.filter(function (a) { return a.id !== rid; });
+          LV.toast('已移除账号');
+          renderBody();
+        } catch (err) { LV.toast((err && err.message) || '移除失败'); }
+        return;
+      }
+      var sw = e.target.closest('[data-switch]');
+      if (sw) {
+        var sid = sw.dataset.switch;
+        var target = accounts.find(function (a) { return a.id === sid; });
+        if (target && target.active) return close();
+        try {
+          var sres = await api('/api/accounts/switch', { body: { accountId: sid } });
+          close();
+          LV.toast('已切换至 ' + ((sres && sres.me && sres.me.profile && sres.me.profile.name) || (target && target.name) || '新账号'));
+          applyAccountState(sres && sres.me ? sres.me : { loggedIn: true });
+        } catch (err) { LV.toast((err && err.message) || '切换账号失败'); }
+        return;
+      }
+      var act = e.target.closest('[data-act]');
+      if (!act) return;
+      var k = act.dataset.act;
+      if (k === 'close') return close();
+      if (k === 'add') {
+        close();
+        showLogin(null, { addAccount: true });
+        return;
+      }
+      if (k === 'logout') {
+        close();
+        if (!(await confirmBox('退出当前账号？', '仅退出当前登录账号，其它已保存账号仍会保留。', '退出当前账号', true))) return;
+        try { await api('/api/logout', { body: {} }); } catch (err) {}
+        applyAccountState({ loggedIn: false });
+        LV.toast('已退出当前账号');
+      }
+    });
+  }
   async function logout() {
-    if (!(await confirmBox('退出登录？', '退出后需重新登录红果账号。', '退出登录', true))) return;
-    try { await api('/api/logout', { body: {} }); } catch (e) {}
-    persist('me', { loggedIn: false }, 7 * 86400e3); persist('hist', [], 7 * 86400e3);
-    location.reload();
+    return openAccountMenu();
   }
   document.addEventListener('keydown', function (e) {
     if (isStandalonePlay()) return;
@@ -5302,7 +5411,7 @@
       if (previousUID !== (me.profile && me.profile.uid)) { hist = []; recentPlayback.clear(); historyLoaded = false; ++historyRequest; clearFavCache(); }
       LV.loggedIn = !!me.loggedIn; persist('me', me, 7 * 86400e3); LV.dropCache(); renderAcct(); loadHistory();
       if (then) then(); else route();
-    }, function () { cleanHost(); closeLoginFn = null; });
+    }, function () { cleanHost(); closeLoginFn = null; }, { addAccount: !!(opts && opts.addAccount) });
     var mode = (opts && opts.from) || (PL ? 'center' : '');
     var lg = $('.login', host), pn = $('.login .panel', host);
     if (mode === 'center') {

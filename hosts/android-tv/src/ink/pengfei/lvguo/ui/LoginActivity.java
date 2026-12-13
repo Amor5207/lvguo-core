@@ -24,7 +24,9 @@ import ink.pengfei.lvguo.ui.widget.RoundFrame;
  * 左侧文案，右侧红果 App 扫码二维码（约 60 秒刷新一次），轮询确认状态。
  */
 public class LoginActivity extends Activity {
+    public static final String EXTRA_ADD_ACCOUNT = "add_account";
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private boolean addAccount;
     private QrLogin login;
     private ImageView qrImage;
     private TextView hint;
@@ -44,13 +46,15 @@ public class LoginActivity extends Activity {
     private boolean startupFrameDrawn;
     private boolean compactLayout, narrowLayout;
     private long codeSentAt;
-    private final ink.pengfei.lvguo.net.PhoneLogin account = new ink.pengfei.lvguo.net.PhoneLogin();
+    private ink.pengfei.lvguo.net.PhoneLogin account;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         if (ink.pengfei.lvguo.care.RestMode.enforce(this)){ink.pengfei.lvguo.ui.StartupGate.drawn();return;}   // 强制休息时段内：直接进休息页
+        addAccount = getIntent() != null && getIntent().getBooleanExtra(EXTRA_ADD_ACCOUNT, false);
+        account = new ink.pengfei.lvguo.net.PhoneLogin(addAccount);
         // 已登录直接进主界面，不先建一遍登录页（启动 Activity 每次冷启动都会经过这里）
-        if (Session.loggedIn()) { finishToApp(); return; }
+        if (!addAccount && Session.loggedIn()) { finishToApp(); return; }
         Ui.adaptScreen(this);
         Ui.applyTheme(this);
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Ui.BG));
@@ -126,7 +130,7 @@ public class LoginActivity extends Activity {
         bl.setMargins(Ui.dp(this, sidePad), Ui.dp(this, topPad), 0, 0);
         root.addView(brand, bl);
 
-        skipBtn = Ui.action(this, "暂不登录", -1, false);
+        skipBtn = Ui.action(this, addAccount ? "取消" : "暂不登录", -1, false);
         skipBtn.setTextSize(narrow ? 12.5f : 14);
         skipBtn.setMinHeight(Ui.dp(this, narrow ? 34 : 42));
         Ui.padding(skipBtn, narrow ? 12 : 18, 0, narrow ? 12 : 18, 0);
@@ -143,9 +147,9 @@ public class LoginActivity extends Activity {
 
         // 左侧：标题 + 模式切换 + 三步说明
         LinearLayout left = Ui.column(this);
-        boolean expired = ink.pengfei.lvguo.net.Session.wasExpired();
+        boolean expired = !addAccount && ink.pengfei.lvguo.net.Session.wasExpired();
         loginExpired = expired;
-        TextView title = Ui.text(this, expired ? "请重新扫码登录" : "用红果 App 扫码登录",
+        TextView title = Ui.text(this, addAccount ? "添加新账号 · 扫码登录" : (expired ? "请重新扫码登录" : "用红果 App 扫码登录"),
                 narrow ? 19 : compact ? 23 : 28, Ui.TEXT, true);
         loginTitle = title;
         if (expired) {
@@ -159,11 +163,11 @@ public class LoginActivity extends Activity {
             titleRow.addView(notice, nl);
             left.addView(titleRow);
         } else left.addView(title);
-        TextView desc = Ui.text(this, expired ? "登录已失效，请重新登录。"
-                : "", narrow ? 12.5f : compact ? 14 : 15, Ui.TEXT_2, false);
+        TextView desc = Ui.text(this, addAccount ? "登录成功后将自动切换为新账号，原账号仍会保留。"
+                : (expired ? "登录已失效，请重新登录。" : ""), narrow ? 12.5f : compact ? 14 : 15, Ui.TEXT_2, false);
         desc.setLineSpacing(Ui.dp(this, 4), 1);
         loginDesc = desc;
-        if (!expired) desc.setVisibility(View.GONE);
+        if (!expired && !addAccount) desc.setVisibility(View.GONE);
         LinearLayout.LayoutParams dl = Ui.lp(-1, -2); dl.topMargin = Ui.dp(this, 6);
         left.addView(desc, dl);
 
@@ -635,7 +639,9 @@ public class LoginActivity extends Activity {
         }
         phoneMode = phone;
         paintTabs();
-        if (loginTitle != null) loginTitle.setText(phone ? "手机号登录" : (loginExpired ? "请重新扫码登录" : "用红果 App 扫码登录"));
+        if (loginTitle != null) loginTitle.setText(addAccount
+                ? (phone ? "添加新账号 · 手机号登录" : "添加新账号 · 扫码登录")
+                : (phone ? "手机号登录" : (loginExpired ? "请重新扫码登录" : "用红果 App 扫码登录")));
         qrSide.setVisibility(phone ? View.GONE : View.VISIBLE);
         fillSteps(phone ? PHONE_STEPS : QR_STEPS);
         phoneForm.setVisibility(phone ? View.VISIBLE : View.GONE);
@@ -738,7 +744,7 @@ public class LoginActivity extends Activity {
         if (ink.pengfei.lvguo.care.RestMode.enforce(this)) return;
         if(startupFrameDrawn)ink.pengfei.lvguo.ui.StartupGate.drawn();
         active = true;
-        if (Session.loggedIn()) { finishToApp(); return; }
+        if (!addAccount && Session.loggedIn()) { finishToApp(); return; }
         if (!phoneMode) {
             if (login == null || codeExpiresAt == 0 || codeExpiresAt <= System.currentTimeMillis()) newCode();
             else { tick(); poll(generation); }   // 暂停期间轮询链已断，码还有效就接着轮询
@@ -756,7 +762,7 @@ public class LoginActivity extends Activity {
         countdownTrack.setVisibility(View.INVISIBLE);
         qrImage.setAlpha(0.25f);
         App.io().execute(() -> {
-            QrLogin session = new QrLogin();
+            QrLogin session = new QrLogin(addAccount);
             try {
                 session.start();
                 Bitmap bmp = BitmapFactory.decodeByteArray(session.image, 0, session.image.length);

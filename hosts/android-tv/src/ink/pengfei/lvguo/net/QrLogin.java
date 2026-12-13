@@ -13,8 +13,12 @@ public final class QrLogin {
     public enum State { WAITING, SCANNED, CONFIRMED, EXPIRED, CANCELED }
 
     private String token = "";
+    private final boolean addAccount;
     public byte[] image;
     public long expiresAt;
+
+    public QrLogin() { this(false); }
+    public QrLogin(boolean addAccount) { this.addAccount = addAccount; }
 
     public void start() throws Exception {
         JSONObject data = CoreBridge.call("login.qr.start", null);
@@ -27,7 +31,9 @@ public final class QrLogin {
     }
 
     public State poll() throws Exception {
-        JSONObject data = CoreBridge.call("login.qr.poll", new JSONObject().put("token", token));
+        JSONObject p = new JSONObject().put("token", token);
+        if (addAccount) p.put("addAccount", true);
+        JSONObject data = CoreBridge.call("login.qr.poll", p);
         String st = data.optString("state", "waiting").toLowerCase(java.util.Locale.US);
         switch (st) {
             case "expired": return State.EXPIRED;

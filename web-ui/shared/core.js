@@ -1038,12 +1038,13 @@
   };
 
   // ------------------------------------------------------------ 登录（扫码 / 手机号）
-  LV.mountLogin = function (host, onDone, onClose) {
+  LV.mountLogin = function (host, onDone, onClose, opts) {
+    var addAccount = !!(opts && opts.addAccount);
     var brand = (LV.caps && LV.caps.desktop) ? '绿果PC' : '绿果WEB';
     host.innerHTML = '<div class="login"><div class="panel">' + (onClose ? '<button class="lclose" aria-label="关闭">' + ic('close') + '</button>' : '') + '<img class="logo" src="' + LV.apiUrl('/shared/logo.png') + '" alt="">' +
-      '<h1>' + brand + '</h1>' +
+      '<h1>' + (addAccount ? '添加其他账号' : brand) + '</h1>' +
       '<div class="ltabs" role="tablist"><button type="button" class="on" data-ltab="qr">扫码登录</button><button type="button" data-ltab="phone">手机号登录</button></div>' +
-      '<div class="login-qr"><p>用手机红果 App 扫码登录<br>收藏与观看进度自动同步</p><div class="qr"><div class="qr-skeleton" role="status" aria-label="正在生成二维码"><svg viewBox="0 0 160 160" aria-hidden="true"><path fill-rule="evenodd" d="M12 12h42v42H12zM19 19v28h28V19zM106 12h42v42h-42zM113 19v28h28V19zM12 106h42v42H12zM19 113v28h28v-28z"/><path d="M26 26h14v14H26zM120 26h14v14h-14zM26 120h14v14H26zM66 12h8v8h-8zM80 12h8v8h-8zM66 26h8v8h-8zM80 40h8v8h-8zM66 54h8v8h-8zM94 54h8v8h-8zM66 68h8v8h-8zM80 68h8v8h-8zM94 68h8v8h-8zM108 68h8v8h-8zM122 68h8v8h-8zM136 68h8v8h-8zM66 82h8v8h-8zM94 82h8v8h-8zM122 82h8v8h-8zM66 96h8v8h-8zM80 96h8v8h-8zM94 96h8v8h-8zM108 96h8v8h-8zM136 96h8v8h-8zM66 110h8v8h-8zM80 124h8v8h-8zM94 110h8v8h-8zM108 124h8v8h-8zM122 110h8v8h-8zM136 124h8v8h-8zM66 138h8v8h-8zM94 138h8v8h-8zM108 138h8v8h-8zM136 138h8v8h-8z"/></svg></div><img alt="" hidden><div class="veil"></div></div>' +
+      '<div class="login-qr"><p>' + (addAccount ? '扫码登录新红果账号<br>不会覆盖当前已保存账号' : '用手机红果 App 扫码登录<br>收藏与观看进度自动同步') + '</p><div class="qr"><div class="qr-skeleton" role="status" aria-label="正在生成二维码"><svg viewBox="0 0 160 160" aria-hidden="true"><path fill-rule="evenodd" d="M12 12h42v42H12zM19 19v28h28V19zM106 12h42v42h-42zM113 19v28h28V19zM12 106h42v42H12zM19 113v28h28v-28z"/><path d="M26 26h14v14H26zM120 26h14v14h-14zM26 120h14v14H26zM66 12h8v8h-8zM80 12h8v8h-8zM66 26h8v8h-8zM80 40h8v8h-8zM66 54h8v8h-8zM94 54h8v8h-8zM66 68h8v8h-8zM80 68h8v8h-8zM94 68h8v8h-8zM108 68h8v8h-8zM122 68h8v8h-8zM136 68h8v8h-8zM66 82h8v8h-8zM94 82h8v8h-8zM122 82h8v8h-8zM66 96h8v8h-8zM80 96h8v8h-8zM94 96h8v8h-8zM108 96h8v8h-8zM136 96h8v8h-8zM66 110h8v8h-8zM80 124h8v8h-8zM94 110h8v8h-8zM108 124h8v8h-8zM122 110h8v8h-8zM136 124h8v8h-8zM66 138h8v8h-8zM94 138h8v8h-8zM108 138h8v8h-8zM136 138h8v8h-8z"/></svg></div><img alt="" hidden><div class="veil"></div></div>' +
       '<div class="qr-meta"><div class="count" aria-live="polite">正在生成二维码</div><button class="qr-refresh" type="button" aria-label="刷新二维码">' + ic('refresh') + '<span>刷新二维码</span></button></div></div>' +
       '<div class="login-phone" hidden><p id="lp-sub">输入红果账号绑定的手机号验证码登录</p><div id="lp-step-form" class="lform">' +
       '<input id="lp-phone" class="lfield" type="tel" inputmode="numeric" maxlength="11" autocomplete="tel" placeholder="请输入手机号">' +
@@ -1105,7 +1106,7 @@
     async function poll(gen) {
       if (!alive || gen !== generation) return;
       try {
-        var r = await LV.api('/api/login/poll');
+        var r = await LV.api('/api/login/poll' + (addAccount ? '?addAccount=1' : ''));
         if (!alive || gen !== generation) return;
         if (r.state === 'confirmed') { setHint('登录成功', true); alive = false; clearInterval(tick); setTimeout(onDone, 350); return; }
         if (r.state === 'scanned') setHint('已扫码，请在手机上确认', true);
@@ -1205,7 +1206,7 @@
       goBtn.disabled = true;
       setHint('正在登录…');
       try {
-        var r = await LV.api('/api/login/phone/login', { body: { sessionId: phoneSid, code: code } });
+        var r = await LV.api('/api/login/phone/login', { body: { sessionId: phoneSid, code: code, addAccount: addAccount } });
         await finishPhoneResult(r);
       } catch (e) {
         if (alive) setHint(e.message || '登录失败');
@@ -1219,7 +1220,7 @@
       verifyBtn.disabled = true;
       setHint('正在校验登录状态…');
       try {
-        var r = await LV.api('/api/login/phone/verify', { body: { sessionId: phoneSid } });
+        var r = await LV.api('/api/login/phone/verify', { body: { sessionId: phoneSid, addAccount: addAccount } });
         await finishPhoneResult(r);
       } catch (e) {
         if (alive) setHint(e.message || '验证失败');

@@ -226,14 +226,55 @@ public final class Store {
     /** Discard the previous account's local library without syncing deletions. */
     public static synchronized void clearAccountData() {
         for (String key : new String[]{"fav", "like", "history", "fav_pending"}) data().remove(key);
+        DELETED_HISTORY_TS.clear();
         flush();
         notifyChanged();
+    }
+
+    private static volatile String sAccountId = "default";
+
+    private static String normalizeAccountId(String id) {
+        if (id == null) return "default";
+        String trimmed = id.trim();
+        if (trimmed.isEmpty() || "default".equals(trimmed)) return "default";
+        return trimmed.replaceAll("[^A-Za-z0-9_-]", "_");
+    }
+
+    private static File fileFor(String accountId) {
+        String norm = normalizeAccountId(accountId);
+        String name = "default".equals(norm) ? "library.json" : ("library_" + norm + ".json");
+        return new File(App.ctx().getFilesDir(), name);
+    }
+
+    /** Switch the local library mirror to another account slot without losing other accounts' cache. */
+    public static synchronized void switchAccount(String accountId) {
+        String norm = normalizeAccountId(accountId);
+        synchronized (LOCK) {
+            if (norm.equals(sAccountId) && sData != null) return;
+            sAccountId = norm;
+            sData = null;
+        }
+        DELETED_HISTORY_TS.clear();
+        notifyChanged();
+    }
+
+    /** Delete the cached local library file for a removed non-default account slot. */
+    public static synchronized void deleteAccountData(String accountId) {
+        String norm = normalizeAccountId(accountId);
+        if (norm.equals(sAccountId)) {
+            clearAccountData();
+            return;
+        }
+        try {
+            File f = fileFor(norm);
+            if (f.exists()) f.delete();
+        } catch (Throwable ignored) {}
     }
 
     private Store() {}
 
     private static File file() {
-        return new File(App.ctx().getFilesDir(), "library.json");
+        return fileFor(sAccountId);
     }
 
     private static JSONObject data() {
