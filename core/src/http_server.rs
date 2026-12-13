@@ -729,8 +729,9 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
             let enc_def: String =
                 form_urlencoded::byte_serialize(picked.definition.as_bytes()).collect();
             let online_suffix = if online { "&online=1" } else { "" };
-            core.media_server
-                .prefetch(vid.clone(), picked.definition.clone(), core.rt.handle());
+            if let Some(ref ms) = core.media_server {
+                ms.prefetch(vid.clone(), picked.definition.clone(), core.rt.handle());
+            }
             Ok((
                 200,
                 json!({
@@ -999,8 +1000,11 @@ async fn handle_media(stream: &mut TcpStream, req: &HttpRequest, core: &Arc<AppC
     }
 
     let q_pref = q_map.get("q").map(|s| s.as_str()).unwrap_or("");
-    if let Err(e) = core
-        .media_server
+    let Some(ref ms) = core.media_server else {
+        write_json(stream, 503, &json!({ "error": "本地流式媒体服务已通过配置禁用" }), "").await;
+        return;
+    };
+    if let Err(e) = ms
         .stream_range(vid, q_pref, range_hdr, is_head, stream)
         .await
     {

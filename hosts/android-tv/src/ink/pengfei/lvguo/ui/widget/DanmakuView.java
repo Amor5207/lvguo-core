@@ -34,6 +34,8 @@ public class DanmakuView extends View {
     public static final String[] DENSITY_LABELS = {"少", "正常", "多", "不限"};
     public static final float[] AREAS = {0.25f, 0.50f, 0.75f, 1.0f};
     public static final String[] AREA_LABELS = {"1/4 屏", "半屏", "3/4 屏", "全屏"};
+    public static final int[] MERGE_THRESHOLDS = {0, 2, 3, 5, 10};
+    public static final String[] MERGE_LABELS = {"关闭", "×2 起", "×3 起", "×5 起", "×10 起"};
     private static final int[] DENSITY_CAPS = {12, 32, 64, 180};
     private static final long[] DENSITY_COOLDOWN_MS = {180L, 0L, 0L, 0L};
     private static final int MAX_DRAIN_PER_FRAME = 4;
@@ -139,6 +141,8 @@ public class DanmakuView extends View {
     public static int alphaIndex() { return clamp(App.prefs().getInt("dm_alpha", 2), ALPHAS.length); }
     public static int densityIndex() { return clamp(App.prefs().getInt("dm_density", 1), DENSITY_LABELS.length); }
     public static int areaIndex() { return clamp(App.prefs().getInt("dm_area", 1), AREAS.length); }
+    public static int mergeIndex() { return clamp(App.prefs().getInt("dm_merge", 1), MERGE_LABELS.length); }
+    public static int mergeThreshold() { return MERGE_THRESHOLDS[mergeIndex()]; }
     private static int clamp(int v, int n) { return Math.max(0, Math.min(n - 1, v)); }
 
     public void applySettings() {

@@ -39,10 +39,27 @@
 | `suggestWebTimeoutMs` | int | `1500` | `300..=10000` | 搜索联想中官网公开接口的独立超时时间（毫秒），超时自动降级到 App 签名源，避免拖慢整体响应。 |
 | `suggestCacheTtlSecs` | int | `120` | `0..=3600` | 搜索联想结果内存缓存有效期（秒）；`0` 表示禁用缓存。 |
 | `danmakuCacheTtlSecs` | int | `600` | `0..=3600` | 弹幕内存缓存有效期（秒）；`0` 表示禁用缓存。 |
+| `detailCacheTtlSecs` | int | `600` | `0..=3600` | 详情 / 季列表 / 演员表 / 创作者信息内存缓存有效期（秒）；`0` 表示禁用缓存。 |
+| `feedCacheTtlSecs` | int | `180` | `0..=3600` | 推荐流分页内存缓存有效期（秒）；`0` 表示禁用缓存。 |
+| `channelsCacheTtlSecs` | int | `1800` | `0..=86400` | 频道列表内存缓存有效期（秒）；`0` 表示禁用缓存。 |
 | `fastDns` | string | 未覆盖（走环境变量/默认） | `"auto"` / `"on"` / `"off"` | 初始化时直接覆盖 FastDNS 并发竞速模式（等价于启动后调用 `dns.config`）。 |
+| `fastDnsServers` | string[] | 内置国内+国际梯队 | `["223.5.5.5:53", ...]` | 自定义 FastDNS 上游 DNS 服务器列表（省略端口默认 `:53`）；命中失败时自动回退内置梯队。 |
 | `httpTimeoutSecs` | int | `30` | `5..=120` | 上游 HTTP 客户端单次请求超时时间（秒）。 |
 | `proxyUrl` | string | `""`（直连） | HTTP / SOCKS 代理 URL | 为上游请求配置统一代理（例如 `"http://127.0.0.1:7890"`），留空直连。 |
+| `mediaServerEnabled` | bool | `true` | `true` / `false` | 是否启动本地流式解密媒体代理服务；纯接口或自解密宿主可设为 `false` 省端口与线程。 |
+| `mediaServerBind` | string | `"127.0.0.1:0"` | `host:port` | 本地流式媒体服务监听地址（如 `"127.0.0.1:18080"` 或 `"0.0.0.0:18080"`）。 |
 | `mediaMetaTtlSecs` | int | `90` | `10..=600` | 本地流式解密媒体服务的元信息缓存有效期（秒）。 |
+| `mediaMetaMaxEntries` | int | `16` | `4..=128` | 本地流式媒体服务索引缓存最大条目数（低内存设备可调小，预热多集可调大）。 |
+| `mediaConnectTimeoutSecs` | int | `10` | `3..=60` | 流式媒体上游连接超时时间（秒）。 |
+| `mediaChunkTimeoutSecs` | int | `25` | `5..=120` | 流式媒体单块读取超时时间（秒），海外弱网环境可适当放宽。 |
+| `danmakuMaxPages` | int | `40` | `1..=100` | 单集弹幕最大翻页次数。 |
+| `danmakuMaxItems` | int | `10000` | `50..=50000` | 单集弹幕最大返回条数上限。 |
+| `downloadDir` | string | 数据目录下默认路径 | 本地目录路径 | 默认下载保存目录。 |
+| `downloadConcurrency` | int | `2` | `1..=8` | 默认同时下载任务数上限。 |
+| `downloadThreadsPerTask` | int | `4` | `1..=16` | 默认单任务并发分片线程数。 |
+| `downloadTimeoutSecs` | int | `60` | `10..=300` | 下载器单次 HTTP 请求超时时间（秒）。 |
+| `defaultCountryCode` | string | `"+86"` | `"+<1-4位数字>"` | 手机号登录未填国际区号时的默认国码（海外发行版可设为 `"+886"` / `"+852"` / `"+65"` 等）。 |
+| `updateBaseUrl` | string | 留空（走默认/独立 URL） | `https://update.example.com` | **自建统一更新服务基址**：自动推导 Core 自更新（`/api/v1/core/check`）与客户端更新（`/api/v1/desktop/check`）并启用 `custom` 渠道，完全不访问官方更新服务器。Android TV 宿主亦可通过 `AndroidManifest.xml` 的 `lvguo.update.base` 统一配置。 |
 | `deviceProfile` | object | 内置稳定基线 | 局部字段覆盖 | 覆盖设备注册与签名使用的设备画像，仅填写需要替换的字段即可（支持 `versionCode`、`versionName`、`deviceBrand`、`deviceManufacturer`、`deviceType`、`osVersion`、`osApi`、`channel`、`resolution`、`dpi`、`romVersion`、`ua`）。 |
 
 初始化 JSON 示例：
@@ -96,6 +113,7 @@
 | Action | 参数 | 返回说明 |
 | --- | --- | --- |
 | `core.info` | `{}` | 返回 `version`、`abiVersion`、`target`、`mediaBaseUrl`、`dataDir`、`capabilities`、`options`、`supportedOptions`、`multiAccount` |
+| `core.set_options` | `{"detailCacheTtlSecs": 60, "updateBaseUrl": "https://..."}` | 运行时动态更新 `CoreOptions` 与更新渠道，返回 `{ok, options, appliedLive, requiresRestart}` |
 | `dns.config` | `{"mode":"auto|on|off","clearCache":false}` | 读取/切换快速 DNS 并发竞速模式并可选清缓存（`auto` 在 Android/鸿蒙默认启用） |
 | `dns.probe` | `{"host":"api5-normal-sinfonlinea.fqnovel.com"}` | 并发 DNS 解析并对多 IPv4 节点执行 TCP 443 延迟测速排序 |
 

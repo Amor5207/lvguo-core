@@ -94,7 +94,7 @@ pub extern "C" fn lvguo_init(config_json_ptr: *const c_char) -> *mut c_char {
             "version": CORE_VERSION,
             "abiVersion": CORE_ABI_VERSION,
             "target": config::current_target_id(),
-            "mediaBaseUrl": c.media_server.base_url(),
+            "mediaBaseUrl": c.media_base_url(),
             "dataDir": c.data_dir.to_string_lossy(),
         }))),
         Err(e) => to_c_ptr(err_json(&e)),
@@ -240,7 +240,9 @@ pub extern "C" fn lvguo_shutdown() {
 #[no_mangle]
 pub extern "C" fn lvguo_media_revive() {
     if let Ok(c) = current_core() {
-        c.media_server.revive();
+        if let Some(ref ms) = c.media_server {
+            ms.revive();
+        }
     }
 }
 

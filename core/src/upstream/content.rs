@@ -311,7 +311,7 @@ pub struct Content {
     pub http: Client,
     pub devices: Arc<DeviceStore>,
     cfg: PlaybackConfig,
-    options: CoreOptions,
+    options: std::sync::RwLock<CoreOptions>,
     cache: Mutex<HashMap<String, CacheItem>>,
     selector: Mutex<Option<Value>>,
     playback_identity: tokio::sync::Mutex<Option<(MiniReelDevice, Instant)>>,
@@ -342,7 +342,7 @@ impl Content {
             http,
             devices,
             cfg,
-            options,
+            options: std::sync::RwLock::new(options),
             cache: Mutex::new(HashMap::new()),
             selector: Mutex::new(None),
             playback_identity: tokio::sync::Mutex::new(None),
@@ -379,7 +379,20 @@ impl Content {
         None
     }
 
+    fn opts(&self) -> CoreOptions {
+        self.options.read().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    pub fn update_options(&self, next: CoreOptions) {
+        if let Ok(mut g) = self.options.write() {
+            *g = next;
+        }
+    }
+
     fn put_cached(&self, key: String, val: CacheVal, ttl: Duration) {
+        if ttl.is_zero() {
+            return;
+        }
         let mut g = self.cache.lock().unwrap();
         if g.len() > 1500 {
             g.retain(|_, v| v.at.elapsed() <= v.ttl);
@@ -700,7 +713,11 @@ impl Content {
         let p = self.page(cookie, "all", board, "", offset, session).await?;
         if !p.items.is_empty() {
             if let Some(k) = cache_key {
-                self.put_cached(k, CacheVal::Page(p.clone()), Duration::from_secs(180));
+                self.put_cached(
+                    k,
+                    CacheVal::Page(p.clone()),
+                    Duration::from_secs(self.opts().effective_feed_cache_ttl_secs()),
+                );
             }
         }
         Ok(p)
@@ -744,7 +761,11 @@ impl Content {
                 });
             }
         }
-        self.put_cached(key, CacheVal::Channels(out.clone()), Duration::from_secs(1800));
+        self.put_cached(
+            key,
+            CacheVal::Channels(out.clone()),
+            Duration::from_secs(self.opts().effective_channels_cache_ttl_secs()),
+        );
         out
     }
 
@@ -986,7 +1007,7 @@ impl Content {
         max_rounds: Option<usize>,
     ) -> Result<Page, String> {
         let rounds = max_rounds
-            .unwrap_or_else(|| self.options.effective_category_max_rounds())
+            .unwrap_or_else(|| self.opts().effective_category_max_rounds())
             .clamp(1, 8);
         let typ = if typ.is_empty() { "all" } else { typ };
         let opts = self.category_options(cookie, typ).await?;
@@ -1238,7 +1259,11 @@ impl Content {
             season_index: season_number_from_vd(vd, &title),
             album_id,
         };
-        self.put_cached(cache_key, CacheVal::Detail(Box::new(d.clone())), Duration::from_secs(600));
+        self.put_cached(
+            cache_key,
+            CacheVal::Detail(Box::new(d.clone())),
+            Duration::from_secs(self.opts().effective_detail_cache_ttl_secs()),
+        );
         Ok(d)
     }
 
@@ -1306,7 +1331,11 @@ impl Content {
                 push_arr(v, k);
             }
         }
-        self.put_cached(cache_key, CacheVal::Cast(out.clone()), Duration::from_secs(600));
+        self.put_cached(
+            cache_key,
+            CacheVal::Cast(out.clone()),
+            Duration::from_secs(self.opts().effective_detail_cache_ttl_secs()),
+        );
         Ok(out)
     }
 
@@ -1329,7 +1358,11 @@ impl Content {
         } else {
             m["data"].clone()
         };
-        self.put_cached(cache_key, CacheVal::Json(info.clone()), Duration::from_secs(600));
+        self.put_cached(
+            cache_key,
+            CacheVal::Json(info.clone()),
+            Duration::from_secs(self.opts().effective_detail_cache_ttl_secs()),
+        );
         Ok(info)
     }
 
@@ -1482,7 +1515,7 @@ impl Content {
                     self.put_cached(
                         format!("seasons_quick:{}", cur.album_id),
                         CacheVal::Seasons(out.clone()),
-                        Duration::from_secs(600),
+                        Duration::from_secs(self.opts().effective_detail_cache_ttl_secs()),
                     );
                     return Ok(mark_current_season(out, series_id));
                 }
@@ -1543,7 +1576,7 @@ impl Content {
         self.put_cached(
             format!("seasons:{}", cur.album_id),
             CacheVal::Seasons(out.clone()),
-            Duration::from_secs(600),
+            Duration::from_secs(self.opts().effective_detail_cache_ttl_secs()),
         );
         Ok(mark_current_season(out, series_id))
     }
@@ -2106,7 +2139,11 @@ impl Content {
         let mut last_end: i64 = 0;
         let mut empty_streak = 0usize;
 
-        for page_idx in 0..DANMAKU_MAX_PAGES {
+        let dm_opts = self.opts();
+        let max_pages = dm_opts.effective_danmaku_max_pages();
+        let max_items = dm_opts.effective_danmaku_max_items();
+
+        for page_idx in 0..max_pages {
             let page = self
                 .danmaku_page_with_device(
                     dev,
@@ -2137,14 +2174,14 @@ impl Content {
                 // 单设备内保留官方返回的全部条目，不做内容或 ID 去重
                 for it in page.items {
                     all_items.push(it);
-                    if all_items.len() >= DANMAKU_MAX_ITEMS {
+                    if all_items.len() >= max_items {
                         break;
                     }
                 }
             }
             if !page.has_more
                 || page.cursor.is_empty()
-                || all_items.len() >= DANMAKU_MAX_ITEMS
+                || all_items.len() >= max_items
                 || empty_streak >= DANMAKU_MAX_EMPTY_PAGES
             {
                 break;
@@ -2406,7 +2443,7 @@ impl Content {
     }
 
     fn get_cached_danmaku(&self, key: &str) -> Option<DanmakuPage> {
-        let ttl_secs = self.options.effective_danmaku_cache_ttl_secs();
+        let ttl_secs = self.opts().effective_danmaku_cache_ttl_secs();
         if ttl_secs == 0 {
             return None;
         }
@@ -2422,7 +2459,7 @@ impl Content {
     }
 
     fn put_cached_danmaku(&self, key: String, page: DanmakuPage) {
-        let ttl_secs = self.options.effective_danmaku_cache_ttl_secs();
+        let ttl_secs = self.opts().effective_danmaku_cache_ttl_secs();
         if ttl_secs == 0 {
             return;
         }
@@ -2918,9 +2955,10 @@ impl Content {
         if query.is_empty() || query.chars().count() > 50 {
             return SuggestResult::default();
         }
-        let mode = mode_override.unwrap_or(self.options.suggest_mode);
+        let cur_opts = self.opts();
+        let mode = mode_override.unwrap_or(cur_opts.suggest_mode);
         let max_series = limit_override.unwrap_or(20).clamp(1, 30);
-        let ttl_secs = self.options.effective_suggest_cache_ttl_secs();
+        let ttl_secs = cur_opts.effective_suggest_cache_ttl_secs();
         let cache_key = format!("{}|{}|{}", query.to_lowercase(), match mode {
             SuggestMode::Fused => "f",
             SuggestMode::App => "a",
@@ -3107,7 +3145,7 @@ impl Content {
             .header("Accept-Language", "zh-CN,zh;q=0.9")
             .header("Referer", "https://hongguoduanju.com/")
             .timeout(Duration::from_millis(
-                self.options.effective_suggest_web_timeout_ms(),
+                self.opts().effective_suggest_web_timeout_ms(),
             ));
 
         let resp = match req.send().await {
@@ -4672,7 +4710,6 @@ fn _unused_content_keep() {
 
 const DANMAKU_FALLBACK_DURATION_MS: i64 = 60 * 60 * 1000;
 const DANMAKU_MAX_DURATION_MS: i64 = 24 * 60 * 60 * 1000;
-const DANMAKU_MAX_PAGES: usize = 40;
 const DANMAKU_MAX_ITEMS: usize = 10_000;
 const DANMAKU_MAX_EMPTY_PAGES: usize = 5;
 const DANMAKU_POOL_SIZE: usize = 3;

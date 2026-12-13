@@ -40,7 +40,20 @@ public final class PhoneLogin {
     public PhoneLogin(boolean addAccount) { this.addAccount = addAccount; }
 
     public static boolean validCN(String phone) {
-        return phone != null && phone.trim().matches("^1[3-9]\\d{9}$");
+        return validPhone(phone);
+    }
+
+    /** 校验中国大陆 11 位手机号或带 `+` 国码的国际号码（7~15 位数字）。 */
+    public static boolean validPhone(String phone) {
+        if (phone == null) return false;
+        String t = phone.trim();
+        if (t.startsWith("+") || t.startsWith("00")) {
+            String digits = t.replaceAll("[^0-9]", "");
+            if (t.startsWith("00")) digits = digits.replaceFirst("^0+", "");
+            if (digits.startsWith("86")) return digits.matches("^861[3-9]\\d{9}$");
+            return digits.length() >= 7 && digits.length() <= 15 && !digits.startsWith("0");
+        }
+        return t.matches("^1[3-9]\\d{9}$");
     }
 
     /** 预热底层设备注册态（已在 Core 初始化时完成，保持异步调用兼容）。 */

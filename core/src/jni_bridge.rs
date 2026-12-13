@@ -59,7 +59,7 @@ pub extern "system" fn Java_ink_pengfei_lvguo_core_CoreBridge_nativeInit(
                 "version": CORE_VERSION,
                 "abiVersion": CORE_ABI_VERSION,
                 "target": crate::config::current_target_id(),
-                "mediaBaseUrl": c.media_server.base_url(),
+                "mediaBaseUrl": c.media_base_url(),
                 "dataDir": c.data_dir.to_string_lossy(),
             }
         }),

@@ -12,7 +12,7 @@ use crate::config::{
 };
 use crate::downloader::DownloadManager;
 use crate::models::{AddDownloadRequest, DownloadActionRequest, DownloadSettings, HostCapabilities};
-use crate::media_server::MediaServer;
+use crate::media_server::{MediaServer, MediaServerConfig};
 use crate::upstream::account::Account;
 use crate::upstream::auth::{PhoneLogin, PhoneLoginOutcome, QrSession};
 use crate::upstream::content::Content;
@@ -38,7 +38,7 @@ pub type StaticAssetLookup = Arc<dyn Fn(&str) -> Option<(&'static str, Vec<u8>)>
 pub struct AppCore {
     pub rt: Runtime,
     pub data_dir: PathBuf,
-    pub options: CoreOptions,
+    pub options: std::sync::RwLock<CoreOptions>,
     pub http: Client,
     pub devices: Arc<DeviceStore>,
     isolate_sessions: bool,
@@ -47,7 +47,7 @@ pub struct AppCore {
     pub vault: Arc<AccountVault>,
     pub content: Arc<Content>,
     pub downloader: Arc<DownloadManager>,
-    pub media_server: Arc<MediaServer>,
+    pub media_server: Option<Arc<MediaServer>>,
     capabilities: Mutex<HostCapabilities>,
     native_play_hook: Mutex<Option<NativePlayHook>>,
     static_lookup: Mutex<Option<StaticAssetLookup>>,
@@ -55,7 +55,7 @@ pub struct AppCore {
     http_bind_addr: Mutex<Option<String>>,
     http_stop_tx: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
     app_version: String,
-    app_update_url: String,
+    app_update_url: std::sync::RwLock<String>,
     /// token -> (所属会话 sid, 扫码会话)。PC/TV 的 sid 为空串。
     qr_sessions: tokio::sync::Mutex<HashMap<String, (String, QrSession)>>,
     /// 登录临时 id -> (所属会话 sid, 手机号登录流程)。
@@ -188,12 +188,21 @@ pub fn init_core(cfg: CoreInitConfig) -> Result<Arc<AppCore>, String> {
         .build()
         .map_err(|e| format!("启动核心异步运行时失败: {e}"))?;
 
-    let options = cfg.options.clone();
+    let mut options = cfg.options.clone();
+    let base_from_cfg = cfg.update_base_url.trim().trim_end_matches('/').to_string();
+    if options.update_base_url.is_none()
+        && (base_from_cfg.starts_with("http://") || base_from_cfg.starts_with("https://"))
+    {
+        options.update_base_url = Some(base_from_cfg);
+    }
     crate::cenc::set_hevc_level_patch_mode(options.hevc_level_patch);
     if let Some(ref dns_mode) = options.fast_dns {
         if !dns_mode.trim().is_empty() {
             crate::fast_dns::set_mode(dns_mode);
         }
+    }
+    if let Some(ref dns_srvs) = options.fast_dns_servers {
+        crate::fast_dns::set_custom_servers(Some(dns_srvs));
     }
 
     let http = build_http_client_with_proxy(
@@ -221,7 +230,32 @@ pub fn init_core(cfg: CoreInitConfig) -> Result<Arc<AppCore>, String> {
         http.clone(),
         playback_config.device_profile.clone(),
     ));
-    let updater = CoreUpdater::new(&data_dir, http.clone(), cfg.update_mode, &cfg.custom_update_url);
+    let resolved_base = options.effective_update_base_url();
+    let effective_custom_update_url = if !cfg.custom_update_url.trim().is_empty() {
+        cfg.custom_update_url.trim().to_string()
+    } else if let Some(ref base) = resolved_base {
+        format!("{base}/api/v1/core/check")
+    } else {
+        String::new()
+    };
+    let effective_app_update_url = if !cfg.app_update_url.trim().is_empty() {
+        cfg.app_update_url.trim().to_string()
+    } else if let Some(ref base) = resolved_base {
+        format!("{base}/api/v1/desktop/check")
+    } else {
+        String::new()
+    };
+    let effective_update_mode = match cfg.update_mode {
+        Some(m) => Some(m),
+        None if !effective_custom_update_url.is_empty() => Some(UpdateChannelMode::Custom),
+        None => None,
+    };
+    let updater = CoreUpdater::new(
+        &data_dir,
+        http.clone(),
+        effective_update_mode,
+        &effective_custom_update_url,
+    );
     updater.start_background(rt.handle());
 
     let vault = AccountVault::new(data_dir.clone(), http.clone(), devices.clone());
@@ -231,18 +265,36 @@ pub fn init_core(cfg: CoreInitConfig) -> Result<Arc<AppCore>, String> {
         playback_config,
         options.clone(),
     );
-    let downloader = DownloadManager::new_with_mode(
+    let downloader = DownloadManager::new_with_options(
         data_dir.clone(),
         content.clone(),
         rt.handle(),
         cfg.host_kind != "web",
+        options.effective_download_timeout_secs(),
+        options.download_dir.as_deref(),
+        options.download_concurrency,
+        options.download_threads_per_task,
     );
-    let media_server = MediaServer::start_with_ttl(
-        content.clone(),
-        http.clone(),
-        rt.handle(),
-        std::time::Duration::from_secs(options.effective_media_meta_ttl_secs()),
-    )?;
+    let media_server = if options.effective_media_server_enabled() {
+        Some(MediaServer::start_with_config(
+            content.clone(),
+            http.clone(),
+            rt.handle(),
+            MediaServerConfig {
+                bind_addr: options.effective_media_server_bind().to_string(),
+                meta_ttl: std::time::Duration::from_secs(options.effective_media_meta_ttl_secs()),
+                max_meta_entries: options.effective_media_meta_max_entries(),
+                connect_timeout: std::time::Duration::from_secs(
+                    options.effective_media_connect_timeout_secs(),
+                ),
+                chunk_timeout: std::time::Duration::from_secs(
+                    options.effective_media_chunk_timeout_secs(),
+                ),
+            },
+        )?)
+    } else {
+        None
+    };
 
     let mut caps = HostCapabilities {
         core_version: CORE_VERSION.to_string(),
@@ -258,7 +310,7 @@ pub fn init_core(cfg: CoreInitConfig) -> Result<Arc<AppCore>, String> {
     let core = Arc::new(AppCore {
         rt,
         data_dir,
-        options,
+        options: std::sync::RwLock::new(options),
         http,
         devices,
         isolate_sessions,
@@ -279,7 +331,7 @@ pub fn init_core(cfg: CoreInitConfig) -> Result<Arc<AppCore>, String> {
         } else {
             cfg.app_version.trim().to_string()
         },
-        app_update_url: cfg.app_update_url.trim().to_string(),
+        app_update_url: std::sync::RwLock::new(effective_app_update_url),
         qr_sessions: tokio::sync::Mutex::new(HashMap::new()),
         phone_sessions: tokio::sync::Mutex::new(HashMap::new()),
         last_heartbeat_at: Mutex::new(0),
@@ -312,7 +364,9 @@ pub fn shutdown_core() {
         if let Some(tx) = c.http_stop_tx.lock().unwrap().take() {
             let _ = tx.send(true);
         }
-        c.media_server.shutdown();
+        if let Some(ref ms) = c.media_server {
+            ms.shutdown();
+        }
         c.downloader.shutdown();
         if let Ok(core) = Arc::try_unwrap(c) {
             core.rt.shutdown_timeout(std::time::Duration::from_millis(250));
@@ -325,6 +379,109 @@ fn cookie_of(user: &UserJar) -> String {
 }
 
 impl AppCore {
+    pub fn current_options(&self) -> CoreOptions {
+        self.options.read().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    pub fn media_base_url(&self) -> String {
+        self.media_server
+            .as_ref()
+            .map(|m| m.base_url())
+            .unwrap_or_default()
+    }
+
+    pub fn media_url(&self, vid: &str, quality: &str) -> String {
+        self.media_server
+            .as_ref()
+            .map(|m| m.media_url(vid, quality))
+            .unwrap_or_default()
+    }
+
+    fn act_set_options(&self, params: &Value) -> Result<Value, String> {
+        let patch = params.get("options").unwrap_or(params);
+        let (mut applied_live, requires_restart, next_opts) = {
+            let mut g = self
+                .options
+                .write()
+                .map_err(|_| "配置锁异常".to_string())?;
+            let (live, restart) = g.apply_patch(patch);
+            (live, restart, g.clone())
+        };
+
+        crate::cenc::set_hevc_level_patch_mode(next_opts.hevc_level_patch);
+        if let Some(ref dns_mode) = next_opts.fast_dns {
+            if !dns_mode.trim().is_empty() {
+                crate::fast_dns::set_mode(dns_mode);
+            }
+        }
+        if patch.get("fastDnsServers").is_some() {
+            crate::fast_dns::set_custom_servers(next_opts.fast_dns_servers.as_deref());
+        }
+        self.content.update_options(next_opts.clone());
+        if let Some(ref ms) = self.media_server {
+            ms.update_policy(
+                std::time::Duration::from_secs(next_opts.effective_media_meta_ttl_secs()),
+                next_opts.effective_media_meta_max_entries(),
+                std::time::Duration::from_secs(next_opts.effective_media_chunk_timeout_secs()),
+                self.rt.handle(),
+            );
+        }
+        if patch.get("downloadDir").is_some()
+            || patch.get("downloadConcurrency").is_some()
+            || patch.get("downloadThreadsPerTask").is_some()
+        {
+            self.downloader.apply_runtime_options(
+                next_opts.download_dir.as_deref(),
+                next_opts.download_concurrency,
+                next_opts.download_threads_per_task,
+                self.rt.handle(),
+            );
+        }
+
+        // 支持在 core.set_options 中一并切换自建更新服务基址 / 单独地址
+        if let Some(base) = next_opts.effective_update_base_url() {
+            if patch.get("updateBaseUrl").is_some() {
+                let core_url = format!("{base}/api/v1/core/check");
+                let app_url = format!("{base}/api/v1/desktop/check");
+                let _ = self.updater.set_channel(UpdateChannelMode::Custom, Some(&core_url));
+                if let Ok(mut u) = self.app_update_url.write() {
+                    *u = app_url;
+                }
+            }
+        } else if patch.get("updateBaseUrl").is_some() {
+            let _ = self.updater.set_channel(UpdateChannelMode::Default, None);
+            if let Ok(mut u) = self.app_update_url.write() {
+                u.clear();
+            }
+        }
+        if let Some(app_url) = patch.get("appUpdateUrl").and_then(|v| v.as_str()) {
+            if let Ok(mut u) = self.app_update_url.write() {
+                *u = app_url.trim().to_string();
+            }
+            applied_live.push("appUpdateUrl".into());
+        }
+        if let Some(mode_str) = patch.get("updateMode").and_then(|v| v.as_str()) {
+            let mode = match mode_str.trim().to_ascii_lowercase().as_str() {
+                "custom" => UpdateChannelMode::Custom,
+                "disabled" => UpdateChannelMode::Disabled,
+                _ => UpdateChannelMode::Default,
+            };
+            let custom_url = patch.get("customUpdateUrl").and_then(|v| v.as_str());
+            let _ = self.updater.set_channel(mode, custom_url);
+            applied_live.push("updateMode".into());
+        } else if let Some(custom_url) = patch.get("customUpdateUrl").and_then(|v| v.as_str()) {
+            let _ = self.updater.set_channel(UpdateChannelMode::Custom, Some(custom_url));
+            applied_live.push("customUpdateUrl".into());
+        }
+
+        Ok(json!({
+            "ok": true,
+            "options": next_opts,
+            "appliedLive": applied_live,
+            "requiresRestart": requires_restart,
+        }))
+    }
+
     /// 读取宿主运行能力描述。
     pub fn capabilities(&self) -> HostCapabilities {
         let mut caps = self.capabilities.lock().unwrap().clone();
@@ -506,13 +663,14 @@ impl AppCore {
                 "abiVersion": CORE_ABI_VERSION,
                 "target": crate::config::current_target_id(),
                 "appVersion": self.app_version,
-                "mediaBaseUrl": self.media_server.base_url(),
+                "mediaBaseUrl": self.media_base_url(),
                 "dataDir": if self.isolate_sessions { String::new() } else { self.data_dir.to_string_lossy().into_owned() },
                 "capabilities": self.capabilities(),
-                "options": self.options,
+                "options": self.current_options(),
                 "supportedOptions": CoreOptions::SUPPORTED_OPTION_NAMES,
                 "multiAccount": true,
             })),
+            "core.set_options" | "core.options.set" => self.act_set_options(&params),
 
             // ---------------- 账号与多账号管理（无强制登录门槛） ----------------
             "me" => self.act_me(vault, &slot_id, &acct).await,
@@ -602,8 +760,9 @@ impl AppCore {
                     ver_arg.as_str()
                 };
                 let url_arg = pstr(&params, "url");
+                let stored_url = self.app_update_url.read().map(|g| g.clone()).unwrap_or_default();
                 let url = if url_arg.is_empty() {
-                    self.app_update_url.as_str()
+                    stored_url.as_str()
                 } else {
                     url_arg.as_str()
                 };
@@ -810,7 +969,11 @@ impl AppCore {
             new_id
         };
         let sess = &mut map.get_mut(&sid).unwrap().1;
-        sess.send_code(&phone).await?;
+        let default_cc = self.current_options().effective_default_country_code();
+        let normalized_phone =
+            crate::upstream::auth::normalize_phone_with_default(&phone, &default_cc)
+                .unwrap_or(phone);
+        sess.send_code(&normalized_phone).await?;
         Ok(json!({ "sessionId": sid }))
     }
 
@@ -1489,8 +1652,9 @@ impl AppCore {
         // 详情页加载完成后立即后台预热第 1 集首片与 CENC 索引，实现点击播放秒开
         if let Some(ep0) = detail.episodes.first() {
             if !ep0.vid.is_empty() {
-                self.media_server
-                    .prefetch(ep0.vid.clone(), "1080p".to_string(), self.rt.handle());
+                if let Some(ref ms) = self.media_server {
+                    ms.prefetch(ep0.vid.clone(), "1080p".to_string(), self.rt.handle());
+                }
             }
         }
         let mut out = json!({ "detail": detail });
@@ -1835,7 +1999,9 @@ impl AppCore {
         let quality = pstr(params, "q");
         let fresh = params["fresh"].as_bool().unwrap_or(false);
         if fresh {
-            self.media_server.invalidate_vid(&vid).await;
+            if let Some(ref ms) = self.media_server {
+                ms.invalidate_vid(&vid).await;
+            }
         }
         let local_file = self.downloader.get_local_path(&vid);
         if !fresh {
@@ -1845,7 +2011,7 @@ impl AppCore {
                     "definition": if quality.is_empty() { "本地" } else { quality.as_str() },
                     "width": 0,
                     "height": 0,
-                    "mediaUrl": self.media_server.media_url(&vid, &quality),
+                    "mediaUrl": self.media_url(&vid, &quality),
                     "localFile": path,
                 }));
             }
@@ -1858,10 +2024,11 @@ impl AppCore {
             .unwrap_or_else(|| quality.clone());
         let width = picked.map(|g| g.width).unwrap_or(0);
         let height = picked.map(|g| g.height).unwrap_or(0);
-        let media_url = self.media_server.media_url(&vid, &active_def);
+        let media_url = self.media_url(&vid, &active_def);
         if params["prefetch"].as_bool() == Some(true) {
-            self.media_server
-                .prefetch(vid.clone(), active_def.clone(), self.rt.handle());
+            if let Some(ref ms) = self.media_server {
+                ms.prefetch(vid.clone(), active_def.clone(), self.rt.handle());
+            }
         }
         Ok(json!({
             "gears": gears,

@@ -1046,8 +1046,18 @@
       '<div class="ltabs" role="tablist"><button type="button" class="on" data-ltab="qr">扫码登录</button><button type="button" data-ltab="phone">手机号登录</button></div>' +
       '<div class="login-qr"><p>' + (addAccount ? '扫码登录新红果账号<br>不会覆盖当前已保存账号' : '用手机红果 App 扫码登录<br>收藏与观看进度自动同步') + '</p><div class="qr"><div class="qr-skeleton" role="status" aria-label="正在生成二维码"><svg viewBox="0 0 160 160" aria-hidden="true"><path fill-rule="evenodd" d="M12 12h42v42H12zM19 19v28h28V19zM106 12h42v42h-42zM113 19v28h28V19zM12 106h42v42H12zM19 113v28h28v-28z"/><path d="M26 26h14v14H26zM120 26h14v14h-14zM26 120h14v14H26zM66 12h8v8h-8zM80 12h8v8h-8zM66 26h8v8h-8zM80 40h8v8h-8zM66 54h8v8h-8zM94 54h8v8h-8zM66 68h8v8h-8zM80 68h8v8h-8zM94 68h8v8h-8zM108 68h8v8h-8zM122 68h8v8h-8zM136 68h8v8h-8zM66 82h8v8h-8zM94 82h8v8h-8zM122 82h8v8h-8zM66 96h8v8h-8zM80 96h8v8h-8zM94 96h8v8h-8zM108 96h8v8h-8zM136 96h8v8h-8zM66 110h8v8h-8zM80 124h8v8h-8zM94 110h8v8h-8zM108 124h8v8h-8zM122 110h8v8h-8zM136 124h8v8h-8zM66 138h8v8h-8zM94 138h8v8h-8zM108 138h8v8h-8zM136 138h8v8h-8z"/></svg></div><img alt="" hidden><div class="veil"></div></div>' +
       '<div class="qr-meta"><div class="count" aria-live="polite">正在生成二维码</div><button class="qr-refresh" type="button" aria-label="刷新二维码">' + ic('refresh') + '<span>刷新二维码</span></button></div></div>' +
-      '<div class="login-phone" hidden><p id="lp-sub">输入红果账号绑定的手机号验证码登录</p><div id="lp-step-form" class="lform">' +
-      '<input id="lp-phone" class="lfield" type="tel" inputmode="numeric" maxlength="11" autocomplete="tel" placeholder="请输入手机号">' +
+      '<div class="login-phone" hidden><p id="lp-sub">输入红果账号绑定的手机号验证码登录（支持搜索或手输任意国际区号）</p><div id="lp-step-form" class="lform">' +
+      '<div class="lrow"><input id="lp-cc" class="lfield" list="lp-cc-list" value="+86" maxlength="6" placeholder="+86" style="flex:0 0 auto;width:96px;padding:0 10px" aria-label="国家或地区区号">' +
+      '<datalist id="lp-cc-list">' +
+      '<option value="+86">中国大陆</option><option value="+886">中国台湾</option><option value="+852">中国香港</option><option value="+853">中国澳门</option>' +
+      '<option value="+65">新加坡</option><option value="+60">马来西亚</option><option value="+1">美国 / 加拿大</option><option value="+81">日本</option>' +
+      '<option value="+82">韩国</option><option value="+44">英国</option><option value="+61">澳大利亚</option><option value="+64">新西兰</option>' +
+      '<option value="+49">德国</option><option value="+33">法国</option><option value="+39">意大利</option><option value="+34">西班牙</option>' +
+      '<option value="+31">荷兰</option><option value="+41">瑞士</option><option value="+46">瑞典</option><option value="+7">俄罗斯</option>' +
+      '<option value="+66">泰国</option><option value="+84">越南</option><option value="+63">菲律宾</option><option value="+62">印度尼西亚</option>' +
+      '<option value="+91">印度</option><option value="+971">阿联酋</option><option value="+55">巴西</option><option value="+52">墨西哥</option>' +
+      '</datalist>' +
+      '<input id="lp-phone" class="lfield" type="tel" inputmode="tel" maxlength="18" autocomplete="tel" placeholder="请输入手机号"></div>' +
       '<div class="lrow"><input id="lp-code" class="lfield" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="短信验证码"><button id="lp-send" class="lbtn" type="button">获取验证码</button></div>' +
       '<button id="lp-go" class="lbtn primary" type="button">登录</button>' +
       '</div><div id="lp-mfa" class="lmfa" hidden><div class="lmfa-hd">短信安全验证</div><p class="lmfa-tip">请使用本机号码发送以下短信内容至指定号码，发送完成后点击确认</p><div class="lmfa-rows"><div class="lmfa-row"><span>收件号码</span><code id="lp-mfa-num"></code></div><div class="lmfa-row"><span>短信内容</span><code id="lp-mfa-content"></code></div></div><button id="lp-verify" class="lbtn primary" type="button">我已发送短信，确认登录</button><button id="lp-mfa-back" class="lbtn" type="button">返回验证码登录</button></div>' +
@@ -1055,7 +1065,7 @@
 
     var qrPane = $('.login-qr', host), phonePane = $('.login-phone', host), tabBtns = $$('[data-ltab]', host);
     var img = $('.qr img', host), skeleton = $('.qr-skeleton', host), veil = $('.veil', host), hint = $('.hint', host), count = $('.count', host), refresh = $('.qr-refresh', host);
-    var phoneSub = $('#lp-sub', host), phoneStepForm = $('#lp-step-form', host), phoneIn = $('#lp-phone', host), codeIn = $('#lp-code', host), sendBtn = $('#lp-send', host), goBtn = $('#lp-go', host), mfaBox = $('#lp-mfa', host), mfaNum = $('#lp-mfa-num', host), mfaContent = $('#lp-mfa-content', host), verifyBtn = $('#lp-verify', host), mfaBackBtn = $('#lp-mfa-back', host);
+    var phoneSub = $('#lp-sub', host), phoneStepForm = $('#lp-step-form', host), ccSel = $('#lp-cc', host), phoneIn = $('#lp-phone', host), codeIn = $('#lp-code', host), sendBtn = $('#lp-send', host), goBtn = $('#lp-go', host), mfaBox = $('#lp-mfa', host), mfaNum = $('#lp-mfa-num', host), mfaContent = $('#lp-mfa-content', host), verifyBtn = $('#lp-verify', host), mfaBackBtn = $('#lp-mfa-back', host);
     var alive = true, expires = 0, polling = 0, tick = 0, failures = 0, generation = 0, mode = 'qr';
     var phoneSid = '', countdownTimer = 0, countdownLeft = 0;
 
@@ -1153,8 +1163,16 @@
     }
 
     sendBtn.onclick = async function () {
-      var phone = (phoneIn.value || '').trim();
-      if (!/^1\d{10}$/.test(phone)) { setHint('请输入正确的 11 位手机号'); phoneIn.focus(); return; }
+      var rawPhone = (phoneIn.value || '').trim();
+      var rawCc = ccSel ? (ccSel.value || '').trim() : '+86';
+      var ccDigits = rawCc.replace(/\D/g, '');
+      var cc = ccDigits ? ('+' + ccDigits) : '+86';
+      var phone = (/^(\+|00)/.test(rawPhone) || cc === '+86') ? rawPhone : (cc + rawPhone);
+      var digits = phone.replace(/\D/g, '');
+      var valid = (cc === '+86' && !/^(\+|00)/.test(rawPhone))
+        ? /^1\d{10}$/.test(rawPhone)
+        : (digits.length >= 7 && digits.length <= 15);
+      if (!valid) { setHint(cc === '+86' ? '请输入正确的 11 位手机号' : '请输入正确的手机号与区号'); phoneIn.focus(); return; }
       sendBtn.disabled = true;
       setHint('正在发送验证码…');
       try {

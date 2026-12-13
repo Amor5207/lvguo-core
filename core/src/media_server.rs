@@ -115,20 +115,64 @@ pub struct StreamMeta {
     resolved_at: Instant,
 }
 
+/// 本地流式媒体服务配置。
+#[derive(Debug, Clone)]
+pub struct MediaServerConfig {
+    pub bind_addr: String,
+    pub meta_ttl: Duration,
+    pub max_meta_entries: usize,
+    pub connect_timeout: Duration,
+    pub chunk_timeout: Duration,
+}
+
+impl Default for MediaServerConfig {
+    fn default() -> Self {
+        Self {
+            bind_addr: "127.0.0.1:0".to_string(),
+            meta_ttl: META_TTL,
+            max_meta_entries: MAX_META_ENTRIES,
+            connect_timeout: Duration::from_secs(10),
+            chunk_timeout: Duration::from_secs(25),
+        }
+    }
+}
+
 struct MetaCache {
     entries: HashMap<String, Arc<StreamMeta>>,
     order: VecDeque<String>,
     inflight: HashMap<String, watch::Sender<bool>>,
     ttl: Duration,
+    max_entries: usize,
+    chunk_timeout: Duration,
 }
 
 impl MetaCache {
+    #[allow(dead_code)]
     fn new(ttl: Duration) -> Self {
+        Self::new_with_limits(ttl, MAX_META_ENTRIES, Duration::from_secs(25))
+    }
+
+    fn new_with_limits(ttl: Duration, max_entries: usize, chunk_timeout: Duration) -> Self {
         Self {
             entries: HashMap::new(),
             order: VecDeque::new(),
             inflight: HashMap::new(),
             ttl,
+            max_entries: max_entries.clamp(4, 128),
+            chunk_timeout,
+        }
+    }
+
+    fn update_policy(&mut self, ttl: Duration, max_entries: usize, chunk_timeout: Duration) {
+        self.ttl = ttl;
+        self.max_entries = max_entries.clamp(4, 128);
+        self.chunk_timeout = chunk_timeout;
+        while self.entries.len() > self.max_entries {
+            if let Some(evict_key) = self.order.pop_front() {
+                self.entries.remove(&evict_key);
+            } else {
+                break;
+            }
         }
     }
 
@@ -151,7 +195,7 @@ impl MetaCache {
         if self.entries.remove(&key).is_some() {
             self.order.retain(|k| k != &key);
         }
-        while self.entries.len() >= MAX_META_ENTRIES {
+        while self.entries.len() >= self.max_entries {
             if let Some(evict_key) = self.order.pop_front() {
                 self.entries.remove(&evict_key);
             } else {
@@ -184,10 +228,15 @@ pub struct MediaServer {
     cache: Arc<Mutex<MetaCache>>,
 }
 
+#[allow(dead_code)]
 pub(crate) fn build_stream_client() -> Client {
+    build_stream_client_with_timeout(Duration::from_secs(10))
+}
+
+pub(crate) fn build_stream_client_with_timeout(connect_timeout: Duration) -> Client {
     Client::builder()
         .dns_resolver(crate::fast_dns::resolver())
-        .connect_timeout(Duration::from_secs(10))
+        .connect_timeout(connect_timeout)
         .tcp_keepalive(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none())
         .pool_max_idle_per_host(32)
@@ -201,7 +250,7 @@ impl MediaServer {
         http: Client,
         rt: &tokio::runtime::Handle,
     ) -> Result<Arc<Self>, String> {
-        Self::start_with_ttl(content, http, rt, META_TTL)
+        Self::start_with_config(content, http, rt, MediaServerConfig::default())
     }
 
     pub fn start_with_ttl(
@@ -210,8 +259,30 @@ impl MediaServer {
         rt: &tokio::runtime::Handle,
         meta_ttl: Duration,
     ) -> Result<Arc<Self>, String> {
-        let std_listener = std::net::TcpListener::bind("127.0.0.1:0")
-            .map_err(|e| format!("本地媒体服务绑定失败: {e}"))?;
+        Self::start_with_config(
+            content,
+            http,
+            rt,
+            MediaServerConfig {
+                meta_ttl,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn start_with_config(
+        content: Arc<Content>,
+        http: Client,
+        rt: &tokio::runtime::Handle,
+        cfg: MediaServerConfig,
+    ) -> Result<Arc<Self>, String> {
+        let bind_addr = if cfg.bind_addr.trim().is_empty() {
+            "127.0.0.1:0"
+        } else {
+            cfg.bind_addr.trim()
+        };
+        let std_listener = std::net::TcpListener::bind(bind_addr)
+            .map_err(|e| format!("本地媒体服务绑定失败({bind_addr}): {e}"))?;
         std_listener
             .set_nonblocking(true)
             .map_err(|e| format!("本地媒体服务设置非阻塞失败: {e}"))?;
@@ -225,8 +296,12 @@ impl MediaServer {
 
         let (stop_tx, mut stop_rx) = watch::channel(false);
         let (revive_tx, mut revive_rx) = watch::channel(0u64);
-        let cache = Arc::new(Mutex::new(MetaCache::new(meta_ttl)));
-        let stream_http = build_stream_client();
+        let cache = Arc::new(Mutex::new(MetaCache::new_with_limits(
+            cfg.meta_ttl,
+            cfg.max_meta_entries,
+            cfg.chunk_timeout,
+        )));
+        let stream_http = build_stream_client_with_timeout(cfg.connect_timeout);
 
         let loop_content = content.clone();
         let loop_http = http.clone();
@@ -316,6 +391,23 @@ impl MediaServer {
 
     pub fn base_url(&self) -> String {
         self.base_url.clone()
+    }
+
+    pub fn update_policy(
+        &self,
+        ttl: Duration,
+        max_entries: usize,
+        chunk_timeout: Duration,
+        rt: &tokio::runtime::Handle,
+    ) {
+        if let Ok(mut g) = self.cache.try_lock() {
+            g.update_policy(ttl, max_entries, chunk_timeout);
+        } else {
+            let cache = self.cache.clone();
+            rt.spawn(async move {
+                cache.lock().await.update_policy(ttl, max_entries, chunk_timeout);
+            });
+        }
     }
 
     pub fn media_url(&self, vid: &str, quality: &str) -> String {
@@ -625,6 +717,7 @@ async fn stream_media_range<W: AsyncWrite + Unpin>(
     // 2) 剩余字节直接按上游 Range 分块拉流，边收边 AES-CTR 原地解密并吐给客户端；
     //    单块设置 25s 空闲超时，断流时自动从当前偏移断点续拉，避免长片源被客户端总超时硬截断。
     if cur <= end {
+        let chunk_timeout = cache.lock().await.chunk_timeout;
         let mut current_resp = upstream_resp;
         let mut resume_retries: u8 = 0;
         let expected_end = end;
@@ -646,7 +739,7 @@ async fn stream_media_range<W: AsyncWrite + Unpin>(
                         }
                         continue;
                     }
-                    r = tokio::time::timeout(Duration::from_secs(25), resp.chunk()) => r,
+                    r = tokio::time::timeout(chunk_timeout, resp.chunk()) => r,
                 };
                 match chunk_res {
                     Ok(Ok(Some(chunk))) => {

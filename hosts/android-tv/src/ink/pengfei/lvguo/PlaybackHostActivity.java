@@ -401,6 +401,9 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     public static boolean playbackFocusOutline() {
         return App.prefs().getInt("playback_focus_style", 0) == 1;
     }
+    public static boolean okDirectPause() {
+        return App.prefs().getBoolean("ok_direct_pause", false);
+    }
     private void playbackButtonState(TextView button,boolean focus){
         boolean outline=focus && playbackFocusOutline();
         button.setTextColor((focus&&!outline)?0xFF111113:0xFFFFFFFF);
@@ -978,10 +981,24 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 ink.pengfei.lvguo.net.Browse.preloadEngagement(targetSeriesId,next.vid,next.durationSec,ink.pengfei.lvguo.ui.widget.DanmakuView.enabled());
                 if(seq!=sequence || destroyed || Thread.currentThread().isInterrupted())return;
                 android.util.Log.i("TVPreload","Ready nextSeason="+nextSeason+" episode="+next.index);
+                final Episode readyEp=next;
+                final Gear readyGear=gear;
+                final boolean isNextSeason=nextSeason;
                 ui.post(()->{
                     if(seq!=sequence || destroyed)return;
                     warmupRetries=0;
                     if(isEpisodeOpen())refreshEpisodeCells();
+                    if(!isNextSeason && current+1==index+1 && queuedEpisode<0){
+                        File cachedFile=VideoCache.cached(App.ctx(),readyEp.vid,readyGear.definition);
+                        if(cachedFile!=null){
+                            queuePreparedEpisode(seq,current+1,readyEp,readyGear,null,cachedFile);
+                        }else{
+                            StreamingSource warmed=takeWarmed(readyEp.vid,readyGear.definition);
+                            if(warmed!=null){
+                                queuePreparedEpisode(seq,current+1,readyEp,readyGear,warmed,null);
+                            }
+                        }
+                    }
                 });
             } catch(Exception error) {
                 android.util.Log.w("TVPreload","Episode preload failed",error);
@@ -1769,11 +1786,13 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         final String[] zoomNames={"完整画幅","2:3","3:4"};
         // 按 label 分发，条目是否出现不影响其它项的下标。
         final String comment="本集评论",review="整部剧的剧评",autoNext="自动连播下一集",
+                okKeyLabel="确定键行为",
                 advancedLabel="竖屏视频体验进阶",zoomLabel="竖屏视频放大裁切",remote="手机遥控";
         List<String> labels=new ArrayList<>(Arrays.asList(
                 comment,
                 review,
-                autoNext+"\t"+(auto?"开启":"关闭")));
+                autoNext+"\t"+(auto?"开启":"关闭"),
+                okKeyLabel+"\t"+(okDirectPause()?"单击暂停":"先显菜单")));
         labels.add(remote+"\t扫码连接");
         if(seriesDetail!=null && seriesDetail.multiSeason)labels.add("切换季"+(seriesDetail.seasonIndex>0?"\t当前第 "+seriesDetail.seasonIndex+" 季":""));
         labels.add(advancedLabel+"\t"+(portraitAdvanced?"开启":"关闭"));
@@ -1783,6 +1802,10 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             if(label.startsWith(comment))showComments(true);
             else if(label.startsWith(review))showComments(false);
             else if(label.startsWith(autoNext))options("自动连播下一集",Arrays.asList("开启","关闭"),auto?0:1,k->{setAutoNext(k==0);openPlaybackSettings(labelIndex(labels,autoNext));});
+            else if(label.startsWith(okKeyLabel))options("确定键行为","控制栏隐藏时按遥控器 OK / 确定键的动作",Arrays.asList("先显示控制栏","单击直接暂停并显示控制栏"),okDirectPause()?1:0,okDirectPause()?1:0,k->{
+                App.prefs().edit().putBoolean("ok_direct_pause",k==1).apply();
+                openPlaybackSettings(labelIndex(labels,okKeyLabel));
+            });
             else if(label.startsWith(advancedLabel)){
                 boolean on=portraitAdvanced;
                 options(advancedLabel,"开启放大画幅及氛围背景，会稍加性能负载",Arrays.asList("开启","关闭"),on?0:1,on?0:1,k->{
@@ -2455,7 +2478,15 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         if(key==KeyEvent.KEYCODE_DPAD_CENTER || key==KeyEvent.KEYCODE_ENTER){
             if(focusedView()==timeline){if(event.getRepeatCount()==0)togglePause();return true;}
             if(!chromeVisible || focusedView()==root){
-                if(event.getRepeatCount()==0)revealControls();return true;
+                if(event.getRepeatCount()==0){
+                    if(okDirectPause()){
+                        togglePause();
+                        if(!chromeVisible)revealControls();
+                    }else{
+                        revealControls();
+                    }
+                }
+                return true;
             }
         }
         return false;
@@ -3383,7 +3414,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         map.put(id,prev!=null && prev>exp?prev:exp);
         List<Map.Entry<String,Long>> entries=new ArrayList<>(map.entrySet());
         if(entries.size()>250){
-            entries.sort((a,b)->Long.compare(b.getValue(),a.getValue()));
+            java.util.Collections.sort(entries,(a,b)->Long.compare(b.getValue(),a.getValue()));
             entries=entries.subList(0,250);
         }
         try{
@@ -3403,7 +3434,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         }
         if(ids.size()<60 && cooldown!=null){
             List<Map.Entry<String,Long>> entries=new ArrayList<>(cooldown.entrySet());
-            entries.sort((a,b)->Long.compare(b.getValue(),a.getValue()));
+            java.util.Collections.sort(entries,(a,b)->Long.compare(b.getValue(),a.getValue()));
             for(Map.Entry<String,Long> e:entries){
                 String id=e.getKey();
                 if(id!=null && !id.isEmpty() && dedup.add(id)){
@@ -3735,7 +3766,39 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             }
             if(!out.isEmpty()) java.util.Collections.sort(out,(a,b)->Integer.compare(a.offsetMs,b.offsetMs));
         }
-        return out;
+        return mergeDuplicateBullets(out, ink.pengfei.lvguo.ui.widget.DanmakuView.mergeThreshold());
+    }
+    /** 将 8 秒时间窗口内完全相同的刷屏弹幕合并为一条并附带 ×N，避免同一句话占满屏幕。 */
+    private static List<Bullet> mergeDuplicateBullets(List<Bullet> sorted, int threshold){
+        if(threshold<=1 || sorted.size()<threshold) return sorted;
+        final int WINDOW_MS=8000;
+        final List<List<Bullet>> groups=new ArrayList<>();
+        final java.util.Map<String,List<Bullet>> active=new java.util.HashMap<>();
+        for(Bullet b:sorted){
+            String key=b.text.trim().replaceAll("\\s+"," ").toLowerCase(java.util.Locale.ROOT);
+            List<Bullet> bucket=active.get(key);
+            if(bucket!=null && b.offsetMs-bucket.get(0).offsetMs<=WINDOW_MS){
+                bucket.add(b);
+            }else{
+                List<Bullet> next=new ArrayList<>();
+                next.add(b);
+                groups.add(next);
+                active.put(key,next);
+            }
+        }
+        List<Bullet> merged=new ArrayList<>(sorted.size());
+        for(List<Bullet> g:groups){
+            if(g.size()>=threshold){
+                Bullet first=g.get(0);
+                long totalLikes=0L;
+                for(Bullet item:g)totalLikes+=item.likes;
+                merged.add(new Bullet(first.text+" ×"+g.size(),first.offsetMs,totalLikes));
+            }else{
+                merged.addAll(g);
+            }
+        }
+        java.util.Collections.sort(merged,(a,b)->Integer.compare(a.offsetMs,b.offsetMs));
+        return merged;
     }
     private void applyLoadedBullets(String vid,List<Bullet> loaded,boolean isFull){
         if(destroyed || !vid.equals(bulletVid))return;
@@ -3788,6 +3851,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         boolean on=ink.pengfei.lvguo.ui.widget.DanmakuView.enabled();
         List<String> labels=new ArrayList<>(Arrays.asList(
                 "弹幕\t"+(on?"开启":"关闭"),
+                "重复合并\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.MERGE_LABELS[ink.pengfei.lvguo.ui.widget.DanmakuView.mergeIndex()],
                 "弹幕密度\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.DENSITY_LABELS[ink.pengfei.lvguo.ui.widget.DanmakuView.densityIndex()],
                 "显示区域\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.AREA_LABELS[ink.pengfei.lvguo.ui.widget.DanmakuView.areaIndex()],
                 "滚动速度\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.SPEED_LABELS[ink.pengfei.lvguo.ui.widget.DanmakuView.speedIndex()],
@@ -3798,12 +3862,16 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 prefs.edit().putBoolean("dm_on",k==0).apply();
                 if(k==0){bulletVid=null;if(episodes!=null)loadDanmaku(sequence,episodes.get(index));}
                 afterDanmakuChange(0);});
-            else if(n==1)options("弹幕密度",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.DENSITY_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.densityIndex(),k->{prefs.edit().putInt("dm_density",k).apply();afterDanmakuChange(1);});
-            else if(n==2)options("显示区域",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.AREA_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.areaIndex(),k->{prefs.edit().putInt("dm_area",k).apply();afterDanmakuChange(2);});
-            else if(n==3)options("滚动速度",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.SPEED_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.speedIndex(),k->{prefs.edit().putInt("dm_speed",k).apply();afterDanmakuChange(3);});
-            else if(n==4)options("文字大小",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.SIZE_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.sizeIndex(),k->{prefs.edit().putInt("dm_size",k).apply();afterDanmakuChange(4);});
+            else if(n==1)options("重复弹幕合并","把短时间内刷屏的相同弹幕合并显示为 ×N",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.MERGE_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.mergeIndex(),ink.pengfei.lvguo.ui.widget.DanmakuView.mergeIndex(),k->{
+                prefs.edit().putInt("dm_merge",k).apply();
+                bulletVid=null;if(episodes!=null && index>=0 && index<episodes.size())loadDanmaku(sequence,episodes.get(index));
+                afterDanmakuChange(1);});
+            else if(n==2)options("弹幕密度",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.DENSITY_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.densityIndex(),k->{prefs.edit().putInt("dm_density",k).apply();afterDanmakuChange(2);});
+            else if(n==3)options("显示区域",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.AREA_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.areaIndex(),k->{prefs.edit().putInt("dm_area",k).apply();afterDanmakuChange(3);});
+            else if(n==4)options("滚动速度",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.SPEED_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.speedIndex(),k->{prefs.edit().putInt("dm_speed",k).apply();afterDanmakuChange(4);});
+            else if(n==5)options("文字大小",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.SIZE_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.sizeIndex(),k->{prefs.edit().putInt("dm_size",k).apply();afterDanmakuChange(5);});
             else{List<String> a=new ArrayList<>();for(int x:ink.pengfei.lvguo.ui.widget.DanmakuView.ALPHAS)a.add(x+"%");
-                options("不透明度",a,ink.pengfei.lvguo.ui.widget.DanmakuView.alphaIndex(),k->{prefs.edit().putInt("dm_alpha",k).apply();afterDanmakuChange(5);});}
+                options("不透明度",a,ink.pengfei.lvguo.ui.widget.DanmakuView.alphaIndex(),k->{prefs.edit().putInt("dm_alpha",k).apply();afterDanmakuChange(6);});}
         });
     }
     /** 手机上改了弹幕设置：立即作用到正在播放的画面（不重开菜单）。 */

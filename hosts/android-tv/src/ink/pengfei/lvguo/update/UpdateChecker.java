@@ -44,8 +44,10 @@ final class UpdateChecker {
     private static Result checkPackage(Context c, String packageName, int cur, String version) {
         try {
             if (cur < 0) return new Result(false, null);
+            String base = UpdateConfig.base(c);
+            if (base == null || base.isEmpty()) return new Result(false, null);
             ua = packageName + "/" + version + " (" + cur + ")";
-            String url = UpdateConfig.BASE + "/api/v1/check?app=" + URLEncoder.encode(packageName, "UTF-8")
+            String url = base + "/api/v1/check?app=" + URLEncoder.encode(packageName, "UTF-8")
                     + "&versionCode=" + cur + "&channel=" + UpdateConfig.channel(c);
             HttpURLConnection h = (HttpURLConnection) new URL(url).openConnection();
             try {

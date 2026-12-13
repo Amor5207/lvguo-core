@@ -131,8 +131,31 @@ impl DownloadManager {
         rt: &tokio::runtime::Handle,
         worker_enabled: bool,
     ) -> Arc<Self> {
+        Self::new_with_options(data_dir, content, rt, worker_enabled, 60, None, None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_options(
+        data_dir: PathBuf,
+        content: Arc<Content>,
+        rt: &tokio::runtime::Handle,
+        worker_enabled: bool,
+        timeout_secs: u64,
+        download_dir: Option<&str>,
+        max_concurrent: Option<u32>,
+        threads_per_task: Option<u32>,
+    ) -> Arc<Self> {
         let resolver = Arc::new(UpstreamSourceResolver::new(content));
-        Self::with_resolver_mode(data_dir, resolver, rt, worker_enabled)
+        Self::with_resolver_options(
+            data_dir,
+            resolver,
+            rt,
+            worker_enabled,
+            timeout_secs,
+            download_dir,
+            max_concurrent,
+            threads_per_task,
+        )
     }
 
     pub fn with_resolver(
@@ -149,8 +172,31 @@ impl DownloadManager {
         rt: &tokio::runtime::Handle,
         worker_enabled: bool,
     ) -> Arc<Self> {
+        Self::with_resolver_options(data_dir, resolver, rt, worker_enabled, 60, None, None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_resolver_options(
+        data_dir: PathBuf,
+        resolver: Arc<dyn SourceResolver>,
+        rt: &tokio::runtime::Handle,
+        worker_enabled: bool,
+        timeout_secs: u64,
+        download_dir: Option<&str>,
+        max_concurrent: Option<u32>,
+        threads_per_task: Option<u32>,
+    ) -> Arc<Self> {
         let _ = std::fs::create_dir_all(&data_dir);
         let mut settings = Self::load_settings(&data_dir);
+        if let Some(d) = download_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            settings.download_dir = d.to_string();
+        }
+        if let Some(c) = max_concurrent {
+            settings.max_concurrent = (c as usize).clamp(1, 8);
+        }
+        if let Some(t) = threads_per_task {
+            settings.threads_per_task = (t as usize).clamp(1, 16);
+        }
         settings.normalize(&data_dir);
 
         let (tasks, order) = Self::load_tasks(
@@ -164,7 +210,7 @@ impl DownloadManager {
         let client = Client::builder()
             .dns_resolver(crate::fast_dns::resolver())
             .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(60))
+            .timeout(Duration::from_secs(timeout_secs.clamp(10, 300)))
             .pool_max_idle_per_host(32)
             .build()
             .expect("downloader reqwest client");
@@ -387,6 +433,37 @@ impl DownloadManager {
         self.limiter.set_rate_kbps_blocking(saved.speed_limit_kbps);
         Self::schedule(self, rt);
         Ok(saved)
+    }
+
+    pub fn apply_runtime_options(
+        self: &Arc<Self>,
+        download_dir: Option<&str>,
+        max_concurrent: Option<u32>,
+        threads_per_task: Option<u32>,
+        rt: &tokio::runtime::Handle,
+    ) {
+        {
+            let mut guard = self.inner.lock().unwrap();
+            let mut changed = false;
+            if let Some(d) = download_dir.map(str::trim).filter(|s| !s.is_empty()) {
+                guard.settings.download_dir = d.to_string();
+                changed = true;
+            }
+            if let Some(c) = max_concurrent {
+                guard.settings.max_concurrent = (c as usize).clamp(1, 8);
+                changed = true;
+            }
+            if let Some(t) = threads_per_task {
+                guard.settings.threads_per_task = (t as usize).clamp(1, 16);
+                changed = true;
+            }
+            if changed {
+                let dir = guard.data_dir.clone();
+                guard.settings.normalize(&dir);
+                let _ = Self::save_settings_locked(&guard);
+            }
+        }
+        Self::schedule(self, rt);
     }
 
     pub fn active_count(&self) -> usize {

@@ -180,18 +180,69 @@ pub struct CoreOptions {
     /// 弹幕内存缓存 TTL 秒数（默认 600；0 表示禁用缓存；范围 0..=3600）。
     #[serde(default)]
     pub danmaku_cache_ttl_secs: Option<u64>,
+    /// 详情 / 季列表 / 演员表 / 创作者信息内存缓存 TTL 秒数（默认 600；0 表示禁用缓存；范围 0..=3600）。
+    #[serde(default)]
+    pub detail_cache_ttl_secs: Option<u64>,
+    /// 推荐流分页内存缓存 TTL 秒数（默认 180；0 表示禁用缓存；范围 0..=3600）。
+    #[serde(default)]
+    pub feed_cache_ttl_secs: Option<u64>,
+    /// 频道列表内存缓存 TTL 秒数（默认 1800；0 表示禁用缓存；范围 0..=86400）。
+    #[serde(default)]
+    pub channels_cache_ttl_secs: Option<u64>,
     /// FastDNS 模式覆盖：auto / on / off（未填时沿用环境变量或默认策略）。
     #[serde(default)]
     pub fast_dns: Option<String>,
+    /// 自定义 FastDNS 上游 DNS 服务器列表（例如 `["223.5.5.5:53", "1.1.1.1:53"]`，省略端口默认 `:53`）。
+    #[serde(default)]
+    pub fast_dns_servers: Option<Vec<String>>,
     /// 上游 HTTP 客户端请求超时秒数（默认 30；范围 5..=120）。
     #[serde(default)]
     pub http_timeout_secs: Option<u64>,
     /// 可选上游 HTTP/SOCKS 代理 URL（例如 `http://127.0.0.1:7890`）。
     #[serde(default)]
     pub proxy_url: Option<String>,
+    /// 是否启用本地流式媒体代理服务（默认 true；纯接口/自解密宿主可设为 false 省端口与线程）。
+    #[serde(default)]
+    pub media_server_enabled: Option<bool>,
+    /// 本地流式媒体服务绑定地址（默认 `"127.0.0.1:0"`）。
+    #[serde(default)]
+    pub media_server_bind: Option<String>,
     /// 本地流式媒体服务索引缓存 TTL 秒数（默认 90；范围 10..=600）。
     #[serde(default)]
     pub media_meta_ttl_secs: Option<u64>,
+    /// 本地流式媒体服务索引缓存最大条目数（默认 16；范围 4..=128）。
+    #[serde(default)]
+    pub media_meta_max_entries: Option<usize>,
+    /// 流式媒体上游连接超时秒数（默认 10；范围 3..=60）。
+    #[serde(default)]
+    pub media_connect_timeout_secs: Option<u64>,
+    /// 流式媒体单块读取超时秒数（默认 25；范围 5..=120）。
+    #[serde(default)]
+    pub media_chunk_timeout_secs: Option<u64>,
+    /// 弹幕单集最大翻页数（默认 40；范围 1..=100）。
+    #[serde(default)]
+    pub danmaku_max_pages: Option<usize>,
+    /// 弹幕单集最大条数上限（默认 10000；范围 50..=50000）。
+    #[serde(default)]
+    pub danmaku_max_items: Option<usize>,
+    /// 默认下载保存目录（仅初始化且未保存过用户设置时作为默认目录，或由宿主显式覆盖）。
+    #[serde(default)]
+    pub download_dir: Option<String>,
+    /// 默认同时下载任务数上限（范围 1..=8）。
+    #[serde(default)]
+    pub download_concurrency: Option<u32>,
+    /// 默认单任务并发分片线程数（范围 1..=16）。
+    #[serde(default)]
+    pub download_threads_per_task: Option<u32>,
+    /// 下载器单次 HTTP 请求超时秒数（默认 60；范围 10..=300）。
+    #[serde(default)]
+    pub download_timeout_secs: Option<u64>,
+    /// 手机号登录未填国际区号时的默认国码（默认 `"+86"`，海外定制端可设为 `"+886"` / `"+852"` 等）。
+    #[serde(default)]
+    pub default_country_code: Option<String>,
+    /// 自建统一更新服务基址（例如 `"https://update.example.com"`；自动推导 `/api/v1/core/check` 与 `/api/v1/desktop/check`）。
+    #[serde(default)]
+    pub update_base_url: Option<String>,
     /// 可选设备画像局部覆盖。
     #[serde(default)]
     pub device_profile: Option<DeviceProfileOverride>,
@@ -205,10 +256,27 @@ impl CoreOptions {
         "suggestWebTimeoutMs",
         "suggestCacheTtlSecs",
         "danmakuCacheTtlSecs",
+        "detailCacheTtlSecs",
+        "feedCacheTtlSecs",
+        "channelsCacheTtlSecs",
         "fastDns",
+        "fastDnsServers",
         "httpTimeoutSecs",
         "proxyUrl",
+        "mediaServerEnabled",
+        "mediaServerBind",
         "mediaMetaTtlSecs",
+        "mediaMetaMaxEntries",
+        "mediaConnectTimeoutSecs",
+        "mediaChunkTimeoutSecs",
+        "danmakuMaxPages",
+        "danmakuMaxItems",
+        "downloadDir",
+        "downloadConcurrency",
+        "downloadThreadsPerTask",
+        "downloadTimeoutSecs",
+        "defaultCountryCode",
+        "updateBaseUrl",
         "deviceProfile",
     ];
 
@@ -228,12 +296,77 @@ impl CoreOptions {
         self.danmaku_cache_ttl_secs.unwrap_or(600).min(3600)
     }
 
+    pub fn effective_detail_cache_ttl_secs(&self) -> u64 {
+        self.detail_cache_ttl_secs.unwrap_or(600).min(3600)
+    }
+
+    pub fn effective_feed_cache_ttl_secs(&self) -> u64 {
+        self.feed_cache_ttl_secs.unwrap_or(180).min(3600)
+    }
+
+    pub fn effective_channels_cache_ttl_secs(&self) -> u64 {
+        self.channels_cache_ttl_secs.unwrap_or(1800).min(86_400)
+    }
+
     pub fn effective_http_timeout_secs(&self) -> u64 {
         self.http_timeout_secs.unwrap_or(30).clamp(5, 120)
     }
 
+    pub fn effective_media_server_enabled(&self) -> bool {
+        self.media_server_enabled.unwrap_or(true)
+    }
+
+    pub fn effective_media_server_bind(&self) -> &str {
+        self.media_server_bind
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("127.0.0.1:0")
+    }
+
     pub fn effective_media_meta_ttl_secs(&self) -> u64 {
         self.media_meta_ttl_secs.unwrap_or(90).clamp(10, 600)
+    }
+
+    pub fn effective_media_meta_max_entries(&self) -> usize {
+        self.media_meta_max_entries.unwrap_or(16).clamp(4, 128)
+    }
+
+    pub fn effective_media_connect_timeout_secs(&self) -> u64 {
+        self.media_connect_timeout_secs.unwrap_or(10).clamp(3, 60)
+    }
+
+    pub fn effective_media_chunk_timeout_secs(&self) -> u64 {
+        self.media_chunk_timeout_secs.unwrap_or(25).clamp(5, 120)
+    }
+
+    pub fn effective_danmaku_max_pages(&self) -> usize {
+        self.danmaku_max_pages.unwrap_or(40).clamp(1, 100)
+    }
+
+    pub fn effective_danmaku_max_items(&self) -> usize {
+        self.danmaku_max_items.unwrap_or(10_000).clamp(50, 50_000)
+    }
+
+    pub fn effective_download_timeout_secs(&self) -> u64 {
+        self.download_timeout_secs.unwrap_or(60).clamp(10, 300)
+    }
+
+    pub fn effective_default_country_code(&self) -> String {
+        let raw = self.default_country_code.as_deref().unwrap_or("+86").trim();
+        let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() || digits.len() > 4 {
+            "+86".to_string()
+        } else {
+            format!("+{digits}")
+        }
+    }
+
+    pub fn effective_update_base_url(&self) -> Option<String> {
+        self.update_base_url
+            .as_deref()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
     }
 
     pub fn effective_proxy_url(&self) -> Option<&str> {
@@ -241,6 +374,149 @@ impl CoreOptions {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
+    }
+
+    /// 合并运行时动态更新的 JSON 补丁，返回 `(已实时生效字段列表, 需重启生效字段列表)`。
+    pub fn apply_patch(&mut self, patch: &serde_json::Value) -> (Vec<String>, Vec<String>) {
+        let mut live = Vec::new();
+        let mut restart = Vec::new();
+        let Some(obj) = patch.as_object() else {
+            return (live, restart);
+        };
+        if let Some(v) = obj.get("hevcLevelPatch").and_then(|v| v.as_str()) {
+            if let Some(m) = HevcLevelPatchMode::parse_str(v) {
+                self.hevc_level_patch = m;
+                live.push("hevcLevelPatch".into());
+            }
+        }
+        if let Some(v) = obj.get("categoryMaxRounds").and_then(|v| v.as_u64()) {
+            self.category_max_rounds = Some(v.clamp(1, 8) as u8);
+            live.push("categoryMaxRounds".into());
+        }
+        if let Some(v) = obj.get("suggestMode").and_then(|v| v.as_str()) {
+            if let Some(m) = SuggestMode::parse_str(v) {
+                self.suggest_mode = m;
+                live.push("suggestMode".into());
+            }
+        }
+        if let Some(v) = obj.get("suggestWebTimeoutMs").and_then(|v| v.as_u64()) {
+            self.suggest_web_timeout_ms = Some(v.clamp(300, 10_000));
+            live.push("suggestWebTimeoutMs".into());
+        }
+        if let Some(v) = obj.get("suggestCacheTtlSecs").and_then(|v| v.as_u64()) {
+            self.suggest_cache_ttl_secs = Some(v.min(3600));
+            live.push("suggestCacheTtlSecs".into());
+        }
+        if let Some(v) = obj.get("danmakuCacheTtlSecs").and_then(|v| v.as_u64()) {
+            self.danmaku_cache_ttl_secs = Some(v.min(3600));
+            live.push("danmakuCacheTtlSecs".into());
+        }
+        if let Some(v) = obj.get("detailCacheTtlSecs").and_then(|v| v.as_u64()) {
+            self.detail_cache_ttl_secs = Some(v.min(3600));
+            live.push("detailCacheTtlSecs".into());
+        }
+        if let Some(v) = obj.get("feedCacheTtlSecs").and_then(|v| v.as_u64()) {
+            self.feed_cache_ttl_secs = Some(v.min(3600));
+            live.push("feedCacheTtlSecs".into());
+        }
+        if let Some(v) = obj.get("channelsCacheTtlSecs").and_then(|v| v.as_u64()) {
+            self.channels_cache_ttl_secs = Some(v.min(86_400));
+            live.push("channelsCacheTtlSecs".into());
+        }
+        if let Some(v) = obj.get("fastDns").and_then(|v| v.as_str()) {
+            self.fast_dns = Some(v.trim().to_string());
+            live.push("fastDns".into());
+        }
+        if let Some(v) = obj.get("fastDnsServers") {
+            if v.is_null() {
+                self.fast_dns_servers = None;
+                live.push("fastDnsServers".into());
+            } else if let Some(arr) = v.as_array() {
+                let list: Vec<String> = arr
+                    .iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                self.fast_dns_servers = if list.is_empty() { None } else { Some(list) };
+                live.push("fastDnsServers".into());
+            }
+        }
+        if let Some(v) = obj.get("mediaMetaTtlSecs").and_then(|v| v.as_u64()) {
+            self.media_meta_ttl_secs = Some(v.clamp(10, 600));
+            live.push("mediaMetaTtlSecs".into());
+        }
+        if let Some(v) = obj.get("mediaMetaMaxEntries").and_then(|v| v.as_u64()) {
+            self.media_meta_max_entries = Some((v as usize).clamp(4, 128));
+            live.push("mediaMetaMaxEntries".into());
+        }
+        if let Some(v) = obj.get("danmakuMaxPages").and_then(|v| v.as_u64()) {
+            self.danmaku_max_pages = Some((v as usize).clamp(1, 100));
+            live.push("danmakuMaxPages".into());
+        }
+        if let Some(v) = obj.get("danmakuMaxItems").and_then(|v| v.as_u64()) {
+            self.danmaku_max_items = Some((v as usize).clamp(50, 50_000));
+            live.push("danmakuMaxItems".into());
+        }
+        if let Some(v) = obj.get("defaultCountryCode").and_then(|v| v.as_str()) {
+            self.default_country_code = Some(v.trim().to_string());
+            live.push("defaultCountryCode".into());
+        }
+        if let Some(v) = obj.get("updateBaseUrl") {
+            if v.is_null() {
+                self.update_base_url = None;
+            } else if let Some(s) = v.as_str() {
+                let t = s.trim().trim_end_matches('/').to_string();
+                self.update_base_url = if t.is_empty() { None } else { Some(t) };
+            }
+            live.push("updateBaseUrl".into());
+        }
+        if let Some(v) = obj.get("httpTimeoutSecs").and_then(|v| v.as_u64()) {
+            self.http_timeout_secs = Some(v.clamp(5, 120));
+            restart.push("httpTimeoutSecs".into());
+        }
+        if let Some(v) = obj.get("proxyUrl") {
+            self.proxy_url = v.as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            restart.push("proxyUrl".into());
+        }
+        if let Some(v) = obj.get("mediaServerEnabled").and_then(|v| v.as_bool()) {
+            self.media_server_enabled = Some(v);
+            restart.push("mediaServerEnabled".into());
+        }
+        if let Some(v) = obj.get("mediaServerBind").and_then(|v| v.as_str()) {
+            self.media_server_bind = Some(v.trim().to_string());
+            restart.push("mediaServerBind".into());
+        }
+        if let Some(v) = obj.get("mediaConnectTimeoutSecs").and_then(|v| v.as_u64()) {
+            self.media_connect_timeout_secs = Some(v.clamp(3, 60));
+            restart.push("mediaConnectTimeoutSecs".into());
+        }
+        if let Some(v) = obj.get("mediaChunkTimeoutSecs").and_then(|v| v.as_u64()) {
+            self.media_chunk_timeout_secs = Some(v.clamp(5, 120));
+            restart.push("mediaChunkTimeoutSecs".into());
+        }
+        if let Some(v) = obj.get("downloadTimeoutSecs").and_then(|v| v.as_u64()) {
+            self.download_timeout_secs = Some(v.clamp(10, 300));
+            restart.push("downloadTimeoutSecs".into());
+        }
+        if let Some(v) = obj.get("downloadDir").and_then(|v| v.as_str()) {
+            self.download_dir = Some(v.trim().to_string());
+            live.push("downloadDir".into());
+        }
+        if let Some(v) = obj.get("downloadConcurrency").and_then(|v| v.as_u64()) {
+            self.download_concurrency = Some((v as u32).clamp(1, 8));
+            live.push("downloadConcurrency".into());
+        }
+        if let Some(v) = obj.get("downloadThreadsPerTask").and_then(|v| v.as_u64()) {
+            self.download_threads_per_task = Some((v as u32).clamp(1, 16));
+            live.push("downloadThreadsPerTask".into());
+        }
+        if let Some(v) = obj.get("deviceProfile") {
+            if let Ok(ov) = serde_json::from_value::<DeviceProfileOverride>(v.clone()) {
+                self.device_profile = Some(ov);
+                restart.push("deviceProfile".into());
+            }
+        }
+        (live, restart)
     }
 }
 
@@ -266,9 +542,12 @@ pub struct CoreInitConfig {
     /// 宿主客户端版本号（如 `1.0.0`，用于检查客户端安装包更新）。
     #[serde(default)]
     pub app_version: String,
-    /// 自定义客户端安装包更新检查地址（留空使用官方默认地址）。
+    /// 自定义客户端安装包更新检查地址（留空使用官方默认地址或由 updateBaseUrl 推导）。
     #[serde(default)]
     pub app_update_url: String,
+    /// 自建统一更新服务基址（例如 `https://update.example.com`；自动推导 Core 与客户端检查地址并启用 custom 模式）。
+    #[serde(default)]
+    pub update_base_url: String,
     /// 可选策略参数（省略即保持现行默认行为）。
     #[serde(default)]
     pub options: CoreOptions,

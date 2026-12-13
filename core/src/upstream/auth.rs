@@ -226,16 +226,73 @@ pub struct PhoneLogin {
     mfa: Option<PhoneMfa>,
 }
 
-pub fn normalize_cn_phone(raw: &str) -> Option<String> {
-    let mut digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.starts_with("86") && digits.len() == 13 {
-        digits = digits[2..].to_string();
+/// 规范化手机号为 E.164 国际格式（`+<国码><号码>`）：
+/// - 带 `+` 或 `00` 前缀时按国际号码解析（7~15 位数字，兼容台湾 `+88609...` 等带前导 0 的写法）；
+/// - 不带国码前缀时按中国大陆 11 位手机号（或 `86` 开头的 13 位号）自动补 `+86`。
+pub fn normalize_phone(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let has_intl_prefix = trimmed.starts_with('+') || trimmed.starts_with("00");
+    let mut digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
+    if has_intl_prefix {
+        if trimmed.starts_with("00") {
+            digits = digits.trim_start_matches('0').to_string();
+        }
+        // 兼容常见国家/地区在国码后误填本地前导 0（如台湾 +886 09xxxxxxxx -> +8869xxxxxxxx）
+        for cc in ["886", "81", "82", "44", "61"] {
+            if let Some(rest) = digits.strip_prefix(cc) {
+                if let Some(stripped) = rest.strip_prefix('0') {
+                    if !stripped.is_empty() {
+                        digits = format!("{cc}{stripped}");
+                    }
+                }
+                break;
+            }
+        }
+        if digits.starts_with("86") {
+            if digits.len() == 13 && digits.as_bytes()[2] == b'1' {
+                return Some(format!("+{digits}"));
+            }
+            return None;
+        }
+        if (7..=15).contains(&digits.len()) && !digits.starts_with('0') {
+            return Some(format!("+{digits}"));
+        }
+        return None;
+    }
+    if digits.starts_with("86") && digits.len() == 13 && digits.as_bytes()[2] == b'1' {
+        return Some(format!("+{digits}"));
     }
     if digits.len() == 11 && digits.starts_with('1') {
         Some(format!("+86{digits}"))
     } else {
         None
     }
+}
+
+pub fn normalize_phone_with_default(raw: &str, default_cc: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('+') || trimmed.starts_with("00") {
+        return normalize_phone(trimmed);
+    }
+    let cc_digits: String = default_cc.chars().filter(|c| c.is_ascii_digit()).collect();
+    if cc_digits.is_empty() || cc_digits == "86" {
+        return normalize_phone(trimmed);
+    }
+    let digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    normalize_phone(&format!("+{cc_digits}{digits}"))
+}
+
+pub fn normalize_cn_phone(raw: &str) -> Option<String> {
+    normalize_phone(raw)
 }
 
 fn xor5(s: &str) -> String {
@@ -523,7 +580,8 @@ impl PhoneLogin {
     }
 
     pub async fn send_code(&mut self, phone: &str) -> Result<(), String> {
-        let n = normalize_cn_phone(phone).ok_or_else(|| "请输入正确的 11 位手机号".to_string())?;
+        let n = normalize_phone(phone)
+            .ok_or_else(|| "请输入正确的手机号（境外号码请带国码，如 +886...）".to_string())?;
         let mob = xor5(&n);
         let typ = xor5("24");
         let r = self
@@ -717,4 +775,22 @@ fn form_encode_sorted(q: &[(String, String)]) -> String {
 fn _unused_auth_keep() {
     let _ = b64_decode;
     let _ = Duration::from_secs(1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_phone;
+
+    #[test]
+    fn normalizes_cn_and_international_phone_numbers() {
+        assert_eq!(normalize_phone("13800138000").as_deref(), Some("+8613800138000"));
+        assert_eq!(normalize_phone("8613800138000").as_deref(), Some("+8613800138000"));
+        assert_eq!(normalize_phone("+86 138-0013-8000").as_deref(), Some("+8613800138000"));
+        assert_eq!(normalize_phone("+886912345678").as_deref(), Some("+886912345678"));
+        assert_eq!(normalize_phone("+886 0912345678").as_deref(), Some("+886912345678"));
+        assert_eq!(normalize_phone("+85291234567").as_deref(), Some("+85291234567"));
+        assert_eq!(normalize_phone("0014155551234").as_deref(), Some("+14155551234"));
+        assert_eq!(normalize_phone("12345"), None);
+        assert_eq!(normalize_phone("+8612345"), None);
+    }
 }

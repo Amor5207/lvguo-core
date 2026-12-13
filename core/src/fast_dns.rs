@@ -79,6 +79,39 @@ fn cache() -> &'static Mutex<CacheMap> {
     C.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn custom_servers_cell() -> &'static Mutex<Vec<String>> {
+    static S: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// 设置自定义 FastDNS 上游 DNS 服务器列表（传 `None` 或空数组恢复内置默认梯队）。
+pub fn set_custom_servers(servers: Option<&[String]>) {
+    let normalized: Vec<String> = servers
+        .unwrap_or(&[])
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            if s.contains(':') {
+                s.to_string()
+            } else {
+                format!("{s}:53")
+            }
+        })
+        .collect();
+    if let Ok(mut g) = custom_servers_cell().lock() {
+        *g = normalized;
+    }
+    clear_cache();
+}
+
+pub fn get_custom_servers() -> Vec<String> {
+    custom_servers_cell()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
 pub fn clear_cache() {
     if let Ok(mut g) = cache().lock() {
         g.clear();
@@ -110,6 +143,13 @@ impl Resolve for FastResolver {
 }
 
 async fn resolve_with_tiers(host: &str) -> Option<(Vec<Ipv4Addr>, u64, Vec<String>)> {
+    let custom = get_custom_servers();
+    if !custom.is_empty() {
+        let refs: Vec<&str> = custom.iter().map(String::as_str).collect();
+        if let Some(hit) = udp_lookup_pool(host, &refs).await {
+            return Some(hit);
+        }
+    }
     if let Some(hit) = udp_lookup_pool(host, PRIMARY_SERVERS).await {
         return Some(hit);
     }

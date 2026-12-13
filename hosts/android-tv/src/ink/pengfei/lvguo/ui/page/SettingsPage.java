@@ -189,6 +189,13 @@ public class SettingsPage extends Page {
         play.items.add(new Item("autoplay", "自动连播", () -> App.prefs().getBoolean("autoplay_next", true) ? "开启" : "关闭", row ->
                 choiceOnOff(row, "自动连播", null, App.prefs().getBoolean("autoplay_next", true),
                         on -> App.prefs().edit().putBoolean("autoplay_next", on).apply())));
+        play.items.add(new Item("ok_direct_pause", "确定键行为", () -> ink.pengfei.lvguo.PlaybackHostActivity.okDirectPause() ? "单击暂停" : "先显菜单", row ->
+                TvDialog.choose(host, "确定键行为", "控制栏隐藏时按遥控器 OK / 确定键的动作",
+                        new String[]{"先显示控制栏", "单击直接暂停并显示控制栏"},
+                        ink.pengfei.lvguo.PlaybackHostActivity.okDirectPause() ? 1 : 0, row, i -> {
+                            App.prefs().edit().putBoolean("ok_direct_pause", i == 1).apply();
+                            refreshRows();
+                        })));
         play.items.add(new Item("speedlock", "保持倍速", () -> App.prefs().getBoolean("speed_lock", false) ? "开启" : "关闭", row ->
                 choiceOnOff(row, "保持倍速", "换集后沿用倍速", App.prefs().getBoolean("speed_lock", false),
                         on -> App.prefs().edit().putBoolean("speed_lock", on).apply())));
@@ -218,6 +225,12 @@ public class SettingsPage extends Page {
         Section danmaku = new Section("danmaku", "弹幕", IconView.DANMAKU, null);
         danmaku.items.add(new Item("dm_on", "弹幕显示", () -> DanmakuView.enabled() ? "开启" : "关闭", row ->
                 choiceOnOff(row, "弹幕显示", null, DanmakuView.enabled(), on -> App.prefs().edit().putBoolean("dm_on", on).apply())));
+        danmaku.items.add(new Item("dm_merge", "重复合并", () -> DanmakuView.MERGE_LABELS[DanmakuView.mergeIndex()], row ->
+                TvDialog.choose(host, "重复弹幕合并", "把短时间内刷屏的相同弹幕合并为一条并显示 ×N",
+                        DanmakuView.MERGE_LABELS, DanmakuView.mergeIndex(), row, i -> {
+                            App.prefs().edit().putInt("dm_merge", i).apply();
+                            refreshRows();
+                        })));
         danmaku.items.add(new Item("dm_density", "弹幕密度", () -> DanmakuView.DENSITY_LABELS[DanmakuView.densityIndex()], row ->
                 TvDialog.choose(host, "弹幕密度", null, DanmakuView.DENSITY_LABELS, DanmakuView.densityIndex(), row, i -> { App.prefs().edit().putInt("dm_density", i).apply(); refreshRows(); })));
         danmaku.items.add(new Item("dm_area", "显示区域", () -> DanmakuView.AREA_LABELS[DanmakuView.areaIndex()], row ->

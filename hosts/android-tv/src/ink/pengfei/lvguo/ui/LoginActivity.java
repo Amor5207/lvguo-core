@@ -35,7 +35,47 @@ public class LoginActivity extends Activity {
     /** 正在轮询的那一代二维码；按代记，换新码时不会被旧请求的 in-flight 状态挡住。 */
     private volatile int pollingGen = -1;
     private int generation;
-    // 手机号登录
+    // 手机号登录（常用国家/地区区号表 + 支持任意自定义国码输入与搜索）
+    private static final String[][] COUNTRIES = {
+            {"+86", "中国大陆", "China CN"},
+            {"+886", "中国台湾", "Taiwan TW"},
+            {"+852", "中国香港", "Hong Kong HK"},
+            {"+853", "中国澳门", "Macau MO"},
+            {"+65", "新加坡", "Singapore SG"},
+            {"+60", "马来西亚", "Malaysia MY"},
+            {"+1", "美国 / 加拿大", "USA Canada US CA"},
+            {"+81", "日本", "Japan JP"},
+            {"+82", "韩国", "Korea KR"},
+            {"+44", "英国", "UK Britain GB"},
+            {"+61", "澳大利亚", "Australia AU"},
+            {"+64", "新西兰", "New Zealand NZ"},
+            {"+49", "德国", "Germany DE"},
+            {"+33", "法国", "France FR"},
+            {"+39", "意大利", "Italy IT"},
+            {"+34", "西班牙", "Spain ES"},
+            {"+31", "荷兰", "Netherlands NL"},
+            {"+41", "瑞士", "Switzerland CH"},
+            {"+46", "瑞典", "Sweden SE"},
+            {"+47", "挪威", "Norway NO"},
+            {"+358", "芬兰", "Finland FI"},
+            {"+7", "俄罗斯", "Russia RU"},
+            {"+66", "泰国", "Thailand TH"},
+            {"+84", "越南", "Vietnam VN"},
+            {"+63", "菲律宾", "Philippines PH"},
+            {"+62", "印度尼西亚", "Indonesia ID"},
+            {"+855", "柬埔寨", "Cambodia KH"},
+            {"+95", "缅甸", "Myanmar MM"},
+            {"+91", "印度", "India IN"},
+            {"+971", "阿联酋", "UAE AE"},
+            {"+966", "沙特阿拉伯", "Saudi SA"},
+            {"+90", "土耳其", "Turkey TR"},
+            {"+55", "巴西", "Brazil BR"},
+            {"+52", "墨西哥", "Mexico MX"},
+            {"+54", "阿根廷", "Argentina AR"},
+            {"+27", "南非", "South Africa ZA"}
+    };
+    private String countryCode = "+86";
+    private TextView countryBtn;
     private View qrSide, phoneForm, stepsBox;
     private android.widget.EditText phoneInput, codeInput;
     private View leftColumn, loginDesc, qrCard;
@@ -297,8 +337,8 @@ public class LoginActivity extends Activity {
         int fieldH = Ui.dp(this, narrowLayout ? 42 : compactLayout ? 48 : 56);
         int sendW = Ui.dp(this, narrowLayout ? 88 : compactLayout ? 104 : 124);
         LinearLayout box = Ui.column(this);
-        phoneInput = input("请输入手机号", 11, android.text.InputType.TYPE_CLASS_PHONE);
-        box.addView(field(phoneInput, "+86"), inputLp(0));
+        phoneInput = input("请输入手机号", 18, android.text.InputType.TYPE_CLASS_PHONE);
+        box.addView(buildPhoneField(phoneInput), inputLp(0));
         LinearLayout codeRow = Ui.row(this);
         codeRow.setGravity(Gravity.CENTER_VERTICAL);
         codeInput = input("请输入验证码", 8, android.text.InputType.TYPE_CLASS_NUMBER);
@@ -540,6 +580,204 @@ public class LoginActivity extends Activity {
         e.setOnFocusChangeListener((v, f) -> paintField(row, f));
         return row;
     }
+    /** 手机号输入框：左侧提供可聚焦的国际区号选择按钮（默认 +86，支持港澳台及常见海外区号）。 */
+    private View buildPhoneField(android.widget.EditText e) {
+        LinearLayout row = Ui.row(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        Ui.padding(row, narrowLayout ? 10 : 14, 0, narrowLayout ? 12 : 18, 0);
+        countryBtn = Ui.text(this, countryCode + " ▾", narrowLayout ? 13.5f : compactLayout ? 15 : 17, Ui.TEXT, true);
+        countryBtn.setGravity(Gravity.CENTER);
+        countryBtn.setFocusable(true);
+        if (android.os.Build.VERSION.SDK_INT >= 26) countryBtn.setDefaultFocusHighlightEnabled(false);
+        Ui.padding(countryBtn, 8, 6, 8, 6);
+        countryBtn.setOnFocusChangeListener((v, f) -> {
+            countryBtn.setBackground(f ? Ui.round(this, Ui.PRIMARY, 10) : null);
+            countryBtn.setTextColor(f ? Ui.ON_ACCENT : Ui.TEXT);
+            paintField(row, f || e.hasFocus());
+        });
+        countryBtn.setOnClickListener(v -> showCountryPicker());
+        countryBtn.setOnKeyListener((v, code, ev) -> {
+            if (ev.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+                if (code == android.view.KeyEvent.KEYCODE_DPAD_LEFT && tabPhone != null) {
+                    tabPhone.requestFocus();
+                    return true;
+                }
+                if (code == android.view.KeyEvent.KEYCODE_DPAD_RIGHT && phoneInput != null) {
+                    phoneInput.requestFocus();
+                    return true;
+                }
+            }
+            return false;
+        });
+        row.addView(countryBtn, Ui.lp(-2, -2));
+
+        View bar = new View(this);
+        bar.setBackgroundColor(Ui.FILL);
+        int divM = Ui.dp(this, narrowLayout ? 6 : 10);
+        LinearLayout.LayoutParams bl = Ui.lp(Ui.dp(this, 1), Ui.dp(this, narrowLayout ? 18 : 22));
+        bl.leftMargin = divM; bl.rightMargin = divM;
+        row.addView(bar, bl);
+
+        row.addView(e, Ui.lp(0, -1, 1));
+        paintField(row, false);
+        e.setOnFocusChangeListener((v, f) -> paintField(row, f || countryBtn.hasFocus()));
+        e.setOnKeyListener((v, code, ev) -> {
+            if (ev.getAction() == android.view.KeyEvent.ACTION_DOWN
+                    && code == android.view.KeyEvent.KEYCODE_DPAD_LEFT
+                    && e.getSelectionStart() <= 0) {
+                if (countryBtn != null) countryBtn.requestFocus();
+                else if (tabPhone != null) tabPhone.requestFocus();
+                return true;
+            }
+            return false;
+        });
+        return row;
+    }
+    /** 带搜索与任意自定义国码输入的大屏区号选择弹窗。 */
+    private void showCountryPicker() {
+        final android.app.Dialog d = new android.app.Dialog(this);
+        d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        LinearLayout panel = Ui.column(this);
+        Ui.padding(panel, 24, 22, 24, 18);
+        panel.setBackground(Ui.roundStroke(this, Ui.SURFACE, 18, Ui.SEPARATOR, 1));
+
+        panel.addView(Ui.text(this, "选择国家 / 地区区号", 21, Ui.TEXT, true), Ui.lp(-1, -2));
+        TextView tip = Ui.text(this, "输入区号（如 886 / 49）或名称快速筛选，也支持直接使用任意自定义区号", 13, Ui.TEXT_3, false);
+        LinearLayout.LayoutParams tipLp = Ui.lp(-1, -2); tipLp.topMargin = Ui.dp(this, 6);
+        panel.addView(tip, tipLp);
+
+        android.widget.EditText filterInput = new android.widget.EditText(this);
+        filterInput.setHint("搜索国家/地区或直接输入区号（如 +886）");
+        filterInput.setHintTextColor(Ui.TEXT_3);
+        filterInput.setTextColor(Ui.TEXT);
+        filterInput.setTextSize(15);
+        filterInput.setSingleLine(true);
+        filterInput.setBackground(null);
+        filterInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        Ui.padding(filterInput, 14, 0, 14, 0);
+        LinearLayout filterBox = Ui.row(this);
+        filterBox.setGravity(Gravity.CENTER_VERTICAL);
+        filterBox.addView(filterInput, Ui.lp(0, -1, 1));
+        filterBox.setBackground(Ui.round(this, Ui.FILL, 12));
+        filterInput.setOnFocusChangeListener((v, f) ->
+                filterBox.setBackground(f ? Ui.roundStroke(this, Ui.SURFACE_2, 12, Ui.PRIMARY, 2) : Ui.round(this, Ui.FILL, 12)));
+        LinearLayout.LayoutParams fLp = Ui.lp(-1, Ui.dp(this, 44));
+        fLp.topMargin = Ui.dp(this, 14);
+        panel.addView(filterBox, fLp);
+
+        android.widget.ScrollView scroll = new ink.pengfei.lvguo.ui.widget.FocusScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        final LinearLayout list = Ui.column(this);
+        Ui.padding(list, 0, 10, 0, 4);
+        scroll.addView(list, new FrameLayout.LayoutParams(-1, -2));
+
+        final boolean[] picked = {false};
+        final Runnable[] renderList = new Runnable[1];
+        renderList[0] = () -> {
+            list.removeAllViews();
+            String q = filterInput.getText() == null ? "" : filterInput.getText().toString().trim();
+            String qLow = q.toLowerCase(java.util.Locale.ROOT);
+            String qDigits = q.replaceAll("[^0-9]", "");
+            boolean exactMatched = false;
+
+            java.util.List<String[]> rows = new java.util.ArrayList<>();
+            for (String[] c : COUNTRIES) {
+                if (qLow.isEmpty()
+                        || c[0].toLowerCase(java.util.Locale.ROOT).contains(qLow)
+                        || c[1].toLowerCase(java.util.Locale.ROOT).contains(qLow)
+                        || c[2].toLowerCase(java.util.Locale.ROOT).contains(qLow)
+                        || (!qDigits.isEmpty() && c[0].substring(1).startsWith(qDigits))) {
+                    rows.add(c);
+                    if (!qDigits.isEmpty() && c[0].equals("+" + qDigits)) exactMatched = true;
+                }
+            }
+
+            if (!qDigits.isEmpty() && qDigits.length() <= 4 && !qDigits.startsWith("0") && !exactMatched) {
+                String customCode = "+" + qDigits;
+                rows.add(0, new String[]{customCode, "使用自定义区号 " + customCode, ""});
+            }
+
+            for (int i = 0; i < rows.size(); i++) {
+                final String codeVal = rows.get(i)[0];
+                final String nameVal = rows.get(i)[1];
+                final boolean on = codeVal.equals(countryCode);
+                LinearLayout item = Ui.row(this);
+                item.setGravity(Gravity.CENTER_VERTICAL);
+                item.setFocusable(true);
+                if (android.os.Build.VERSION.SDK_INT >= 26) item.setDefaultFocusHighlightEnabled(false);
+                Ui.padding(item, 16, 0, 14, 0);
+                TextView lbl = Ui.text(this, nameVal.startsWith("使用自定义") ? nameVal : (nameVal + " (" + codeVal + ")"), 16, Ui.TEXT, on);
+                item.addView(lbl, Ui.lp(0, -2, 1));
+                IconView chk = new IconView(this, IconView.CHECK, 18);
+                chk.setVisibility(on ? View.VISIBLE : View.INVISIBLE);
+                item.addView(chk, Ui.lp(Ui.dp(this, 18), Ui.dp(this, 18)));
+                Runnable paint = () -> {
+                    boolean f = item.hasFocus();
+                    item.setBackground(f ? Ui.round(this, Ui.FOCUS_FILL, 12) : null);
+                    int fg = f ? Ui.ON_FOCUS : on ? Ui.ACCENT_TEXT : Ui.TEXT;
+                    lbl.setTextColor(fg);
+                    chk.setColor(fg);
+                };
+                paint.run();
+                item.setOnFocusChangeListener((v, f) -> paint.run());
+                item.setOnClickListener(v -> {
+                    picked[0] = true;
+                    countryCode = codeVal;
+                    if (countryBtn != null) countryBtn.setText(countryCode + " ▾");
+                    d.dismiss();
+                    if (phoneInput != null) phoneInput.requestFocus();
+                });
+                LinearLayout.LayoutParams lp = Ui.lp(-1, Ui.dp(this, 46));
+                lp.bottomMargin = Ui.dp(this, 4);
+                list.addView(item, lp);
+            }
+            if (rows.isEmpty()) {
+                TextView empty = Ui.text(this, "未找到匹配区号，可直接输入数字国码（如 886）", 14, Ui.TEXT_3, false);
+                Ui.padding(empty, 8, 16, 8, 16);
+                list.addView(empty, Ui.lp(-1, -2));
+            }
+        };
+        renderList[0].run();
+
+        filterInput.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable s) { renderList[0].run(); }
+        });
+        filterInput.setOnEditorActionListener((v, actionId, ev) -> {
+            if (list.getChildCount() > 0 && list.getChildAt(0).isFocusable()) {
+                list.getChildAt(0).requestFocus();
+            }
+            return true;
+        });
+
+        int maxH = Math.min(Ui.dp(this, 320), getResources().getDisplayMetrics().heightPixels - Ui.dp(this, 240));
+        panel.addView(scroll, Ui.lp(-1, Math.max(Ui.dp(this, 160), maxH)));
+
+        d.setContentView(panel);
+        Ui.popIn(panel);
+        d.setCanceledOnTouchOutside(true);
+        Ui.closeOnBack(d);
+        d.setOnDismissListener(x -> { if (!picked[0] && countryBtn != null) countryBtn.post(countryBtn::requestFocus); });
+        d.show();
+        android.view.Window w = d.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+            w.setLayout(Math.min(Ui.dp(this, 520), getResources().getDisplayMetrics().widthPixels - Ui.dp(this, 40)), -2);
+            w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            w.setDimAmount(.55f);
+            w.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+            w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
+        if (list.getChildCount() > 0) list.getChildAt(0).requestFocus();
+        else filterInput.requestFocus();
+    }
+    private String buildFullPhone() {
+        String raw = phoneInput == null ? "" : phoneInput.getText().toString().trim();
+        if (raw.startsWith("+") || raw.startsWith("00")) return raw;
+        if ("+86".equals(countryCode)) return raw;
+        return countryCode + raw;
+    }
     private void paintField(View row, boolean focused) {
         row.setBackground(focused ? Ui.roundStroke(this, Ui.SURFACE_2, 14, Ui.PRIMARY, 2) : Ui.round(this, Ui.FILL, 14));
     }
@@ -598,30 +836,50 @@ public class LoginActivity extends Activity {
         skipBtn.setId(View.generateViewId());
         tabQr.setId(View.generateViewId());
         tabPhone.setId(View.generateViewId());
+        if (countryBtn != null) countryBtn.setId(View.generateViewId());
         phoneInput.setId(View.generateViewId());
         codeInput.setId(View.generateViewId());
         sendBtn.setId(View.generateViewId());
         loginBtn.setId(View.generateViewId());
         if (refreshButton != null) refreshButton.setId(View.generateViewId());
 
+        int phoneEntryId = countryBtn != null ? countryBtn.getId() : phoneInput.getId();
         tabQr.setNextFocusRightId(tabPhone.getId());
         tabQr.setNextFocusUpId(skipBtn.getId());
         tabPhone.setNextFocusLeftId(tabQr.getId());
-        tabPhone.setNextFocusRightId(phoneInput.getId());
-        tabPhone.setNextFocusDownId(phoneInput.getId());
+        tabPhone.setNextFocusRightId(phoneEntryId);
+        tabPhone.setNextFocusDownId(phoneEntryId);
         tabPhone.setNextFocusUpId(skipBtn.getId());
 
         skipBtn.setNextFocusDownId(tabQr.getId());
         skipBtn.setNextFocusLeftId(tabPhone.getId());
 
+        if (countryBtn != null) {
+            countryBtn.setNextFocusUpId(skipBtn.getId());
+            countryBtn.setNextFocusDownId(codeInput.getId());
+            countryBtn.setNextFocusLeftId(tabPhone.getId());
+            countryBtn.setNextFocusRightId(phoneInput.getId());
+            phoneInput.setNextFocusLeftId(countryBtn.getId());
+        } else {
+            phoneInput.setNextFocusLeftId(tabPhone.getId());
+        }
         phoneInput.setNextFocusUpId(skipBtn.getId());
         phoneInput.setNextFocusDownId(codeInput.getId());
-        phoneInput.setNextFocusLeftId(tabPhone.getId());
 
         codeInput.setNextFocusUpId(phoneInput.getId());
         codeInput.setNextFocusDownId(loginBtn.getId());
         codeInput.setNextFocusRightId(sendBtn.getId());
         codeInput.setNextFocusLeftId(tabPhone.getId());
+        codeInput.setOnKeyListener((v, code, ev) -> {
+            if (ev.getAction() == android.view.KeyEvent.ACTION_DOWN
+                    && code == android.view.KeyEvent.KEYCODE_DPAD_LEFT
+                    && codeInput.getSelectionStart() <= 0
+                    && tabPhone != null) {
+                tabPhone.requestFocus();
+                return true;
+            }
+            return false;
+        });
 
         sendBtn.setNextFocusUpId(phoneInput.getId());
         sendBtn.setNextFocusDownId(loginBtn.getId());
@@ -667,8 +925,8 @@ public class LoginActivity extends Activity {
         phoneStatus.setVisibility(text != null && !text.isEmpty() ? View.VISIBLE : View.GONE);
     }
     private void doSendCode() {
-        String phone = phoneInput.getText().toString();
-        if (!ink.pengfei.lvguo.net.PhoneLogin.validCN(phone)) { setPhoneStatus("请输入正确的 11 位手机号"); return; }
+        String phone = buildFullPhone();
+        if (!ink.pengfei.lvguo.net.PhoneLogin.validPhone(phone)) { setPhoneStatus("请输入正确的手机号"); return; }
         if (System.currentTimeMillis() - codeSentAt < 60_000) return;
         codeSentAt = System.currentTimeMillis();
         sendBtn.setText("发送中…");
@@ -692,8 +950,8 @@ public class LoginActivity extends Activity {
         r[0].run();
     }
     private void doLogin() {
-        String phone = phoneInput.getText().toString(), code = codeInput.getText().toString();
-        if (!ink.pengfei.lvguo.net.PhoneLogin.validCN(phone)) { setPhoneStatus("请输入正确的手机号"); return; }
+        String phone = buildFullPhone(), code = codeInput.getText().toString();
+        if (!ink.pengfei.lvguo.net.PhoneLogin.validPhone(phone)) { setPhoneStatus("请输入正确的手机号"); return; }
         if (code.trim().length() < 4) { setPhoneStatus("请输入验证码"); return; }
         setPhoneStatus("登录中…");
         App.pool().execute(() -> {

@@ -60,8 +60,30 @@ public final class CoreBridge {
             cfg.put("lowMemory", true);
             String mode = prefs.getString(PREF_UPDATE_MODE, "");
             String customUrl = prefs.getString(PREF_UPDATE_URL, "");
-            if (mode != null && !mode.isEmpty()) cfg.put("updateMode", mode);
-            if (customUrl != null && !customUrl.isEmpty()) cfg.put("customUpdateUrl", customUrl);
+            String manifestBase = "";
+            String manifestCoreUrl = "";
+            try {
+                android.content.pm.ApplicationInfo ai = ctx.getPackageManager()
+                        .getApplicationInfo(ctx.getPackageName(), android.content.pm.PackageManager.GET_META_DATA);
+                if (ai.metaData != null) {
+                    String b = ai.metaData.getString("lvguo.update.base");
+                    if (b != null) manifestBase = b.trim();
+                    String cu = ai.metaData.getString("lvguo.core.update.url");
+                    if (cu != null) manifestCoreUrl = cu.trim();
+                }
+            } catch (Throwable ignored) {}
+            if (mode != null && !mode.isEmpty()) {
+                cfg.put("updateMode", mode);
+            } else if ("disabled".equalsIgnoreCase(manifestBase) || "off".equalsIgnoreCase(manifestBase)) {
+                cfg.put("updateMode", "disabled");
+            }
+            if (customUrl != null && !customUrl.isEmpty()) {
+                cfg.put("customUpdateUrl", customUrl);
+            } else if (!manifestCoreUrl.isEmpty()) {
+                cfg.put("customUpdateUrl", manifestCoreUrl);
+            } else if (manifestBase.startsWith("http://") || manifestBase.startsWith("https://")) {
+                cfg.put("updateBaseUrl", manifestBase);
+            }
         } catch (Exception ignored) {}
 
         String raw = nativeInit(cfg.toString());

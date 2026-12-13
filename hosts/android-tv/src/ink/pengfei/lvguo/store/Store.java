@@ -332,7 +332,10 @@ public final class Store {
         java.util.Map<String, JSONObject> merged = new java.util.LinkedHashMap<>();
         long newestCloud = 0;
         long nowMs = System.currentTimeMillis();
-        DELETED_HISTORY_TS.entrySet().removeIf(ent -> nowMs - ent.getValue() > 120_000L);
+        java.util.Iterator<java.util.Map.Entry<String, Long>> delIt = DELETED_HISTORY_TS.entrySet().iterator();
+        while (delIt.hasNext()) {
+            if (nowMs - delIt.next().getValue() > 120_000L) delIt.remove();
+        }
         for (ink.pengfei.lvguo.net.Account.Entry e : cloud) {
             Long delAt = DELETED_HISTORY_TS.get(e.seriesId);
             if (delAt != null && (e.time <= delAt + 5000L || nowMs - delAt < 30_000L)) continue;
