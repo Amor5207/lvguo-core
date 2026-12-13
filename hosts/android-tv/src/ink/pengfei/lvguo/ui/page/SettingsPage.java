@@ -439,7 +439,13 @@ public class SettingsPage extends Page {
         care.items.add(new Item("care_remind", "久看提醒", () -> WatchCare.remindOn() ? "开启" : "关闭", row ->
                 choiceOnOff(row, "久看提醒", "连续观看每满 1 小时提示一次",
                         WatchCare.remindOn(), on -> WatchCare.setRemindOn(on))));
-        care.items.add(new Item("care_clock", "整点报时", () -> WatchCare.clockLabel(WatchCare.clockStep()), row -> {
+        care.items.add(new Item("care_clock", "整点报时",
+                () -> App.prefs().getBoolean("player_clock", false) ? "已停用（已开常驻时间）" : WatchCare.clockLabel(WatchCare.clockStep()),
+                row -> {
+            if (App.prefs().getBoolean("player_clock", false)) {
+                android.widget.Toast.makeText(host, "已开启「播放页时间」常驻显示，整点报时自动失效", android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
             String[] labels = new String[WatchCare.CLOCK_OPTIONS.length];
             for (int i = 0; i < labels.length; i++) labels[i] = WatchCare.clockLabel(WatchCare.CLOCK_OPTIONS[i]);
             TvDialog.choose(host, "整点报时", "在画面右上角显示当前时间",

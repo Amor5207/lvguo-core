@@ -477,7 +477,10 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         if(clockView!=null){
             boolean showClock=formal && App.prefs().getBoolean("player_clock",false);
             clockView.setVisibility(showClock?View.VISIBLE:View.GONE);
-            if(showClock)updateClockText();
+            if(showClock){
+                updateClockText();
+                if(clockBadge!=null){ui.removeCallbacks(clockHide);clockBadge.animate().cancel();clockBadge.setVisibility(View.GONE);}
+            }
         }
         if(miniProgress!=null){
             boolean showMini=formal && !chromeVisible && !isEpisodeOpen() && !errorVisible()
@@ -1117,6 +1120,9 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private void configurePlayer(final ink.pengfei.lvguo.media.CompatMediaPlayer media){
         media.setOnVideoSizeChangedListener((mp,w,h)->{ if(player==media && !destroyed) fitVideoSize(w,h); });
         media.setOnCompletionListener(mp->{ if(player==mp && !destroyed) onEpisodeComplete(); });
+        media.setEpisodeTransitionListener((mediaId,oldPosMs,completed)->{
+            if(player==media && !destroyed) advanceQueuedEpisode(media,mediaId,oldPosMs,completed,sequence);
+        });
         // Media3 的掉帧回调在其内部播放线程触发，所有状态判断与重启都投递回 UI 线程。
         media.setPerformanceListener((dropped,window,offsetUs)->{
             if(player!=media || destroyed)return;
@@ -1254,11 +1260,15 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         seekPreview=-1;ui.removeCallbacks(commitSeek);timeline.setProgress(0);timeline.setSecondaryProgress(0);setTimes(0,0);
         subtitle.setText("第 "+next.index+" 集  /  "+episodes.size()+" 集    ·    "+nextGear.shortSide()+"P");
         qualityButton.setText(nextGear.shortSide()+"P");readyHint.setText("");
+        if(nextGear!=null)fitVideoSize(nextGear.width,nextGear.height);
+        applyPlaybackSpeed(false);
         ink.pengfei.lvguo.remote.PlaybackControl.starting(seriesId,seriesTitle,next.index,playbackIntent().getStringExtra(EXTRA_COVER));
         ink.pengfei.lvguo.remote.PlaybackControl.settings(playbackSpeed,nextGear.shortSide()+"P");
-        Store.markHistory(seriesId,seriesTitle,next.index,index,next.vid,playbackIntent().getStringExtra(EXTRA_COVER),episodes.size());
+        if(feedCanRecordHistory(index,0,0)){
+            Store.markHistory(seriesId,seriesTitle,next.index,index,next.vid,playbackIntent().getStringExtra(EXTRA_COVER),episodes.size());
+        }
         loadDanmaku(seq,next);refreshEpisodeCells();
-        if(foreground && !paused)media.start();
+        if(foreground && !paused){media.setVolume(1f,1f);media.start();}
         monitorStart(seq,media);
         android.util.Log.i("TVPlayback","Seamless episode transition "+previousIndex+" -> "+index+" auto="+completed);
     }
@@ -2649,9 +2659,12 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         if(left>0){showRestCountdown(left);ui.postDelayed(this,1000);return;}   // 倒计时期间不叠加其它提醒
         hideRestCountdown();
         if(isPlayingNow()){
-            // 2. 整点提示 / 3. 累计观看提醒（只在真正播放时；两者错开，不同时出现）
-            String time=ink.pengfei.lvguo.care.WatchCare.clockDue(now);
-            if(time!=null)showClock(time);
+            // 2. 整点提示 / 3. 累计观看提醒（开启常驻「播放页时间」时，定时整点报时自动失效）
+            boolean alwaysClock=App.prefs().getBoolean("player_clock",false);
+            if(!alwaysClock){
+                String time=ink.pengfei.lvguo.care.WatchCare.clockDue(now);
+                if(time!=null)showClock(time);
+            }
             int minutes=ink.pengfei.lvguo.care.WatchCare.onWatching(now);
             if(minutes>0){
                 final String text="已连续观看 "+ink.pengfei.lvguo.care.WatchCare.durationLabel(minutes)+"，请适当休息";
@@ -2705,8 +2718,9 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private void hideRestSeconds(){if(restSeconds!=null)restSeconds.setVisibility(View.GONE);}
     private void hideRestCountdown(){hideRestSeconds();restStage=0;}
 
-    /** 整点 / 半点提示：右上角显示当前时间 4 秒后淡出，不打断播放。 */
+    /** 整点 / 半点提示：右上角显示当前时间后淡出，不打断播放；若已开启常驻播放页时间则跳过。 */
     private void showClock(String time){
+        if(App.prefs().getBoolean("player_clock",false))return;
         if(clockBadge==null){
             ViewGroup parent=(ViewGroup)noticeView.getParent();
             clockBadge=text("",22,0xFFFFFFFF,true);clockBadge.setGravity(Gravity.CENTER);
