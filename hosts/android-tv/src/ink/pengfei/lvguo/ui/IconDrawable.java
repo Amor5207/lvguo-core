@@ -238,6 +238,10 @@ public final class IconDrawable extends Drawable {
                 flush(canvas); fill(null); path.addCircle(12, 16.6f, 1.2f, Path.Direction.CW); break;
             case IconView.CHEVRON_RIGHT:
                 path.moveTo(9.4f, 5.6f); path.lineTo(15.8f, 12); path.lineTo(9.4f, 18.4f); break;
+            case IconView.CHEVRON_DOWN:
+                path.moveTo(5.6f, 9.4f); path.lineTo(12, 15.8f); path.lineTo(18.4f, 9.4f); break;
+            case IconView.CHEVRON_UP:
+                path.moveTo(5.6f, 14.6f); path.lineTo(12, 8.2f); path.lineTo(18.4f, 14.6f); break;
             case IconView.BACK:
                 path.moveTo(14.6f, 5.6f); path.lineTo(8.2f, 12); path.lineTo(14.6f, 18.4f); break;
             case IconView.CLOSE:
