@@ -563,7 +563,13 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
                 .dispatch_session(
                     sid,
                     "comments",
-                    json!({ "id": qstr("id"), "vid": vid, "cursor": qstr("cursor") }),
+                    json!({
+                        "id": qstr("id"),
+                        "vid": vid,
+                        "cursor": qstr("cursor"),
+                        "offset": qstr("offset").parse::<i64>().unwrap_or(0),
+                        "count": qstr("count").parse::<i64>().unwrap_or(20),
+                    }),
                 )
                 .await
                 .map_err(map_err)?;
@@ -602,7 +608,9 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
                         "seriesId": qstr("seriesId"),
                         "vid": qstr("vid"),
                         "commentId": qstr("commentId"),
-                        "cursor": qstr("cursor")
+                        "cursor": qstr("cursor"),
+                        "offset": qstr("offset").parse::<i64>().unwrap_or(0),
+                        "count": qstr("count").parse::<i64>().unwrap_or(20)
                     }),
                 )
                 .await

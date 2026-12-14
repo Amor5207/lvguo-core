@@ -1716,11 +1716,16 @@ impl AppCore {
     async fn act_comments(&self, sid: &str, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
         let id = pstr(params, "id");
         let vid = pstr(params, "vid");
-        let cursor = pstr(params, "cursor");
-        let mut res = self
-            .content
-            .comments(&cookie_of(&acct.user), &id, &vid, &cursor)
-            .await?;
+        let mut res = if vid.is_empty() {
+            // 整剧剧评：官网公开接口，offset 翻页。
+            let (offset, count) = review_page_params(params);
+            self.content.series_reviews(&id, offset, count).await?
+        } else {
+            let cursor = pstr(params, "cursor");
+            self.content
+                .comments(&cookie_of(&acct.user), &id, &vid, &cursor)
+                .await?
+        };
         let mine = self
             .my_comment_ids
             .lock()
@@ -1843,15 +1848,24 @@ impl AppCore {
             let c = pstr(params, "commentId");
             if c.is_empty() { pstr(params, "id") } else { c }
         };
-        let mut res = self.content
-            .comment_replies(
-                &cookie_of(&acct.user),
-                &pstr(params, "seriesId"),
-                &pstr(params, "vid"),
-                &comment_id,
-                &pstr(params, "cursor"),
-            )
-            .await?;
+        let vid = pstr(params, "vid");
+        let mut res = if vid.is_empty() {
+            // 整剧剧评回复：官网公开接口，offset 翻页。
+            let (offset, count) = review_page_params(params);
+            self.content
+                .series_review_replies(&comment_id, offset, count)
+                .await?
+        } else {
+            self.content
+                .comment_replies(
+                    &cookie_of(&acct.user),
+                    &pstr(params, "seriesId"),
+                    &vid,
+                    &comment_id,
+                    &pstr(params, "cursor"),
+                )
+                .await?
+        };
         let mine: std::collections::HashSet<String> = self
             .my_comment_ids
             .lock()
@@ -2283,6 +2297,27 @@ fn pstr(v: &Value, key: &str) -> String {
         .to_string()
 }
 
+/// 官网整剧剧评/回复的分页参数：`offset` 优先（数字或数字字符串），
+/// 兼容旧客户端只传 `cursor`；`count` 归一化到 1..=30，默认 20。
+fn review_page_params(v: &Value) -> (i32, i32) {
+    let mut offset = v["offset"]
+        .as_i64()
+        .or_else(|| pstr(v, "offset").parse::<i64>().ok())
+        .unwrap_or(0)
+        .max(0);
+    if offset == 0 {
+        if let Ok(n) = pstr(v, "cursor").parse::<i64>() {
+            offset = n.max(0);
+        }
+    }
+    let count = v["count"]
+        .as_i64()
+        .or_else(|| pstr(v, "count").parse::<i64>().ok())
+        .unwrap_or(0);
+    let count = if count <= 0 { 20 } else { count.min(30) } as i32;
+    (offset.min(i32::MAX as i64) as i32, count)
+}
+
 /// 根据文件后缀推断 HTTP MIME 类型。
 pub fn guess_mime(path: &str) -> &'static str {
     let lower = path.to_ascii_lowercase();
@@ -2306,5 +2341,29 @@ pub fn guess_mime(path: &str) -> &'static str {
         "video/mp4"
     } else {
         "application/octet-stream"
+    }
+}
+
+#[cfg(test)]
+mod review_page_tests {
+    use super::*;
+
+    #[test]
+    fn offset_wins_over_cursor() {
+        let p = json!({ "offset": 40, "cursor": "20", "count": 10 });
+        assert_eq!(review_page_params(&p), (40, 10));
+    }
+
+    #[test]
+    fn cursor_is_legacy_offset() {
+        let p = json!({ "cursor": "20" });
+        assert_eq!(review_page_params(&p), (20, 20));
+    }
+
+    #[test]
+    fn string_numbers_and_clamp_are_normalized() {
+        assert_eq!(review_page_params(&json!({ "offset": "30", "count": "0" })), (30, 20));
+        assert_eq!(review_page_params(&json!({ "offset": "-5", "count": "99" })), (0, 30));
+        assert_eq!(review_page_params(&json!({})), (0, 20));
     }
 }
