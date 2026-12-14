@@ -219,7 +219,7 @@ public class DetailPage extends Page {
         comments.setOnClickListener(v->{if(mSeriesId!=null)ink.pengfei.lvguo.ui.widget.CommentsDialog.show(host,mSeriesId);});
         LinearLayout.LayoutParams commentLp=Ui.lp(-2,Ui.dp(ctx,compactHeader?40:52));commentLp.leftMargin=Ui.dp(ctx,10);mActions.addView(comments,commentLp);
 
-        mRelatedBtn = iconButton("同 IP", IconView.CHEVRON_DOWN);
+        mRelatedBtn = iconButton("展开同 IP", IconView.CHEVRON_DOWN);
         mRelatedBtn.setOnFocusChangeListener((v, f) -> Ui.buttonState(mRelatedBtn, f, mRelatedExpanded));
         mRelatedBtn.setOnClickListener(v -> toggleRelatedExpanded());
         LinearLayout.LayoutParams relBtnLp = Ui.lp(-2, Ui.dp(ctx, compactHeader ? 40 : 52));
@@ -433,7 +433,7 @@ public class DetailPage extends Page {
 
     private void updateRelatedToggleUi() {
         if (mRelatedBtn != null) {
-            mRelatedBtn.setText(mRelatedExpanded ? "收起同 IP" : "同 IP");
+            mRelatedBtn.setText(mRelatedExpanded ? "收起同 IP" : "展开同 IP");
             int iconType = mRelatedExpanded ? IconView.CHEVRON_UP : IconView.CHEVRON_DOWN;
             for (android.graphics.drawable.Drawable d : mRelatedBtn.getCompoundDrawables()) {
                 if (d instanceof ink.pengfei.lvguo.ui.IconDrawable) {
