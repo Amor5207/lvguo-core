@@ -101,6 +101,30 @@ impl SuggestMode {
     }
 }
 
+/// 整剧剧评来源策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SeriesReviewsMode {
+    /// 默认：优先官网公开实名剧评，失败或为空时自动回退 App 签名接口。
+    #[default]
+    Auto,
+    /// 仅走官网公开实名剧评接口。
+    Web,
+    /// 仅走 App 签名剧评接口（`/reading/ugc/novel_comment/book/v1/`）。
+    App,
+}
+
+impl SeriesReviewsMode {
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" | "default" | "both" => Some(Self::Auto),
+            "web" | "web_only" | "pc" => Some(Self::Web),
+            "app" | "app_only" => Some(Self::App),
+            _ => None,
+        }
+    }
+}
+
 /// 可选设备画像局部覆盖（只填需要覆盖的字段，未填项沿用内置稳定基线）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -189,6 +213,9 @@ pub struct CoreOptions {
     /// 频道列表内存缓存 TTL 秒数（默认 1800；0 表示禁用缓存；范围 0..=86400）。
     #[serde(default)]
     pub channels_cache_ttl_secs: Option<u64>,
+    /// 整剧剧评来源策略：auto（默认，优先官网并自动回退 App）/ web / app。
+    #[serde(default)]
+    pub series_reviews_mode: SeriesReviewsMode,
     /// 官网整剧剧评与回复内存缓存 TTL 秒数（默认 120；0 表示禁用缓存；范围 0..=3600）。
     #[serde(default)]
     pub series_reviews_cache_ttl_secs: Option<u64>,
@@ -271,6 +298,7 @@ impl CoreOptions {
         "detailCacheTtlSecs",
         "feedCacheTtlSecs",
         "channelsCacheTtlSecs",
+        "seriesReviewsMode",
         "seriesReviewsCacheTtlSecs",
         "seriesReviewsTimeoutMs",
         "seriesReviewsBaseUrl",
@@ -460,6 +488,12 @@ impl CoreOptions {
         if let Some(v) = obj.get("channelsCacheTtlSecs").and_then(|v| v.as_u64()) {
             self.channels_cache_ttl_secs = Some(v.min(86_400));
             live.push("channelsCacheTtlSecs".into());
+        }
+        if let Some(v) = obj.get("seriesReviewsMode").and_then(|v| v.as_str()) {
+            if let Some(m) = SeriesReviewsMode::parse_str(v) {
+                self.series_reviews_mode = m;
+                live.push("seriesReviewsMode".into());
+            }
         }
         if let Some(v) = obj.get("seriesReviewsCacheTtlSecs").and_then(|v| v.as_u64()) {
             self.series_reviews_cache_ttl_secs = Some(v.min(3600));

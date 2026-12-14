@@ -1,6 +1,6 @@
 use crate::config::{
     default_device_profile, default_playback_config, CoreOptions, DeviceProfile, PlaybackConfig,
-    SuggestMode,
+    SeriesReviewsMode, SuggestMode,
 };
 use crate::sign::passport::protocol_random;
 use crate::sign::v5::PlaybackSigner;
@@ -1747,6 +1747,7 @@ impl Content {
             "next_offset": next_offset,
             "has_more": has_more,
             "total": total,
+            "source": "web",
         });
         self.put_cached(
             cache_key,
@@ -1754,6 +1755,120 @@ impl Content {
             Duration::from_secs(ttl_secs),
         );
         Ok(out)
+    }
+
+    /// 整剧剧评（App 签名接口 `/reading/ugc/novel_comment/book/v1/`）。
+    pub async fn series_reviews_app(
+        &self,
+        cookie: &str,
+        series_id: &str,
+        offset: i32,
+        count: i32,
+    ) -> Result<Value, String> {
+        let id = series_id.trim();
+        if !is_digits(id) {
+            return Err("剧集编号无效".into());
+        }
+        let offset = offset.max(0);
+        let count = if count <= 0 {
+            WEB_REVIEWS_PAGE_SIZE
+        } else {
+            count.min(30)
+        };
+        let ttl_secs = self.opts().effective_series_reviews_cache_ttl_secs();
+        let cache_key = format!("series_reviews_app:{id}:{offset}:{count}");
+        if ttl_secs > 0 {
+            if let Some(CacheVal::Json(v)) = self.get_cached(&cache_key) {
+                return Ok(v);
+            }
+        }
+        let q = vec![
+            ("book_id".into(), id.to_string()),
+            ("offset".into(), offset.to_string()),
+            ("count".into(), count.to_string()),
+            ("sort".into(), "0".into()),
+            ("query_type".into(), "0".into()),
+        ];
+        let m = self
+            .call_dynamic_api(cookie, "comments_book", &q, None)
+            .await?;
+        let code = jnum(&m["code"]) as i64;
+        if code != 0 {
+            let msg = jstr(&m["message"]);
+            return Err(if msg.is_empty() {
+                format!("App 剧评加载失败（code={code}）")
+            } else {
+                msg
+            });
+        }
+        let d = &m["data"];
+        let rows = d["comment"]
+            .as_array()
+            .or_else(|| d["comment_list"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        let total = (jnum(&d["comment_cnt"]) as i64).max(rows.len() as i64);
+        let items: Vec<Value> = rows.iter().filter_map(render_app_book_review).collect();
+        let next_offset = {
+            let no = jnum(&d["next_offset"]) as i32;
+            if no > offset {
+                no
+            } else {
+                offset.saturating_add(rows.len() as i32)
+            }
+        };
+        let has_more = d["has_more"].as_bool().unwrap_or(false) && !items.is_empty();
+        let out = serde_json::json!({
+            "items": items,
+            "cursor": next_offset.to_string(),
+            "next_offset": next_offset,
+            "has_more": has_more,
+            "total": total,
+            "source": "app",
+        });
+        self.put_cached(
+            cache_key,
+            CacheVal::Json(out.clone()),
+            Duration::from_secs(ttl_secs),
+        );
+        Ok(out)
+    }
+
+    /// 整剧剧评统一入口：按 `CoreOptions.series_reviews_mode` 或单次 `mode_override` 路由。
+    pub async fn series_reviews_with_mode(
+        &self,
+        cookie: &str,
+        series_id: &str,
+        offset: i32,
+        count: i32,
+        mode_override: Option<SeriesReviewsMode>,
+    ) -> Result<Value, String> {
+        let mode = mode_override.unwrap_or(self.opts().series_reviews_mode);
+        match mode {
+            SeriesReviewsMode::Web => self.series_reviews(series_id, offset, count).await,
+            SeriesReviewsMode::App => {
+                self.series_reviews_app(cookie, series_id, offset, count)
+                    .await
+            }
+            SeriesReviewsMode::Auto => match self.series_reviews(series_id, offset, count).await {
+                Ok(v) if !v["items"].as_array().map(|a| a.is_empty()).unwrap_or(true) => Ok(v),
+                Ok(web_empty) => match self
+                    .series_reviews_app(cookie, series_id, offset, count)
+                    .await
+                {
+                    Ok(app_v)
+                        if !app_v["items"].as_array().map(|a| a.is_empty()).unwrap_or(true) =>
+                    {
+                        Ok(app_v)
+                    }
+                    _ => Ok(web_empty),
+                },
+                Err(web_err) => self
+                    .series_reviews_app(cookie, series_id, offset, count)
+                    .await
+                    .map_err(|_| web_err),
+            },
+        }
     }
 
     /// 整剧剧评回复（官网 PC 公开接口，免登录/免签名）。
@@ -1835,6 +1950,7 @@ impl Content {
             "next_offset": next_offset,
             "has_more": has_more,
             "total": total,
+            "source": "web",
         });
         self.put_cached(
             cache_key,
@@ -1842,6 +1958,62 @@ impl Content {
             Duration::from_secs(ttl_secs),
         );
         Ok(out)
+    }
+
+    /// 整剧剧评回复统一入口：按 `series_reviews_mode` 或单次 `mode_override` 路由。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn series_review_replies_with_mode(
+        &self,
+        cookie: &str,
+        series_id: &str,
+        comment_id: &str,
+        offset: i32,
+        count: i32,
+        cursor: &str,
+        mode_override: Option<SeriesReviewsMode>,
+    ) -> Result<Value, String> {
+        let mode = mode_override.unwrap_or(self.opts().series_reviews_mode);
+        match mode {
+            SeriesReviewsMode::Web => {
+                self.series_review_replies(comment_id, offset, count).await
+            }
+            SeriesReviewsMode::App => {
+                let mut res = self
+                    .comment_replies(cookie, series_id, "", comment_id, cursor)
+                    .await?;
+                res["source"] = Value::String("app".into());
+                Ok(res)
+            }
+            SeriesReviewsMode::Auto => {
+                match self.series_review_replies(comment_id, offset, count).await {
+                    Ok(v) if !v["items"].as_array().map(|a| a.is_empty()).unwrap_or(true) => Ok(v),
+                    Ok(web_empty) => {
+                        match self
+                            .comment_replies(cookie, series_id, "", comment_id, cursor)
+                            .await
+                        {
+                            Ok(mut app_v)
+                                if !app_v["items"].as_array().map(|a| a.is_empty()).unwrap_or(true) =>
+                            {
+                                app_v["source"] = Value::String("app".into());
+                                Ok(app_v)
+                            }
+                            _ => Ok(web_empty),
+                        }
+                    }
+                    Err(web_err) => match self
+                        .comment_replies(cookie, series_id, "", comment_id, cursor)
+                        .await
+                    {
+                        Ok(mut app_v) => {
+                            app_v["source"] = Value::String("app".into());
+                            Ok(app_v)
+                        }
+                        Err(_) => Err(web_err),
+                    },
+                }
+            }
+        }
     }
 
     /// 官方原著资料：以 seriesId 为锚点，返回 book_data。
@@ -5608,6 +5780,76 @@ fn matches_query_any(items: &[Series], query: &str) -> bool {
     })
 }
 
+/// App 签名整剧剧评条目归一化（`/reading/ugc/novel_comment/book/v1/` 的 `NovelComment`）。
+fn render_app_book_review(row: &Value) -> Option<Value> {
+    let id = first_val_str(&[&row["comment_id"], &row["id"]])
+        .trim()
+        .to_string();
+    let text = comment_text(&row["text"]).trim().to_string();
+    let text = if text.is_empty() {
+        comment_text(&row["content"]).trim().to_string()
+    } else {
+        text
+    };
+    if id.is_empty() || text.is_empty() {
+        return None;
+    }
+    let user_info = &row["user_info"];
+    let user = first_val_str(&[
+        &user_info["user_name"],
+        &user_info["screen_name"],
+        &user_info["name"],
+        &row["user_name"],
+    ])
+    .trim()
+    .to_string();
+    let avatar = img_url(
+        first_val_str(&[
+            &user_info["user_avatar"],
+            &user_info["avatar_url"],
+            &user_info["avatar"],
+        ])
+        .trim(),
+    );
+    let rating = (jnum(&row["score"]) as i64).clamp(0, 10);
+    let score = if rating > 0 {
+        rating.to_string()
+    } else {
+        String::new()
+    };
+    let likes = {
+        let a = jnum(&row["digg_count"]) as i64;
+        if a > 0 {
+            a
+        } else {
+            jnum(&row["common_stat"]["digg_count"]) as i64
+        }
+    }
+    .max(0);
+    let reply_count = {
+        let a = jnum(&row["reply_count"]) as i64;
+        if a > 0 {
+            a
+        } else {
+            jnum(&row["common_stat"]["reply_count"]) as i64
+        }
+    }
+    .max(0);
+    let created = (jnum(&row["create_timestamp"]) as i64).max(0);
+    Some(serde_json::json!({
+        "id": id,
+        "user": if user.is_empty() { "红果观众".to_string() } else { user },
+        "avatar": avatar,
+        "text": text,
+        "rating": rating,
+        "score": score,
+        "likes": likes,
+        "replyCount": reply_count,
+        "created": created,
+        "isMine": false,
+    }))
+}
+
 /// 官网 PC 整剧剧评条目归一化：保留公开昵称、头像、1-10 评分与点赞/回复数。
 fn render_web_review(row: &Value) -> Option<Value> {
     let id = jstr(&row["id"]).trim().to_string();
@@ -6189,6 +6431,46 @@ mod live_series_reviews_tests {
             page["total"], first["user"], first["likes"]
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live upstream network"]
+    async fn live_series_reviews_app_mode_returns_items() {
+        let root = std::env::current_dir()
+            .unwrap_or_else(|_| std::env::temp_dir())
+            .join("target");
+        let dir = root.join(format!("lvguo-reviews-app-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let http = build_http_client(15);
+        let config = default_playback_config();
+        let devices = Arc::new(DeviceStore::new_with_profile(
+            &dir,
+            http.clone(),
+            config.device_profile.clone(),
+        ));
+        let content = Content::new_with_config(http, devices, config);
+
+        let res = content
+            .series_reviews_with_mode(
+                "",
+                "7703820735365532734",
+                0,
+                10,
+                Some(SeriesReviewsMode::App),
+            )
+            .await
+            .expect("app series reviews should succeed");
+        let items = res["items"].as_array().expect("items array");
+        println!(
+            "app series reviews: source={:?}, total={}, count={}, first={:?}",
+            res["source"],
+            res["total"],
+            items.len(),
+            items.first()
+        );
+        assert_eq!(res["source"], "app");
+        assert!(!items.is_empty(), "app series reviews should return non-empty items");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

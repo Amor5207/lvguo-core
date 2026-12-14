@@ -595,6 +595,7 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
                         "cursor": qstr("cursor"),
                         "offset": qstr("offset").parse::<i64>().unwrap_or(0),
                         "count": qstr("count").parse::<i64>().unwrap_or(20),
+                        "mode": qstr("mode"),
                     }),
                 )
                 .await
@@ -636,7 +637,8 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
                         "commentId": qstr("commentId"),
                         "cursor": qstr("cursor"),
                         "offset": qstr("offset").parse::<i64>().unwrap_or(0),
-                        "count": qstr("count").parse::<i64>().unwrap_or(20)
+                        "count": qstr("count").parse::<i64>().unwrap_or(20),
+                        "mode": qstr("mode")
                     }),
                 )
                 .await

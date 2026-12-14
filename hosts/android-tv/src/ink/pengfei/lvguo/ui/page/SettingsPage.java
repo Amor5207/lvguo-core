@@ -288,6 +288,19 @@ public class SettingsPage extends Page {
                             host.invalidateSearchPage();
                             refreshRows();
                         })));
+        final String[] relatedModes = {"默认折叠", "默认展开", "隐藏"};
+        look.items.add(new Item("detail_related_mode", "详情原著与同 IP", () -> {
+            int m = App.prefs().getInt("detail_related_mode", 0);
+            return relatedModes[m < 0 || m >= relatedModes.length ? 0 : m];
+        }, row -> {
+            int cur = App.prefs().getInt("detail_related_mode", 0);
+            if (cur < 0 || cur >= relatedModes.length) cur = 0;
+            TvDialog.choose(host, "详情原著与同 IP", "位于选集下方，默认折叠以突出选集主次关系",
+                    relatedModes, cur, row, i -> {
+                        App.prefs().edit().putInt("detail_related_mode", i).apply();
+                        refreshRows();
+                    });
+        }));
         sections.add(look);
 
         // 数据：缓存、观看记录各一行，清理操作都在二级菜单里
