@@ -44,7 +44,6 @@ const WEB_SEARCH_BASE: &str = "https://hongguoduanju.com";
 const WEB_REVIEWS_PATH: &str = "/api/pc/comments";
 const WEB_REVIEW_REPLIES_PATH: &str = "/api/pc/comment-replies";
 const WEB_REVIEWS_PAGE_SIZE: i32 = 20;
-const WEB_REVIEWS_CACHE_TTL_SECS: u64 = 120;
 /// 设备注册按机房分多个域名；某个机房拒发新设备时（返回 device_id=0）自动切换下一个。
 const MINI_REEL_SINGLE_DEVICE_BASES: [&str; 3] = [
     "https://log5-applog-lq.fqnovel.com",
@@ -1688,11 +1687,16 @@ impl Content {
         } else {
             count.min(30)
         };
+        let opts = self.opts();
+        let ttl_secs = opts.effective_series_reviews_cache_ttl_secs();
         let cache_key = format!("series_reviews:{id}:{offset}:{count}");
-        if let Some(CacheVal::Json(v)) = self.get_cached(&cache_key) {
-            return Ok(v);
+        if ttl_secs > 0 {
+            if let Some(CacheVal::Json(v)) = self.get_cached(&cache_key) {
+                return Ok(v);
+            }
         }
-        let url = format!("{WEB_SEARCH_BASE}{WEB_REVIEWS_PATH}");
+        let base = opts.effective_series_reviews_base_url();
+        let url = format!("{base}{WEB_REVIEWS_PATH}");
         let offset_s = offset.to_string();
         let count_s = count.to_string();
         let resp = self
@@ -1711,8 +1715,8 @@ impl Content {
             )
             .header("Accept", "application/json")
             .header("Accept-Language", "zh-CN,zh;q=0.9")
-            .header("Referer", "https://hongguoduanju.com/")
-            .timeout(Duration::from_secs(10))
+            .header("Referer", format!("{base}/"))
+            .timeout(Duration::from_millis(opts.effective_series_reviews_timeout_ms()))
             .send()
             .await
             .map_err(|e| format!("剧评加载失败: {e}"))?;
@@ -1747,7 +1751,7 @@ impl Content {
         self.put_cached(
             cache_key,
             CacheVal::Json(out.clone()),
-            Duration::from_secs(WEB_REVIEWS_CACHE_TTL_SECS),
+            Duration::from_secs(ttl_secs),
         );
         Ok(out)
     }
@@ -1772,11 +1776,16 @@ impl Content {
         } else {
             count.min(30)
         };
+        let opts = self.opts();
+        let ttl_secs = opts.effective_series_reviews_cache_ttl_secs();
         let cache_key = format!("series_review_replies:{id}:{offset}:{count}");
-        if let Some(CacheVal::Json(v)) = self.get_cached(&cache_key) {
-            return Ok(v);
+        if ttl_secs > 0 {
+            if let Some(CacheVal::Json(v)) = self.get_cached(&cache_key) {
+                return Ok(v);
+            }
         }
-        let url = format!("{WEB_SEARCH_BASE}{WEB_REVIEW_REPLIES_PATH}");
+        let base = opts.effective_series_reviews_base_url();
+        let url = format!("{base}{WEB_REVIEW_REPLIES_PATH}");
         let offset_s = offset.to_string();
         let count_s = count.to_string();
         let resp = self
@@ -1794,8 +1803,8 @@ impl Content {
             )
             .header("Accept", "application/json")
             .header("Accept-Language", "zh-CN,zh;q=0.9")
-            .header("Referer", "https://hongguoduanju.com/")
-            .timeout(Duration::from_secs(10))
+            .header("Referer", format!("{base}/"))
+            .timeout(Duration::from_millis(opts.effective_series_reviews_timeout_ms()))
             .send()
             .await
             .map_err(|e| format!("剧评回复加载失败: {e}"))?;
@@ -1830,7 +1839,7 @@ impl Content {
         self.put_cached(
             cache_key,
             CacheVal::Json(out.clone()),
-            Duration::from_secs(WEB_REVIEWS_CACHE_TTL_SECS),
+            Duration::from_secs(ttl_secs),
         );
         Ok(out)
     }
@@ -1840,10 +1849,13 @@ impl Content {
         if !is_digits(series_id) {
             return Err("剧集编号无效".into());
         }
+        let ttl_secs = self.opts().effective_related_works_cache_ttl_secs();
         let cache_key = format!("book_info:{series_id}");
-        if let Some(CacheVal::Json(v)) = self.get_cached(&cache_key) {
-            if let Ok(info) = serde_json::from_value::<BookInfo>(v) {
-                return Ok(info);
+        if ttl_secs > 0 {
+            if let Some(CacheVal::Json(v)) = self.get_cached(&cache_key) {
+                if let Ok(info) = serde_json::from_value::<BookInfo>(v) {
+                    return Ok(info);
+                }
             }
         }
         let q = vec![
@@ -1886,7 +1898,7 @@ impl Content {
             info = BookInfo::default();
         }
         if let Ok(v) = serde_json::to_value(&info) {
-            self.put_cached(cache_key, CacheVal::Json(v), Duration::from_secs(600));
+            self.put_cached(cache_key, CacheVal::Json(v), Duration::from_secs(ttl_secs));
         }
         Ok(info)
     }
@@ -1900,6 +1912,7 @@ impl Content {
         if !is_digits(series_id) {
             return Err("剧集编号无效".into());
         }
+        let ttl_secs = self.opts().effective_related_works_cache_ttl_secs();
         let current_album = self
             .detail(cookie, series_id)
             .await
@@ -1910,17 +1923,21 @@ impl Content {
         } else {
             Some(format!("related_works:album:{current_album}"))
         };
-        if let Some(key) = album_cache_key.as_ref() {
-            if let Some(CacheVal::Json(v)) = self.get_cached(key) {
-                if let Ok(out) = serde_json::from_value::<RelatedWorks>(v) {
-                    return Ok(restore_related_works(out, series_id));
+        if ttl_secs > 0 {
+            if let Some(key) = album_cache_key.as_ref() {
+                if let Some(CacheVal::Json(v)) = self.get_cached(key) {
+                    if let Ok(out) = serde_json::from_value::<RelatedWorks>(v) {
+                        return Ok(restore_related_works(out, series_id));
+                    }
                 }
             }
         }
         let cache_key = format!("related_works:{series_id}");
-        if let Some(CacheVal::Json(v)) = self.get_cached(&cache_key) {
-            if let Ok(out) = serde_json::from_value::<RelatedWorks>(v) {
-                return Ok(restore_related_works(out, series_id));
+        if ttl_secs > 0 {
+            if let Some(CacheVal::Json(v)) = self.get_cached(&cache_key) {
+                if let Ok(out) = serde_json::from_value::<RelatedWorks>(v) {
+                    return Ok(restore_related_works(out, series_id));
+                }
             }
         }
         let q = vec![
@@ -1955,9 +1972,9 @@ impl Content {
         out.total = out.series.len() as i32;
         if let Ok(v) = serde_json::to_value(&out) {
             let key = album_cache_key.unwrap_or(cache_key);
-            self.put_cached(key, CacheVal::Json(v), Duration::from_secs(600));
+            self.put_cached(key, CacheVal::Json(v), Duration::from_secs(ttl_secs));
         }
-        Ok(out)
+        Ok(restore_related_works(out, series_id))
     }
 
     /// 批量补充官方系列/专辑 ID。detail_batch 单次最多 21 个 seriesId。

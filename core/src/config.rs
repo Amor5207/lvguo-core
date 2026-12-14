@@ -189,6 +189,18 @@ pub struct CoreOptions {
     /// 频道列表内存缓存 TTL 秒数（默认 1800；0 表示禁用缓存；范围 0..=86400）。
     #[serde(default)]
     pub channels_cache_ttl_secs: Option<u64>,
+    /// 官网整剧剧评与回复内存缓存 TTL 秒数（默认 120；0 表示禁用缓存；范围 0..=3600）。
+    #[serde(default)]
+    pub series_reviews_cache_ttl_secs: Option<u64>,
+    /// 官网整剧剧评请求超时毫秒数（默认 10000；范围 1000..=30000）。
+    #[serde(default)]
+    pub series_reviews_timeout_ms: Option<u64>,
+    /// 官网整剧剧评接口基址覆盖（默认 `"https://hongguoduanju.com"`，支持自建反代）。
+    #[serde(default)]
+    pub series_reviews_base_url: Option<String>,
+    /// 原著资料与同 IP 相关作品内存缓存 TTL 秒数（默认 600；0 表示禁用缓存；范围 0..=3600）。
+    #[serde(default)]
+    pub related_works_cache_ttl_secs: Option<u64>,
     /// FastDNS 模式覆盖：auto / on / off（未填时沿用环境变量或默认策略）。
     #[serde(default)]
     pub fast_dns: Option<String>,
@@ -259,6 +271,10 @@ impl CoreOptions {
         "detailCacheTtlSecs",
         "feedCacheTtlSecs",
         "channelsCacheTtlSecs",
+        "seriesReviewsCacheTtlSecs",
+        "seriesReviewsTimeoutMs",
+        "seriesReviewsBaseUrl",
+        "relatedWorksCacheTtlSecs",
         "fastDns",
         "fastDnsServers",
         "httpTimeoutSecs",
@@ -306,6 +322,28 @@ impl CoreOptions {
 
     pub fn effective_channels_cache_ttl_secs(&self) -> u64 {
         self.channels_cache_ttl_secs.unwrap_or(1800).min(86_400)
+    }
+
+    pub fn effective_series_reviews_cache_ttl_secs(&self) -> u64 {
+        self.series_reviews_cache_ttl_secs.unwrap_or(120).min(3600)
+    }
+
+    pub fn effective_series_reviews_timeout_ms(&self) -> u64 {
+        self.series_reviews_timeout_ms
+            .unwrap_or(10_000)
+            .clamp(1000, 30_000)
+    }
+
+    pub fn effective_series_reviews_base_url(&self) -> String {
+        self.series_reviews_base_url
+            .as_deref()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+            .unwrap_or_else(|| "https://hongguoduanju.com".to_string())
+    }
+
+    pub fn effective_related_works_cache_ttl_secs(&self) -> u64 {
+        self.related_works_cache_ttl_secs.unwrap_or(600).min(3600)
     }
 
     pub fn effective_http_timeout_secs(&self) -> u64 {
@@ -422,6 +460,27 @@ impl CoreOptions {
         if let Some(v) = obj.get("channelsCacheTtlSecs").and_then(|v| v.as_u64()) {
             self.channels_cache_ttl_secs = Some(v.min(86_400));
             live.push("channelsCacheTtlSecs".into());
+        }
+        if let Some(v) = obj.get("seriesReviewsCacheTtlSecs").and_then(|v| v.as_u64()) {
+            self.series_reviews_cache_ttl_secs = Some(v.min(3600));
+            live.push("seriesReviewsCacheTtlSecs".into());
+        }
+        if let Some(v) = obj.get("seriesReviewsTimeoutMs").and_then(|v| v.as_u64()) {
+            self.series_reviews_timeout_ms = Some(v.clamp(1000, 30_000));
+            live.push("seriesReviewsTimeoutMs".into());
+        }
+        if let Some(v) = obj.get("seriesReviewsBaseUrl") {
+            if v.is_null() {
+                self.series_reviews_base_url = None;
+            } else if let Some(s) = v.as_str() {
+                let t = s.trim().trim_end_matches('/').to_string();
+                self.series_reviews_base_url = if t.is_empty() { None } else { Some(t) };
+            }
+            live.push("seriesReviewsBaseUrl".into());
+        }
+        if let Some(v) = obj.get("relatedWorksCacheTtlSecs").and_then(|v| v.as_u64()) {
+            self.related_works_cache_ttl_secs = Some(v.min(3600));
+            live.push("relatedWorksCacheTtlSecs".into());
         }
         if let Some(v) = obj.get("fastDns").and_then(|v| v.as_str()) {
             self.fast_dns = Some(v.trim().to_string());

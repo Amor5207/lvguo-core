@@ -42,6 +42,10 @@
 | `detailCacheTtlSecs` | int | `600` | `0..=3600` | 详情 / 季列表 / 演员表 / 创作者信息内存缓存有效期（秒）；`0` 表示禁用缓存。 |
 | `feedCacheTtlSecs` | int | `180` | `0..=3600` | 推荐流分页内存缓存有效期（秒）；`0` 表示禁用缓存。 |
 | `channelsCacheTtlSecs` | int | `1800` | `0..=86400` | 频道列表内存缓存有效期（秒）；`0` 表示禁用缓存。 |
+| `seriesReviewsCacheTtlSecs` | int | `120` | `0..=3600` | 官网整剧剧评与回复内存缓存有效期（秒）；`0` 表示禁用缓存。 |
+| `seriesReviewsTimeoutMs` | int | `10000` | `1000..=30000` | 官网整剧剧评接口单次请求超时时间（毫秒）。 |
+| `seriesReviewsBaseUrl` | string | `"https://hongguoduanju.com"` | `http(s)://...` | 官网整剧剧评接口基址覆盖，留空沿用官方官网地址（支持自建反代）。 |
+| `relatedWorksCacheTtlSecs` | int | `600` | `0..=3600` | 原著资料（`book.info`）与同 IP 相关作品（`related.works`）内存缓存有效期（秒）；`0` 表示禁用缓存。 |
 | `fastDns` | string | 未覆盖（走环境变量/默认） | `"auto"` / `"on"` / `"off"` | 初始化时直接覆盖 FastDNS 并发竞速模式（等价于启动后调用 `dns.config`）。 |
 | `fastDnsServers` | string[] | 内置国内+国际梯队 | `["223.5.5.5:53", ...]` | 自定义 FastDNS 上游 DNS 服务器列表（省略端口默认 `:53`）；命中失败时自动回退内置梯队。 |
 | `httpTimeoutSecs` | int | `30` | `5..=120` | 上游 HTTP 客户端单次请求超时时间（秒）。 |
