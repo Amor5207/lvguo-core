@@ -20,7 +20,13 @@ import ink.pengfei.lvguo.store.Store;
 import ink.pengfei.lvguo.ui.IconView;
 import ink.pengfei.lvguo.ui.Page;
 import ink.pengfei.lvguo.ui.Ui;
+import ink.pengfei.lvguo.ui.widget.BookInfoDialog;
 import ink.pengfei.lvguo.ui.widget.FocusScrollView;
+import ink.pengfei.lvguo.ui.widget.HScrollRow;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 
 /**
  * 详情页（全屏覆盖层）：海报 + 简介 + 收藏/喜欢 + 选集网格。
@@ -63,11 +69,26 @@ public class DetailPage extends Page {
     private LinearLayout mEpisodeHost;
     private TextView mEpHint;
     private LinearLayout mActions;
+    private LinearLayout mRelatedHost, mRelatedContent;
+    private TextView mRelatedTitle;
+    private String mRelatedKey;
+    private int mRelatedToken;
+    private boolean mRelatedBookDone, mRelatedWorksDone;
+    private Repo.Book mRelatedBook;
+    private List<Repo.RelatedWork> mRelatedWorks;
+    private static final long RELATED_CACHE_TTL_MS = 10 * 60 * 1000L;
+    private static final class RelatedCache {
+        Repo.Book book;
+        List<Repo.RelatedWork> works;
+        long at;
+    }
+    private final java.util.Map<String, RelatedCache> mRelatedCache = new java.util.HashMap<>();
     private View mDegradedCard;
     private String mSeasonRequestAlbum;
     private boolean mSeasonRequestPending, mSeasonRequestResolved;
 
     private int mContinueIndex = 0;
+    private int mPendingScrollY = -1;
     private ink.pengfei.lvguo.ui.widget.CoverBackdrop detailBackdrop;
     private int mNavId;
     private static final long SEASON_LIST_TTL_MS = 60_000L;
@@ -199,6 +220,19 @@ public class DetailPage extends Page {
         info.addView(mActions, actLp);
         head.addView(info, Ui.lp(0, -2, 1f));
         col.addView(head, Ui.lp(-1, -2));
+
+        // 原著及相关剧集：仅在详情带原著信息时显示；数据到达前显示骨架占位。
+        mRelatedHost = Ui.column(ctx);
+        mRelatedHost.setPadding(Ui.dp(ctx, 48), Ui.dp(ctx, compactHeader ? 10 : 18), Ui.dp(ctx, 48), Ui.dp(ctx, 8));
+        mRelatedHost.setVisibility(View.GONE);
+        LinearLayout relatedTitle = Ui.row(ctx);
+        relatedTitle.setGravity(Gravity.CENTER_VERTICAL);
+        mRelatedTitle = Ui.text(ctx, "原著及同 IP 剧集", 21, Ui.TEXT, true);
+        relatedTitle.addView(mRelatedTitle);
+        mRelatedHost.addView(relatedTitle, Ui.lp(-1, -2));
+        mRelatedContent = Ui.column(ctx);
+        mRelatedHost.addView(mRelatedContent, Ui.lp(-1, -2));
+        col.addView(mRelatedHost, Ui.lp(-1, -2));
 
         mSeasonLabel=Ui.text(ctx,"选择季度",12,Ui.TEXT_3,false);Ui.padding(mSeasonLabel,48,18,48,8);mSeasonLabel.setVisibility(View.GONE);col.addView(mSeasonLabel,Ui.lp(-1,-2));
         mSeasonScroll=new HorizontalScrollView(ctx);
@@ -351,6 +385,14 @@ public class DetailPage extends Page {
             mDegradedCard = null;
         }
         mEpHint.setText("");
+        mRelatedToken++;
+        mRelatedKey = null;
+        mRelatedBook = null;
+        mRelatedWorks = null;
+        mRelatedBookDone = false;
+        mRelatedWorksDone = false;
+        if (mRelatedHost != null) mRelatedHost.setVisibility(View.GONE);
+        if (mRelatedContent != null) mRelatedContent.removeAllViews();
         mPoster.setImageDrawable(null);
         String cover = usableCover();
         if (cover != null) {
@@ -359,6 +401,248 @@ public class DetailPage extends Page {
             Store.updateCover(mSeriesId, cover);
         }
         refreshToggles();
+    }
+
+    private void loadRelatedRow() {
+        if (mSeriesId == null || mDetail == null || mRelatedHost == null) return;
+        String album = mDetail.relatedAlbumId == null ? "" : mDetail.relatedAlbumId;
+        String key = album.isEmpty() ? mSeriesId : album;
+        if (key.equals(mRelatedKey) && (mRelatedBookDone || mRelatedWorksDone)) return;
+        boolean hasBook = hasOfficialBook();
+        mRelatedKey = key;
+        RelatedCache cached = mRelatedCache.get(key);
+        if (cached != null && System.currentTimeMillis() - cached.at <= RELATED_CACHE_TTL_MS) {
+            mRelatedToken++;
+            mRelatedBook = cached.book;
+            mRelatedWorks = cached.works;
+            mRelatedBookDone = true;
+            mRelatedWorksDone = true;
+            maybeRenderRelated(mRelatedToken);
+            return;
+        }
+        final int token = ++mRelatedToken;
+        mRelatedBookDone = !hasBook;
+        mRelatedWorksDone = false;
+        mRelatedBook = null;
+        mRelatedWorks = null;
+        if (showRelatedPlaceholder()) {
+            showRelatedSkeleton();
+        } else {
+            mRelatedHost.setVisibility(View.GONE);
+            mRelatedContent.removeAllViews();
+        }
+        final String series = mSeriesId;
+        if (hasBook) {
+            App.io().execute(() -> {
+                Repo.Book book = null;
+                try { book = Repo.bookInfo(series); } catch (Throwable ignored) {}
+                final Repo.Book value = book;
+                host.runOnUiThread(() -> {
+                    if (token != mRelatedToken) return;
+                    mRelatedBook = value;
+                    mRelatedBookDone = true;
+                    maybeRenderRelated(token);
+                });
+            });
+        }
+        App.io().execute(() -> {
+            List<Repo.RelatedWork> works = null;
+            try { works = Repo.relatedWorks(series); } catch (Throwable ignored) {}
+            final List<Repo.RelatedWork> value = works;
+            host.runOnUiThread(() -> {
+                if (token != mRelatedToken) return;
+                mRelatedWorks = value;
+                mRelatedWorksDone = true;
+                maybeRenderRelated(token);
+            });
+        });
+    }
+
+    private void showRelatedSkeleton() {
+        if (mRelatedContent == null) return;
+        mRelatedContent.removeAllViews();
+        ink.pengfei.lvguo.ui.widget.SkeletonView skeleton =
+                new ink.pengfei.lvguo.ui.widget.SkeletonView(ctx,
+                        ink.pengfei.lvguo.ui.widget.SkeletonView.GRID,
+                        6, Ui.CARD_H, 1).gridGeometry(Ui.CARD_W, Ui.dp(ctx, 18), true);
+        LinearLayout.LayoutParams lp = Ui.lp(-1, -2);
+        lp.topMargin = Ui.dp(ctx, 12);
+        mRelatedContent.addView(skeleton, lp);
+    }
+
+    private void maybeRenderRelated(int token) {
+        if (token != mRelatedToken || mRelatedHost == null) return;
+        if (!mRelatedBookDone && !mRelatedWorksDone) return;
+        boolean hasBook = hasOfficialBook();
+        if (!hasBook) {
+            if (!mRelatedWorksDone) return;
+            if (relatedGroups(mRelatedWorks).isEmpty()) {
+                mRelatedHost.setVisibility(View.GONE);
+                return;
+            }
+            setRelatedTitle(false);
+            mRelatedHost.setVisibility(View.VISIBLE);
+            renderRelatedRow();
+        } else if (mRelatedBookDone && mRelatedBook == null) {
+            if (!mRelatedWorksDone) return;
+            if (relatedGroups(mRelatedWorks).isEmpty()) {
+                mRelatedHost.setVisibility(View.GONE);
+                return;
+            }
+            setRelatedTitle(false);
+            mRelatedHost.setVisibility(View.VISIBLE);
+            renderRelatedRow();
+        } else {
+            setRelatedTitle(true);
+            mRelatedHost.setVisibility(View.VISIBLE);
+            renderRelatedRow();
+        }
+        if (mRelatedBookDone && mRelatedWorksDone && mRelatedKey != null) {
+            RelatedCache cache = new RelatedCache();
+            cache.book = mRelatedBook;
+            cache.works = mRelatedWorks;
+            cache.at = System.currentTimeMillis();
+            mRelatedCache.put(mRelatedKey, cache);
+        }
+    }
+
+    private boolean hasOfficialBook() {
+        return mDetail != null && mDetail.bookId != null && mDetail.bookId.matches("\\d+");
+    }
+
+    private boolean hasOriginalHint() {
+        return mDetail != null && mDetail.originalBook != null
+                && !mDetail.originalBook.trim().isEmpty();
+    }
+
+    private boolean showRelatedPlaceholder() {
+        return hasOfficialBook() || hasOriginalHint();
+    }
+
+    private void setRelatedTitle(boolean hasBook) {
+        if (mRelatedTitle != null) {
+            mRelatedTitle.setText(hasBook ? "原著及同 IP 剧集" : "同 IP 剧集");
+        }
+    }
+
+    private void renderRelatedRow() {
+        if (mRelatedContent == null || mDetail == null) return;
+        boolean hadFocus = mRelatedContent.hasFocus();
+        mRelatedContent.removeAllViews();
+        HScrollRow row = new HScrollRow(ctx, 18);
+
+        boolean hasBook = hasOfficialBook();
+        Repo.Book book = mRelatedBook;
+        if (hasBook && !mRelatedBookDone) {
+            row.add(relatedPlaceholder());
+        } else if (hasBook && book != null && !book.displayName().isEmpty()) {
+            Series bookSeries = new Series();
+            bookSeries.seriesId = book.id.isEmpty() ? mDetail.bookId : book.id;
+            bookSeries.title = book.displayName();
+            bookSeries.cover = book.cover;
+            ink.pengfei.lvguo.ui.widget.PosterCard card =
+                    new ink.pengfei.lvguo.ui.widget.PosterCard(ctx, bookSeries, Ui.CARD_W, Ui.CARD_H);
+            card.setBadge("原著");
+            final Repo.Book bookInfo = book;
+            card.setOnClickListener(v -> BookInfoDialog.show(host, bookInfo));
+            row.add(card);
+        }
+
+        if (mRelatedWorksDone) {
+            List<List<Repo.RelatedWork>> groups = relatedGroups(mRelatedWorks);
+            for (List<Repo.RelatedWork> group : groups) {
+                Repo.RelatedWork rep = group.get(0);
+                Series series = new Series();
+                series.seriesId = rep.id;
+                series.title = cleanRelatedTitle(rep.title);
+                series.cover = rep.cover;
+                series.episodeCount = rep.episodes;
+                series.playCount = rep.plays;
+                series.firstVid = rep.firstVid;
+                ink.pengfei.lvguo.ui.widget.PosterCard card =
+                        new ink.pengfei.lvguo.ui.widget.PosterCard(ctx, series, Ui.CARD_W, Ui.CARD_H);
+                if (rep.upcoming) card.setBadge("待上线");
+                if (group.size() > 1) card.setSubtitle("共 " + group.size() + " 季");
+                card.setOnClickListener(v -> host.openRelatedDetail(series));
+                row.add(card);
+            }
+        } else {
+            for (int i = 0; i < 4; i++) row.add(relatedPlaceholder());
+        }
+
+        if (row.size() == 0) {
+            mRelatedHost.setVisibility(View.GONE);
+            return;
+        }
+        LinearLayout.LayoutParams lp = Ui.lp(-1, -2);
+        lp.topMargin = Ui.dp(ctx, 12);
+        mRelatedContent.addView(row, lp);
+        if (hadFocus && row.item(0) != null) row.item(0).requestFocus();
+    }
+
+    private View relatedPlaceholder() {
+        FrameLayout holder = new FrameLayout(ctx);
+        View block = new View(ctx);
+        block.setBackground(Ui.round(ctx, Ui.SKELETON, 12));
+        holder.addView(block, new FrameLayout.LayoutParams(
+                Ui.dp(ctx, Ui.CARD_W), Ui.dp(ctx, Ui.CARD_H)));
+        return holder;
+    }
+
+    private List<List<Repo.RelatedWork>> relatedGroups(List<Repo.RelatedWork> rows) {
+        LinkedHashMap<String, List<Repo.RelatedWork>> map = new LinkedHashMap<>();
+        if (rows != null) {
+            for (Repo.RelatedWork row : rows) {
+                if (row == null || row.id.isEmpty() || row.title.isEmpty()) continue;
+                String key = row.albumId == null || row.albumId.isEmpty() ? row.id : row.albumId;
+                List<Repo.RelatedWork> group = map.get(key);
+                if (group == null) {
+                    group = new ArrayList<>();
+                    map.put(key, group);
+                }
+                group.add(row);
+            }
+        }
+        String currentAlbum = mDetail == null || mDetail.relatedAlbumId == null ? "" : mDetail.relatedAlbumId;
+        List<List<Repo.RelatedWork>> groups = new ArrayList<>();
+        for (java.util.Map.Entry<String, List<Repo.RelatedWork>> entry : map.entrySet()) {
+            if (!currentAlbum.isEmpty() && currentAlbum.equals(entry.getKey())) continue;
+            List<Repo.RelatedWork> group = entry.getValue();
+            boolean hasCurrent = false;
+            for (Repo.RelatedWork row : group) {
+                if (mSeriesId != null && mSeriesId.equals(row.id)) {
+                    hasCurrent = true;
+                    break;
+                }
+            }
+            if (hasCurrent) continue;
+            java.util.Collections.sort(group, (a, b) -> Integer.compare(
+                    a.seasonIndex > 0 ? a.seasonIndex : 9999,
+                    b.seasonIndex > 0 ? b.seasonIndex : 9999));
+            groups.add(group);
+        }
+        java.util.Collections.sort(groups, (a, b) -> Integer.compare(b.size(), a.size()));
+        return groups;
+    }
+
+    private static String cleanRelatedTitle(String title) {
+        String value = title == null ? "" : title.trim();
+        String clean = value.replaceFirst("第?[0-9零〇一二两三四五六七八九十百]+[季期部]\\s*$", "").trim();
+        return clean.isEmpty() ? value : clean;
+    }
+
+    public Series currentSeries() { return mSeries; }
+    public String currentSeriesId() { return mSeriesId; }
+    public int scrollY() { return mScroll == null ? 0 : mScroll.getScrollY(); }
+    public void restoreScroll(int y) {
+        mPendingScrollY = Math.max(0, y);
+        if (mScroll != null) mScroll.post(this::applyPendingScroll);
+    }
+    private void applyPendingScroll() {
+        if (mPendingScrollY < 0) return;
+        int y = mPendingScrollY;
+        mPendingScrollY = -1;
+        if (mScroll != null) mScroll.scrollTo(0, y);
     }
 
     public void onEnter() {
@@ -484,6 +768,17 @@ public class DetailPage extends Page {
             mHotTag.setVisibility(View.GONE);
         }
 
+        if (mRelatedHost != null) {
+            if (showRelatedPlaceholder()) {
+                mRelatedHost.setVisibility(View.VISIBLE);
+                setRelatedTitle(hasOfficialBook());
+            } else {
+                mRelatedHost.setVisibility(View.GONE);
+                mRelatedContent.removeAllViews();
+            }
+            loadRelatedRow();
+        }
+
         boolean seasonsLoading = loadSeasons();
 
         StringBuilder meta = new StringBuilder();
@@ -526,6 +821,7 @@ public class DetailPage extends Page {
         if (!seasonsLoading) buildEpisodes();
         refreshToggles();
         updateReserveState();
+        if (mPendingScrollY >= 0) mScroll.post(this::applyPendingScroll);
     }
 
     @Override

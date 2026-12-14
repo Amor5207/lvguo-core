@@ -635,6 +635,18 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
     /** 覆盖层里的页面栈（设置 → 关于 …），返回逐层回退。 */
     private final List<Object[]> mPageStack = new ArrayList<>();
 
+    private static final class DetailHistoryEntry {
+        ink.pengfei.lvguo.model.Series series;
+        int scrollY;
+        View focus;
+        Page listPage;
+        View focusInList;
+        boolean detailOverList;
+    }
+    /** 详情页内的相关剧跳转：只存状态，仍复用同一个 DetailPage。 */
+    private final java.util.ArrayDeque<DetailHistoryEntry> mDetailHistory = new java.util.ArrayDeque<>();
+    private boolean mOpeningRelated;
+
     /** 在覆盖层里打开一个全屏子页面（查看全部 / 关于…），返回键回到原处。 */
     public void openList(ink.pengfei.lvguo.ui.Page page) {
         if(!isOverlayOpen()){
@@ -657,7 +669,30 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         page.onShow();
     }
 
+    /** 从详情页内的相关剧集打开详情：保存当前详情状态，返回时恢复。 */
+    public void openRelatedDetail(ink.pengfei.lvguo.model.Series s) {
+        if (s == null) return;
+        if (mDetail != null && isOverlayOpen() && mDetail.root.getParent() == mOverlay) {
+            DetailHistoryEntry entry = new DetailHistoryEntry();
+            entry.series = mDetail.currentSeries();
+            entry.scrollY = mDetail.scrollY();
+            entry.focus = currentFocus();
+            entry.listPage = mListPage;
+            entry.focusInList = mFocusInList;
+            entry.detailOverList = mDetailOverList;
+            mDetailHistory.push(entry);
+            while (mDetailHistory.size() > 8) mDetailHistory.removeLast();
+        }
+        mOpeningRelated = true;
+        try {
+            openDetail(s);
+        } finally {
+            mOpeningRelated = false;
+        }
+    }
+
     public void openDetail(ink.pengfei.lvguo.model.Series s) {
+        if (!mOpeningRelated) mDetailHistory.clear();
         if(isOverlayOpen() && mListPage!=null && mListPage.root.getParent()==mOverlay){
             mFocusInList = currentFocus(); mDetailOverList = true;
         }
@@ -684,6 +719,33 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
 
     public void closeOverlay() {
         if (mOverlay.getVisibility() != View.VISIBLE) return;
+        // 从详情内打开的相关剧详情：恢复到上一部剧，仍然只复用一个 DetailPage。
+        if (!mDetailHistory.isEmpty() && mDetail != null && mDetail.root.getParent() == mOverlay) {
+            DetailHistoryEntry entry = mDetailHistory.pop();
+            boolean changed = entry.series != null && entry.series.seriesId != null
+                    && !entry.series.seriesId.equals(mDetail.currentSeriesId());
+            mListPage = entry.listPage;
+            mFocusInList = entry.focusInList;
+            mDetailOverList = entry.detailOverList;
+            mOverlay.removeAllViews();
+            if (changed) mDetail.setSeries(entry.series);
+            mOverlay.addView(mDetail.root, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            mOverlay.setVisibility(View.VISIBLE);
+            mOverlay.animate().cancel();
+            mOverlay.setAlpha(1f);
+            mRail.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+            mContent.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+            if (changed) mDetail.onEnter();
+            mDetail.restoreScroll(entry.scrollY);
+            View focus = entry.focus;
+            if (!changed && focus != null && focus.isAttachedToWindow()) {
+                focus.requestFocus();
+            } else {
+                mDetail.focusFirst();
+            }
+            return;
+        }
         // 详情是从「查看全部」页打开的：先回到全部页，焦点放回原来那张卡片
         if (mDetailOverList && mListPage != null) {
             mDetailOverList = false;

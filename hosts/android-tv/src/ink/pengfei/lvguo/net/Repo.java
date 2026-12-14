@@ -64,6 +64,8 @@ public final class Repo {
         public boolean multiSeason;
         public int seasonIndex;
         public String relatedAlbumId = "";
+        public String bookId = "";
+        public String originalBook = "";
         public int payType = -1;
         public String rating = "";
         public String heatText = "";
@@ -80,6 +82,74 @@ public final class Repo {
     public static final class Season {
         public String id = "", title = "", cover = "";
         public int number, episodes;
+    }
+
+    public static final class Book {
+        public String id = "", name = "", shortName = "", author = "", cover = "", intro = "";
+        public final List<String> tags = new ArrayList<>();
+        public long readCount;
+        public int wordCount, chapterCount;
+        public String score = "", statusText = "";
+        public String displayName() {
+            return shortName == null || shortName.isEmpty() ? name : shortName;
+        }
+    }
+
+    public static final class RelatedWork {
+        public String id = "", albumId = "", title = "", cover = "", firstVid = "";
+        public int episodes, seasonIndex;
+        public long plays;
+        public boolean upcoming;
+    }
+
+    public static Book bookInfo(String seriesId) throws Exception {
+        if (seriesId == null || seriesId.isEmpty()) throw new IllegalArgumentException("剧集 ID 为空");
+        JSONObject n = CoreBridge.call("book.info", new JSONObject().put("series", seriesId));
+        if (n == null) return null;
+        Book book = new Book();
+        book.id = n.optString("id");
+        book.name = n.optString("name");
+        book.shortName = n.optString("shortName");
+        book.author = n.optString("author");
+        book.cover = n.optString("cover");
+        book.intro = n.optString("intro");
+        book.readCount = n.optLong("readCount");
+        book.wordCount = n.optInt("wordCount");
+        book.chapterCount = n.optInt("chapterCount");
+        book.score = n.optString("score");
+        book.statusText = n.optString("statusText");
+        JSONArray tags = n.optJSONArray("tags");
+        if (tags != null) {
+            for (int i = 0; i < tags.length(); i++) {
+                String t = tags.optString(i).trim();
+                if (!t.isEmpty()) book.tags.add(t);
+            }
+        }
+        return book.displayName().isEmpty() || !book.id.matches("\\d+") ? null : book;
+    }
+
+    public static List<RelatedWork> relatedWorks(String seriesId) throws Exception {
+        if (seriesId == null || seriesId.isEmpty()) throw new IllegalArgumentException("剧集 ID 为空");
+        JSONObject res = CoreBridge.call("related.works", new JSONObject().put("id", seriesId));
+        List<RelatedWork> out = new ArrayList<>();
+        JSONArray rows = res == null ? null : res.optJSONArray("series");
+        if (rows == null) return out;
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject o = rows.optJSONObject(i);
+            if (o == null) continue;
+            RelatedWork row = new RelatedWork();
+            row.id = o.optString("id");
+            row.albumId = o.optString("albumId");
+            row.title = o.optString("title");
+            row.cover = o.optString("cover");
+            row.firstVid = o.optString("firstVid");
+            row.episodes = o.optInt("episodes");
+            row.seasonIndex = o.optInt("seasonIndex");
+            row.plays = o.optLong("plays");
+            row.upcoming = o.optBoolean("upcoming");
+            if (!row.id.isEmpty() && !row.title.isEmpty()) out.add(row);
+        }
+        return out;
     }
 
     static List<Series> parseSeriesList(JSONArray arr) {
@@ -164,6 +234,8 @@ public final class Repo {
         d.multiSeason = o.optBoolean("multiSeason");
         d.seasonIndex = o.optInt("seasonIndex");
         d.relatedAlbumId = o.optString("relatedAlbumId");
+        d.bookId = o.optString("bookId");
+        d.originalBook = o.optString("originalBook");
         JSONArray acts = o.optJSONArray("actors");
         if (acts != null) {
             for (int i = 0; i < acts.length(); i++) {
