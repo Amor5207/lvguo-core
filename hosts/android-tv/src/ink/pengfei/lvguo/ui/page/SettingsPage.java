@@ -288,19 +288,22 @@ public class SettingsPage extends Page {
                             host.invalidateSearchPage();
                             refreshRows();
                         })));
-        final String[] relatedModes = {"默认折叠", "默认展开", "隐藏"};
-        look.items.add(new Item("detail_related_mode", "详情原著与同 IP", () -> {
-            int m = App.prefs().getInt("detail_related_mode", 0);
-            return relatedModes[m < 0 || m >= relatedModes.length ? 0 : m];
-        }, row -> {
-            int cur = App.prefs().getInt("detail_related_mode", 0);
-            if (cur < 0 || cur >= relatedModes.length) cur = 0;
-            TvDialog.choose(host, "详情原著与同 IP", "位于选集下方，默认折叠以突出选集主次关系",
-                    relatedModes, cur, row, i -> {
-                        App.prefs().edit().putInt("detail_related_mode", i).apply();
-                        refreshRows();
-                    });
-        }));
+        look.items.add(new Item("detail_related_show", "详情同 IP 入口", () ->
+                App.prefs().getBoolean("detail_related_show", true) ? "显示" : "隐藏", row ->
+                TvDialog.choose(host, "详情同 IP 入口", "控制详情页是否显示「同 IP」按钮及原著/同系列内容",
+                        new String[]{"显示", "隐藏"},
+                        App.prefs().getBoolean("detail_related_show", true) ? 0 : 1, row, i -> {
+                            App.prefs().edit().putBoolean("detail_related_show", i == 0).apply();
+                            refreshRows();
+                        })));
+        look.items.add(new Item("detail_related_auto_expand", "同 IP 默认展开", () ->
+                App.prefs().getBoolean("detail_related_auto_expand", false) ? "开启" : "关闭", row ->
+                TvDialog.choose(host, "同 IP 默认展开", "开启后进入详情页自动展开原著与同 IP 剧集（仅入口显示时生效）",
+                        new String[]{"关闭", "开启"},
+                        App.prefs().getBoolean("detail_related_auto_expand", false) ? 1 : 0, row, i -> {
+                            App.prefs().edit().putBoolean("detail_related_auto_expand", i == 1).apply();
+                            refreshRows();
+                        })));
         sections.add(look);
 
         // 数据：缓存、观看记录各一行，清理操作都在二级菜单里

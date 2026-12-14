@@ -70,7 +70,7 @@ public class DetailPage extends Page {
     private TextView mEpHint;
     private LinearLayout mActions;
     private LinearLayout mRelatedHost, mRelatedContent;
-    private TextView mRelatedTitle, mRelatedToggleBtn;
+    private TextView mRelatedTitle, mRelatedBtn;
     private String mRelatedKey;
     private int mRelatedToken;
     private boolean mRelatedExpanded;
@@ -218,9 +218,30 @@ public class DetailPage extends Page {
         TextView comments=iconButton("剧评",IconView.COMMENT);mCommentBtn=comments;
         comments.setOnClickListener(v->{if(mSeriesId!=null)ink.pengfei.lvguo.ui.widget.CommentsDialog.show(host,mSeriesId);});
         LinearLayout.LayoutParams commentLp=Ui.lp(-2,Ui.dp(ctx,compactHeader?40:52));commentLp.leftMargin=Ui.dp(ctx,10);mActions.addView(comments,commentLp);
+
+        mRelatedBtn = iconButton("同 IP", IconView.DISCOVER);
+        mRelatedBtn.setOnFocusChangeListener((v, f) -> Ui.buttonState(mRelatedBtn, f, mRelatedExpanded));
+        mRelatedBtn.setOnClickListener(v -> toggleRelatedExpanded());
+        LinearLayout.LayoutParams relBtnLp = Ui.lp(-2, Ui.dp(ctx, compactHeader ? 40 : 52));
+        relBtnLp.leftMargin = Ui.dp(ctx, 10);
+        mActions.addView(mRelatedBtn, relBtnLp);
+
         info.addView(mActions, actLp);
         head.addView(info, Ui.lp(0, -2, 1f));
         col.addView(head, Ui.lp(-1, -2));
+
+        // 原著及同 IP 剧集：默认隐藏（0px，不抢选集主次）；点击顶部「同 IP」按钮或开启默认展开后在操作栏下方就地展开。
+        mRelatedHost = Ui.column(ctx);
+        mRelatedHost.setPadding(Ui.dp(ctx, 48), Ui.dp(ctx, compactHeader ? 10 : 16), Ui.dp(ctx, 48), Ui.dp(ctx, 8));
+        mRelatedHost.setVisibility(View.GONE);
+        LinearLayout relatedTitle = Ui.row(ctx);
+        relatedTitle.setGravity(Gravity.CENTER_VERTICAL);
+        mRelatedTitle = Ui.text(ctx, "原著及同 IP 剧集", 21, Ui.TEXT, true);
+        relatedTitle.addView(mRelatedTitle);
+        mRelatedHost.addView(relatedTitle, Ui.lp(-1, -2));
+        mRelatedContent = Ui.column(ctx);
+        mRelatedHost.addView(mRelatedContent, Ui.lp(-1, -2));
+        col.addView(mRelatedHost, Ui.lp(-1, -2));
 
         mSeasonLabel=Ui.text(ctx,"选择季度",12,Ui.TEXT_3,false);Ui.padding(mSeasonLabel,48,18,48,8);mSeasonLabel.setVisibility(View.GONE);col.addView(mSeasonLabel,Ui.lp(-1,-2));
         mSeasonScroll=new HorizontalScrollView(ctx);
@@ -253,32 +274,6 @@ public class DetailPage extends Page {
         mEpisodeHost = Ui.column(ctx);
         mEpisodeHost.setPadding(Ui.dp(ctx, 48),Ui.dp(ctx,4),Ui.dp(ctx, 48),Ui.dp(ctx,24));
         col.addView(mEpisodeHost,Ui.lp(-1,-2));
-
-        // 原著及同 IP 剧集：固定在选集下方，默认折叠以突出选集主次关系，可按需展开或在设置→偏好中调整。
-        mRelatedHost = Ui.column(ctx);
-        mRelatedHost.setPadding(Ui.dp(ctx, 48), Ui.dp(ctx, 8), Ui.dp(ctx, 48), Ui.dp(ctx, 28));
-        mRelatedHost.setVisibility(View.GONE);
-        LinearLayout relatedTitle = Ui.row(ctx);
-        relatedTitle.setGravity(Gravity.CENTER_VERTICAL);
-        mRelatedTitle = Ui.text(ctx, "原著及同 IP 剧集", 21, Ui.TEXT, true);
-        relatedTitle.addView(mRelatedTitle);
-        mRelatedToggleBtn = new TextView(ctx);
-        mRelatedToggleBtn.setText("展开 ▸");
-        mRelatedToggleBtn.setTextSize(13);
-        mRelatedToggleBtn.setGravity(Gravity.CENTER);
-        mRelatedToggleBtn.setFocusable(true);
-        Ui.padding(mRelatedToggleBtn, 16, 6, 16, 6);
-        Ui.buttonState(mRelatedToggleBtn, false, false);
-        mRelatedToggleBtn.setOnFocusChangeListener((v, f) -> Ui.buttonState(mRelatedToggleBtn, f, false));
-        mRelatedToggleBtn.setOnClickListener(v -> toggleRelatedExpanded());
-        LinearLayout.LayoutParams rtLp = Ui.lp(-2, Ui.dp(ctx, 34));
-        rtLp.leftMargin = Ui.dp(ctx, 14);
-        relatedTitle.addView(mRelatedToggleBtn, rtLp);
-        mRelatedHost.addView(relatedTitle, Ui.lp(-1, -2));
-        mRelatedContent = Ui.column(ctx);
-        mRelatedContent.setVisibility(View.GONE);
-        mRelatedHost.addView(mRelatedContent, Ui.lp(-1, -2));
-        col.addView(mRelatedHost, Ui.lp(-1, -2));
 
         return root;
     }
@@ -425,16 +420,21 @@ public class DetailPage extends Page {
         mRelatedExpanded = !mRelatedExpanded;
         updateRelatedToggleUi();
         if (mRelatedExpanded) {
+            if (mRelatedHost != null) {
+                setRelatedTitle(hasOfficialBook() || hasOriginalHint());
+                mRelatedHost.setVisibility(View.VISIBLE);
+            }
             if (mRelatedContent != null) mRelatedContent.setVisibility(View.VISIBLE);
             loadRelatedRow();
-        } else if (mRelatedContent != null) {
-            mRelatedContent.setVisibility(View.GONE);
+        } else if (mRelatedHost != null) {
+            mRelatedHost.setVisibility(View.GONE);
         }
     }
 
     private void updateRelatedToggleUi() {
-        if (mRelatedToggleBtn != null) {
-            mRelatedToggleBtn.setText(mRelatedExpanded ? "收起 ▾" : "展开 ▸");
+        if (mRelatedBtn != null) {
+            mRelatedBtn.setText(mRelatedExpanded ? "收起同 IP" : "同 IP");
+            Ui.buttonState(mRelatedBtn, mRelatedBtn.hasFocus(), mRelatedExpanded);
         }
     }
 
@@ -494,8 +494,8 @@ public class DetailPage extends Page {
     }
 
     private void showRelatedEmptyOrHide() {
-        int relMode = App.prefs().getInt("detail_related_mode", 0);
-        if (relMode == 1) {
+        boolean autoExpand = App.prefs().getBoolean("detail_related_auto_expand", false);
+        if (autoExpand && !mRelatedExpanded) {
             mRelatedHost.setVisibility(View.GONE);
             mRelatedContent.removeAllViews();
         } else if (mRelatedContent != null) {
@@ -505,6 +505,7 @@ public class DetailPage extends Page {
             lp.topMargin = Ui.dp(ctx, 10);
             mRelatedContent.addView(empty, lp);
             mRelatedContent.setVisibility(View.VISIBLE);
+            mRelatedHost.setVisibility(View.VISIBLE);
         }
     }
 
@@ -819,15 +820,17 @@ public class DetailPage extends Page {
         }
 
         if (mRelatedHost != null) {
-            int relMode = App.prefs().getInt("detail_related_mode", 0);
-            if (relMode == 2) {
-                // 偏好设置选择「隐藏」：不展示也不发上游请求
+            boolean showEntry = App.prefs().getBoolean("detail_related_show", true);
+            boolean autoExpand = showEntry && App.prefs().getBoolean("detail_related_auto_expand", false);
+            if (mRelatedBtn != null) {
+                mRelatedBtn.setVisibility(showEntry ? View.VISIBLE : View.GONE);
+            }
+            if (!showEntry) {
                 mRelatedExpanded = false;
                 mRelatedHost.setVisibility(View.GONE);
                 mRelatedContent.removeAllViews();
                 mRelatedContent.setVisibility(View.GONE);
-            } else if (relMode == 1) {
-                // 偏好设置选择「默认展开」：位于选集下方自动加载
+            } else if (autoExpand) {
                 mRelatedExpanded = true;
                 updateRelatedToggleUi();
                 mRelatedContent.setVisibility(View.VISIBLE);
@@ -840,13 +843,12 @@ public class DetailPage extends Page {
                 }
                 loadRelatedRow();
             } else {
-                // 默认（0 = 折叠）：位于选集下方，仅展示轻量折叠入口，点击后再按需拉取
+                // 默认折叠：页面仅保留顶部「同 IP」按钮，不占选集空间，点击后再按需拉取展开
                 mRelatedExpanded = false;
                 updateRelatedToggleUi();
-                setRelatedTitle(hasOfficialBook() || hasOriginalHint());
                 mRelatedContent.removeAllViews();
                 mRelatedContent.setVisibility(View.GONE);
-                mRelatedHost.setVisibility(View.VISIBLE);
+                mRelatedHost.setVisibility(View.GONE);
             }
         }
 
