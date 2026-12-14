@@ -97,6 +97,81 @@
   function failed(msg) { return empty('refresh', '加载失败', msg, '<button class="btn primary" data-retry>' + ic('refresh') + '重试</button>'); }
   function cats(s, n) { return (s.category || '').split(',').filter(Boolean).slice(0, n || 2); }
   function playsShort(n) { return LV.plays(n).replace('次播放', ''); }
+  function shortCount(n) {
+    n = +n || 0;
+    if (n >= 1e8) return (n / 1e8).toFixed(1) + '亿';
+    if (n >= 1e4) return (n / 1e4).toFixed(1) + '万';
+    return n ? String(n) : '';
+  }
+  function bookNameOf(raw) {
+    var text = String(raw || '').trim();
+    var m = text.match(/《([^》]+)》/);
+    if (m) return m[1].trim();
+    return text.replace(/^改编自.*?《?/, '').replace(/》$/, '').trim();
+  }
+  function seasonBaseTitle(title) {
+    return String(title || '').trim()
+      .replace(/第?[0-9零〇一二两三四五六七八九十百]+[季期部]\s*$/, '')
+      .trim();
+  }
+  function seasonOrdinal(row) {
+    if (row && row.seasonIndex > 0) return row.seasonIndex;
+    var m = String((row && row.title) || '').match(/第?([0-9零〇一二两三四五六七八九十百]+)[季期部]\s*$/);
+    if (!m) return 0;
+    var s = m[1];
+    if (/^\d+$/.test(s)) return +s;
+    var digits = { '零': 0, '〇': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
+    var total = 0, digit = 0;
+    for (var i = 0; i < s.length; i++) {
+      var c = s[i];
+      if (c === '十' || c === '百') { total += Math.max(1, digit) * (c === '十' ? 10 : 100); digit = 0; }
+      else digit = digits[c] || 0;
+    }
+    return total + digit;
+  }
+  // 官方系列分组只认 albumId；单季作品没有 albumId，用自身 seriesId 当组键。
+  function groupByAlbum(rows) {
+    var map = Object.create(null), order = [];
+    (rows || []).forEach(function (row) {
+      if (!row || !row.id) return;
+      var key = String(row.albumId || row.id);
+      var group = map[key];
+      if (!group) {
+        group = { key: key, rows: [], ids: Object.create(null), current: false };
+        map[key] = group;
+        order.push(group);
+      }
+      if (group.ids[row.id]) return;
+      group.ids[row.id] = 1;
+      group.rows.push(row);
+      if (row.current) group.current = true;
+    });
+    order.forEach(function (group) {
+      group.rows.sort(function (a, b) {
+        var na = seasonOrdinal(a) || 9999, nb = seasonOrdinal(b) || 9999;
+        return na - nb;
+      });
+      group.rep = group.rows[0];
+      var named = group.rows.filter(function (r) { return r.title; })[0] || group.rep;
+      group.title = seasonBaseTitle(named.title) || String(named.title || named.id || '剧集');
+      group.count = group.rows.length;
+      group.upcoming = group.rows.some(function (r) { return !!r.upcoming; });
+    });
+    return order;
+  }
+  function sortBySeasonCount(groups, currentFirst) {
+    groups.sort(function (a, b) {
+      if (currentFirst) {
+        var cur = (b.current ? 1 : 0) - (a.current ? 1 : 0);
+        if (cur) return cur;
+      }
+      return b.count - a.count;
+    });
+    return groups;
+  }
+  function seasonCountLabel(group) {
+    return (group.upcoming ? '已收录 ' : '已更新 ') + group.count + ' 季';
+  }
   function hl(text, q) {
     text = esc(text); if (!q) return text;
     var e = esc(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -428,7 +503,7 @@
   function currentURL() { return stripBase(location.pathname) + location.search; }
   function fullPath(url) { return BASE ? BASE + (url === '/' ? '' : url) : url; }
   function isAppPath(p) {
-    return /^\/(?:(?:pc|preview)(?:\/|$))?(?:$|home$|feed$|rank$|category$|mine(?:\/(?:history|fav|reserve))?$|detail\/\d+$|play$|downloads$|settings$|search$)/.test(p);
+    return /^\/(?:(?:pc|preview)(?:\/|$))?(?:$|home$|feed$|rank$|category$|mine(?:\/(?:history|fav|reserve))?$|detail\/\d+$|related\/\d+$|play$|downloads$|settings$|search$)/.test(p);
   }
   function isStandalonePlay() { return stripBase(location.pathname) === '/play'; }
   function isHomePath() { return /^\/(?:home)?$/.test(stripBase(location.pathname)); }
@@ -498,6 +573,7 @@
     }
     document.documentElement.removeAttribute('data-standalone');
     if ((m = p.match(/^\/detail\/(\d+)$/))) { document.body.dataset.route = 'detail'; setTab(''); detail(m[1]); }
+    else if ((m = p.match(/^\/related\/(\d+)$/))) { document.body.dataset.route = 'related'; setTab(''); relatedPage(m[1]); }
     else if ((m = p.match(/^\/creator\/([^/]+)$/))) {
       document.body.dataset.route = 'creator';
       setTab('');
@@ -1596,14 +1672,21 @@
     function resvBtn() { return reserved
       ? '<button class="btn lg resv on" data-act="resv">' + ic('check') + '<span>已预约</span></button>'
       : '<button class="btn primary lg resv" data-act="resv">' + ic('bell') + '<span>预约</span></button>'; }
+    var hasBook = /^\d+$/.test(d.bookId || '');
+    var bookTitle = bookNameOf(d.originalBook);
+    var bookChip = hasBook
+      ? '<button type="button" class="creator-chip" data-related="' + esc(id) + '" title="' + esc(d.originalBook || '') + '">《' + esc(bookTitle || '原著小说') + '》</button>'
+      : '';
     var authorRowHtml = '';
     if (d.author) {
-      authorRowHtml = '<div class="dcast"><span class="dcast-label">原著作者</span>' +
-        '<button type="button" class="creator-chip" data-creator="' + esc(d.author) + '" data-creator-kind="author"' + (d.authorId ? ' data-creator-id="' + esc(d.authorId) + '"' : '') + '>' + esc(d.author) + '</button>' +
-        (d.originalBook ? '<span class="dcast-note">（' + esc(d.originalBook) + '）</span>' : '') + '</div>';
-    } else if (d.originalBook) {
-      authorRowHtml = '<div class="dcast"><span class="dcast-label">原著</span>' +
-        '<span class="dcast-note">' + esc(d.originalBook) + '</span></div>';
+      authorRowHtml += '<div class="dcast"><span class="dcast-label">原著作者</span>' +
+        '<button type="button" class="creator-chip" data-creator="' + esc(d.author) + '" data-creator-kind="author"' + (d.authorId ? ' data-creator-id="' + esc(d.authorId) + '"' : '') + '>' + esc(d.author) + '</button></div>';
+    }
+    if (bookChip) {
+      authorRowHtml += '<div class="dcast"><span class="dcast-label">原著 / 相关剧集</span>' + bookChip +
+        '<span class="dcast-note" data-book-count></span></div>';
+    } else {
+      authorRowHtml += '<div class="dcast" data-related-row style="display:none"></div>';
     }
     var castList = (Array.isArray(d.cast) && d.cast.length)
       ? d.cast
@@ -1630,6 +1713,11 @@
     if (!PL && targetEp) { warmed = true; prewarm(targetEp.vid, undefined, id, targetEp.duration || 0); }
     $('.dhead', root).addEventListener('pointerover', function (e) { if (!warmed && e.target.closest('[data-act=play]') && d.episodes[Math.max(0, cur)]) { warmed = true; var tep = d.episodes[Math.max(0, cur)]; prewarm(tep.vid, undefined, id, tep.duration || 0); } });
     $('.dhead', root).addEventListener('click', function (e) {
+      var rb = e.target.closest('[data-related]');
+      if (rb) {
+        go('/related/' + rb.dataset.related);
+        return;
+      }
       var cr = e.target.closest('[data-creator]');
       if (cr) { openCreatorPage(cr.dataset); return; }
       var a = e.target.closest('[data-act]'); if (!a) return;
@@ -1718,7 +1806,44 @@
       if (g && +g.dataset.gi !== gi) { gi = +g.dataset.gi; drawEps(true); }
       else if (ep) { var i = +ep.dataset.ep; openPlayer(d, i, prog && i === cur ? prog.positionMs : 0); }
     });
+    // 有原著时统计包含当前剧；无原著时只统计其它同 IP 分组。
+    function loadRelatedCount() {
+      api('/api/related/works', { query: { id: id }, ttl: TTL }).then(function (r) {
+        if (!r || !root.isConnected || stripBase(location.pathname) !== '/detail/' + id) return;
+        var rows = (r.series || []).slice();
+        if (hasBook) {
+          var currentRow = {
+            id: d.id,
+            albumId: d.albumId || d.relatedAlbumId || '',
+            title: d.title,
+            seasonIndex: d.seasonIndex || 0,
+            current: true
+          };
+          var hit = false;
+          rows.forEach(function (x) {
+            if (String(x.id) === String(currentRow.id)) { x.current = true; hit = true; }
+          });
+          if (!hit) rows.push(currentRow);
+          var count = groupByAlbum(rows).length;
+          var note = $('[data-book-count]', root);
+          if (note && count > 1) note.textContent = '共 ' + count + ' 部同 IP 剧集';
+          return;
+        }
+        var currentAlbum = d.albumId || d.relatedAlbumId || '';
+        var groups = groupByAlbum(rows).filter(function (g) {
+          if (currentAlbum && g.key === String(currentAlbum)) return false;
+          return !g.rows.some(function (x) { return String(x.id) === String(id); });
+        });
+        var row = $('[data-related-row]', root);
+        if (!row) return;
+        if (!groups.length) { row.remove(); return; }
+        row.style.display = '';
+        row.innerHTML = '<span class="dcast-label">同 IP 剧集</span>' +
+          '<button type="button" class="creator-chip" data-related="' + esc(id) + '">共 ' + groups.length + ' 部</button>';
+      }).catch(function () {});
+    }
     ready(); onScroll();
+    loadRelatedCount();
   }
 
   // ------------------------------------------------------------ 详情页剧评（官网公开整剧剧评）
@@ -1920,6 +2045,97 @@
     load(false);
   }
 
+
+  // ------------------------------------------------------------ 原著 / 同 IP 剧集
+  async function relatedPage(seriesId) {
+    title('同 IP 剧集');
+    var root = mount('<div class="dpage related-page"><button class="dback" data-back>' + ic('back') + '<span>返回</span></button>' +
+      '<section class="dhead"><div class="dinfo"><div class="skel" style="width:42%;height:40px"></div><div class="skel t" style="width:72%;margin-top:18px"></div></div></section>' +
+      '<section class="dsec"><div class="sh2"><h2>同 IP 剧集</h2></div><div class="grid" id="ng">' + gridSk(2) + '</div></section></div>');
+    var info, works, current;
+    try {
+      var responses = await Promise.all([
+        api('/api/book/info', { query: { series: seriesId }, ttl: TTL }).catch(function () { return null; }),
+        api('/api/related/works', { query: { id: seriesId }, ttl: TTL }),
+        api('/api/detail', { query: { id: seriesId, lite: '1' }, ttl: TTL }).catch(function () { return null; })
+      ]);
+      info = responses[0]; works = responses[1]; current = responses[2] && responses[2].detail;
+    } catch (e) {
+      $('.dhead', root).innerHTML = '<div class="dinfo"><h1>相关剧集暂不可用</h1><div class="dsoon"><span class="tag">加载失败</span><span>' + esc(e && e.message || '请稍后重试') + '</span></div></div>';
+      $('.dsec', root).innerHTML = empty('refresh', '相关剧集加载失败', e && e.message || '请稍后重试', '<a class="btn primary" href="/">返回首页</a>');
+      return;
+    }
+    if (stripBase(location.pathname) !== '/related/' + seriesId) return;
+    var hasBook = !!(info && /^\d+$/.test(String(info.id || '')) && (info.name || info.shortName));
+    if (hasBook) {
+      var nName = info.shortName || info.name || '原著小说';
+      var fullName = info.name && info.name !== nName ? info.name : '';
+      title(nName + ' · 同 IP 剧集');
+      var meta = [];
+      if (info.author) meta.push(esc(info.author));
+      if (info.chapterCount) meta.push('共 ' + info.chapterCount + ' 章');
+      if (info.wordCount) meta.push(shortCount(info.wordCount) + '字');
+      if (info.readCount) meta.push(shortCount(info.readCount) + '阅读');
+      if (info.score) meta.push('评分 ' + esc(info.score));
+      if (info.statusText) meta.push('<span class="pill">' + esc(info.statusText) + '</span>');
+      var tags = (info.tags || []).filter(Boolean).slice(0, 8);
+      $('.dhead', root).innerHTML =
+        '<div class="dposter poster">' + LV.img(info.cover, nName, 600, true) + '</div>' +
+        '<div class="dinfo"><h1>' + esc(nName) + '</h1>' +
+        (fullName ? '<div class="dcast"><span class="dcast-note">' + esc(fullName) + '</span></div>' : '') +
+        (meta.length ? '<div class="dmeta">' + meta.join('<span class="dot"></span>') + '</div>' : '') +
+        (info.intro ? '<div class="dintro"><p>' + esc(info.intro) + '</p></div>' : '') +
+        (tags.length ? '<div class="creator-tags">' + tags.map(function (t) { return '<span>' + esc(t) + '</span>'; }).join('') + '</div>' : '') +
+        '</div>';
+    } else {
+      var currentTitle = current && current.title || '';
+      title(currentTitle ? currentTitle + ' · 同 IP 剧集' : '同 IP 剧集');
+      $('.dhead', root).innerHTML = '<div class="dinfo"><h1>' + esc(currentTitle || '同 IP 剧集') + '</h1></div>';
+    }
+    var rows = ((works && works.series) || []).slice();
+    var groups;
+    if (hasBook) {
+      if (current) {
+        var currentRow = {
+          id: current.id,
+          albumId: current.albumId || current.relatedAlbumId || '',
+          title: current.title,
+          cover: current.cover,
+          episodes: current.count || (current.episodes || []).length || 0,
+          seasonIndex: current.seasonIndex || 0,
+          current: true,
+          tag: current.seasonIndex > 0 ? '第' + current.seasonIndex + '季' : '当前剧'
+        };
+        if (!rows.some(function (x) { return String(x.id) === String(current.id); })) rows.push(currentRow);
+        else rows.forEach(function (x) { if (String(x.id) === String(current.id)) x.current = true; });
+      }
+      groups = sortBySeasonCount(groupByAlbum(rows), true);
+    } else {
+      var currentAlbum = current && (current.albumId || current.relatedAlbumId) || '';
+      groups = groupByAlbum(rows).filter(function (g) {
+        if (currentAlbum && g.key === String(currentAlbum)) return false;
+        return !g.rows.some(function (x) { return String(x.id) === String(seriesId); });
+      });
+      sortBySeasonCount(groups, false);
+    }
+    var heading = '同 IP 剧集';
+    var sec = $('.dsec', root);
+    if (!groups.length) {
+      sec.innerHTML = '<div class="sh2"><h2>' + heading + '</h2></div>' +
+        empty('film', '暂无相关剧集', '上游暂未返回同 IP 改编', '<a class="btn primary" href="/">返回首页</a>');
+      ready(); onScroll();
+      return;
+    }
+    sec.innerHTML = '<div class="sh2"><h2>' + heading + '</h2><span>共 ' + groups.length + ' 部</span></div>' +
+      '<div class="grid" id="ng">' + groups.map(function (g, i) {
+        return card({ id: g.rep.id, title: g.title, cover: g.rep.cover, episodes: g.rep.episodes, plays: g.rep.plays }, {
+          i: i,
+          sub: (g.current ? '当前 · ' : '') + seasonCountLabel(g)
+        });
+      }).join('') + '</div>';
+    remember(groups.map(function (g) { return { id: g.rep.id, title: g.title, cover: g.rep.cover, episodes: g.rep.episodes }; }));
+    rowsReady(root); ready(); onScroll();
+  }
 
   // ------------------------------------------------------------ 我的
   // 资料行（无卡片）+ 页签（观看历史 / 收藏 / 预约）同页切换，记录可直接删除
@@ -5510,6 +5726,14 @@
     if (prof.name) {
       name = prof.name;
       kind = prof.kind || kind;
+      if (kind === 'book') {
+        // 旧 /creator/<bookId> 入口：用该作者作品里的第一部剧当 series 锚点。
+        var anchor = (r && Array.isArray(r.items) && r.items[0] && r.items[0].id) || '';
+        if (anchor) {
+          go('/related/' + encodeURIComponent(anchor), true);
+          return;
+        }
+      }
       worksHeading = kind === 'author' ? '作者相关剧集' : (kind === 'book' ? '原著相关剧集' : '参演剧集');
       saveCreatorHint({ id: prof.id || creatorId, name: prof.name, kind: kind, role: prof.role || '', avatar: prof.avatar || '' });
       title(prof.name + ' · 创作者主页');
