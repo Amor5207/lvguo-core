@@ -694,6 +694,8 @@ impl AppCore {
             "suggest" => self.act_suggest(&acct, &params).await,
             "detail" => self.act_detail(&acct, &params).await,
             "seasons" => self.act_seasons(&acct, &params).await,
+            "book.info" => self.act_book_info(&acct, &params).await,
+            "related.works" => self.act_related_works(&acct, &params).await,
             "creator.works" => self.act_creator_works(&acct, &params).await,
             "creator.profile" => self.act_creator_profile(&acct, &params).await,
             "comments" => self.act_comments(sid, &acct, &params).await,
@@ -1626,7 +1628,9 @@ impl AppCore {
                 "",
             );
         }
-        if !detail.original_book.trim().is_empty() {
+        let official_book_id = !detail.book_id.is_empty()
+            && detail.book_id.bytes().all(|b| b.is_ascii_digit());
+        if official_book_id {
             let book_name = extract_book_name(&detail.original_book).to_string();
             detail.book_id = self.register_creator(
                 "book",
@@ -1637,6 +1641,9 @@ impl AppCore {
                 "",
                 "",
             );
+        } else {
+            // 没有官方书籍 ID 时不生成伪 creator，避免前端把剧名当成原著。
+            detail.book_id.clear();
         }
         for c in &mut detail.cast {
             c.id = self.register_creator(
@@ -1711,6 +1718,31 @@ impl AppCore {
         }
         let list = self.content.seasons(&cookie_of(&acct.user), &id, quick).await?;
         Ok(json!({ "items": list }))
+    }
+
+    async fn act_book_info(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let series = {
+            let s = pstr(params, "series");
+            if s.trim().is_empty() {
+                pstr(params, "id")
+            } else {
+                s
+            }
+        };
+        let info = self
+            .content
+            .book_info(&cookie_of(&acct.user), &series)
+            .await?;
+        Ok(serde_json::to_value(info).unwrap())
+    }
+
+    async fn act_related_works(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let id = pstr(params, "id");
+        let out = self
+            .content
+            .related_works(&cookie_of(&acct.user), &id)
+            .await?;
+        Ok(serde_json::to_value(out).unwrap())
     }
 
     async fn act_comments(&self, sid: &str, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {

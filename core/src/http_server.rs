@@ -307,6 +307,7 @@ fn is_spa_route(p: &str) -> bool {
         || p == "/mine"
         || p.starts_with("/mine/")
         || p.starts_with("/detail/")
+        || p.starts_with("/related/")
         || p == "/creator"
         || p.starts_with("/creator/")
         || p == "/play"
@@ -498,6 +499,31 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
                         || qstr("forceRefresh") == "true"
                         || qstr("fresh") == "1"
                         || qstr("fresh") == "true",
+                }),
+            )
+            .await
+            .map_err(map_err)?,
+        )),
+        ("GET", "/api/book/info") => Ok((
+            200,
+            core.dispatch_session(
+                sid,
+                "book.info",
+                json!({
+                    "series": qstr("series"),
+                    "id": qstr("id"),
+                }),
+            )
+            .await
+            .map_err(map_err)?,
+        )),
+        ("GET", "/api/related/works") => Ok((
+            200,
+            core.dispatch_session(
+                sid,
+                "related.works",
+                json!({
+                    "id": qstr("id"),
                 }),
             )
             .await

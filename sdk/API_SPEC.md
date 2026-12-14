@@ -129,6 +129,8 @@
 | `suggest` | `{"q":"关键词","mode":"fused","limit":10,"forceRefresh":false}` | 搜索联想词与直达剧卡（支持按次覆盖 `mode` / `limit` / `forceRefresh`） |
 | `detail` | `{"id":"seriesId","lite":false,"fresh":false}` | 剧集详情、全集列表、演职员、分季标记及本地/云端进度（`fresh`/`forceRefresh` 强制回源） |
 | `seasons` | `{"id":"seriesId","quick":false,"fresh":false}` | 同专辑多季列表（`fresh`/`forceRefresh` 强制回源） |
+| `book.info` | `{"series":"seriesId"}` | 以剧集为锚点返回原著资料：`bookId`、书名/短名、作者、封面、简介、标签、阅读量、字数、章节数、评分、`creationStatus`（0=已完结，1=连载中）与 `statusText` |
+| `related.works` | `{"id":"seriesId"}` | 官方相关作品扁平列表：`series[]`，含 `albumId`（官方系列/专辑 ID，单季为空）、`tag`（第N季/同IP）、`seasonIndex`、`seasonLabel`、`upcoming`、`firstVid`；前端按 `albumId || seriesId` 分组去重 |
 | `comments` | `{"id":"seriesId","vid":"epVid","offset":0,"count":20,"cursor":""}` | 剧评与分集评论：`vid` 为空时走官网公开整剧剧评，返回公开昵称/头像/1-10 评分（`user`、`avatar`、`rating`、`score`），用 `offset`/`next_offset` 翻页；`vid` 非空时返回分集评论，用 `cursor` 翻页 |
 | `comments.replies` | `{"seriesId":"seriesId","vid":"epVid","commentId":"...","offset":0,"count":20,"cursor":""}` | 某条评论/剧评的回复：`vid` 为空时走官网公开整剧剧评回复，返回公开昵称/头像/点赞，用 `offset`/`next_offset` 翻页；`vid` 非空时返回分集评论回复，用 `cursor` 翻页 |
 | `danmaku` | `{"id":"seriesId","vid":"epVid","startMs":0,"durationMs":0,"count":90,"cursor":"","all":true,"forceRefresh":false}` | 原生时间轴弹幕查询（仅含官方弹幕、不混入评论，含 `offsetMs`、`likes`、`plusOnes`、`liked`、`isMine`；未传 `cursor` 时默认 `all:true` 返回多高配额设备合并后的全集，上层自行控制渲染密度；传 `all:false` 或 `cursor` 可单窗分页；`forceRefresh:true` 跳过缓存） |

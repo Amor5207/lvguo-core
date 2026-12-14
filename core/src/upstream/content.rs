@@ -74,6 +74,10 @@ fn is_zero_i32(v: &i32) -> bool {
     *v == 0
 }
 
+fn is_zero_i64(v: &i64) -> bool {
+    *v == 0
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Episode {
@@ -233,6 +237,78 @@ pub struct Season {
     pub episodes: i32,
     #[serde(default)]
     pub current: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookInfo {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub short_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cover: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub intro: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub read_count: i64,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub word_count: i64,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub chapter_count: i32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub score: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub creation_status: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub status_text: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpSeries {
+    pub id: String,
+    /// 官方系列/专辑 ID（详情 related_album_id）；单季作品为空。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub album_id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cover: String,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub episodes: i32,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub season_index: i32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub season_label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tag: String,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub plays: i64,
+    #[serde(default)]
+    pub current: bool,
+    #[serde(default)]
+    pub upcoming: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub first_vid: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelatedWorks {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub requested_id: String,
+    #[serde(default)]
+    pub series: Vec<IpSeries>,
+    #[serde(default)]
+    pub total: i32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1220,6 +1296,12 @@ impl Content {
         .into_iter()
         .find(|s| !s.is_empty())
         .unwrap_or_default();
+        // 官方书籍 ID 是纯数字；非数字值通常是上游生成的伪原著占位。
+        let book_id = if is_digits(&book_id) {
+            book_id
+        } else {
+            String::new()
+        };
         let mut episodes = Vec::new();
         if let Some(arr) = vd["video_list"].as_array() {
             for (i, eo) in arr.iter().enumerate() {
@@ -1751,6 +1833,198 @@ impl Content {
             Duration::from_secs(WEB_REVIEWS_CACHE_TTL_SECS),
         );
         Ok(out)
+    }
+
+    /// 官方原著资料：以 seriesId 为锚点，返回 book_data。
+    pub async fn book_info(&self, cookie: &str, series_id: &str) -> Result<BookInfo, String> {
+        if !is_digits(series_id) {
+            return Err("剧集编号无效".into());
+        }
+        let cache_key = format!("book_info:{series_id}");
+        if let Some(CacheVal::Json(v)) = self.get_cached(&cache_key) {
+            if let Ok(info) = serde_json::from_value::<BookInfo>(v) {
+                return Ok(info);
+            }
+        }
+        let q = vec![
+            ("scene".into(), "10".into()),
+            ("from".into(), "single_col_same_ip_series".into()),
+            ("offset".into(), "0".into()),
+            ("limit".into(), "0".into()),
+            ("total_chapter_num".into(), "0".into()),
+            ("current_chapter_num".into(), "0".into()),
+            ("post_id".into(), "0".into()),
+            ("is_horizontal_screen".into(), "false".into()),
+            ("bookstore_tab".into(), "0".into()),
+            ("bookstore_tab_type".into(), "0".into()),
+            ("book_id".into(), series_id.to_string()),
+            ("filter_ids".into(), series_id.to_string()),
+        ];
+        let m = self.call_dynamic_api(cookie, "book_info", &q, None).await?;
+        if jnum(&m["code"]) as i64 != 0 {
+            return Err(nz(jstr(&m["message"]), "原著信息不可用".into()));
+        }
+        let mut info = parse_book_info_payload(&m).unwrap_or_default();
+        if info.name.is_empty() || info.id.is_empty() {
+            if let Ok(detail) = self.detail(cookie, series_id).await {
+                let fallback = book_from_detail(&detail);
+                if info.name.is_empty() {
+                    info.name = fallback.name;
+                }
+                if info.short_name.is_empty() {
+                    info.short_name = fallback.short_name;
+                }
+                if info.id.is_empty() {
+                    info.id = fallback.id;
+                }
+                if info.author.is_empty() {
+                    info.author = fallback.author;
+                }
+            }
+        }
+        if !is_digits(&info.id) {
+            info = BookInfo::default();
+        }
+        if let Ok(v) = serde_json::to_value(&info) {
+            self.put_cached(cache_key, CacheVal::Json(v), Duration::from_secs(600));
+        }
+        Ok(info)
+    }
+
+    /// 官方相关作品：同系列季 + 同 IP 其它剧。返回扁平列表，分组交给前端。
+    pub async fn related_works(
+        &self,
+        cookie: &str,
+        series_id: &str,
+    ) -> Result<RelatedWorks, String> {
+        if !is_digits(series_id) {
+            return Err("剧集编号无效".into());
+        }
+        let current_album = self
+            .detail(cookie, series_id)
+            .await
+            .map(|d| d.album_id)
+            .unwrap_or_default();
+        let album_cache_key = if current_album.is_empty() {
+            None
+        } else {
+            Some(format!("related_works:album:{current_album}"))
+        };
+        if let Some(key) = album_cache_key.as_ref() {
+            if let Some(CacheVal::Json(v)) = self.get_cached(key) {
+                if let Ok(out) = serde_json::from_value::<RelatedWorks>(v) {
+                    return Ok(restore_related_works(out, series_id));
+                }
+            }
+        }
+        let cache_key = format!("related_works:{series_id}");
+        if let Some(CacheVal::Json(v)) = self.get_cached(&cache_key) {
+            if let Ok(out) = serde_json::from_value::<RelatedWorks>(v) {
+                return Ok(restore_related_works(out, series_id));
+            }
+        }
+        let q = vec![
+            ("scene".into(), "10".into()),
+            ("from".into(), "detail_page_more_related".into()),
+            ("book_id".into(), series_id.to_string()),
+            ("new_search_middle_page".into(), "false".into()),
+            ("bookstore_tab_type".into(), "0".into()),
+            ("query_history_removed".into(), "false".into()),
+            ("user_is_login".into(), "0".into()),
+            ("bookstore_tab".into(), "0".into()),
+            ("search_middle_page_version".into(), "0".into()),
+            ("pad_column_detail".into(), "0".into()),
+            ("hot_word_exchange".into(), "false".into()),
+            ("device_level".into(), "3".into()),
+            ("limit".into(), "0".into()),
+            ("offset".into(), "0".into()),
+            ("is_horizontal_screen".into(), "false".into()),
+            ("reader_single_col_from_ip_strategy".into(), "false".into()),
+        ];
+        let m = self
+            .call_dynamic_api(cookie, "related_works", &q, None)
+            .await?;
+        if jnum(&m["code"]) as i64 != 0 {
+            return Err(nz(jstr(&m["message"]), "相关作品不可用".into()));
+        }
+        let mut out = parse_related_works_payload(&m, series_id);
+        self.attach_album_ids(cookie, &mut out.series, &current_album)
+            .await;
+        out.requested_id = series_id.to_string();
+        out.source = "official".into();
+        out.total = out.series.len() as i32;
+        if let Ok(v) = serde_json::to_value(&out) {
+            let key = album_cache_key.unwrap_or(cache_key);
+            self.put_cached(key, CacheVal::Json(v), Duration::from_secs(600));
+        }
+        Ok(out)
+    }
+
+    /// 批量补充官方系列/专辑 ID。detail_batch 单次最多 21 个 seriesId。
+    async fn attach_album_ids(&self, cookie: &str, series: &mut [IpSeries], current_album: &str) {
+        let mut ids = Vec::new();
+        let mut seen = HashSet::new();
+        for row in series.iter() {
+            if is_digits(&row.id) && seen.insert(row.id.clone()) {
+                ids.push(row.id.clone());
+            }
+        }
+        if ids.is_empty() {
+            return;
+        }
+        let batches: Vec<Vec<String>> = ids.chunks(21).map(|c| c.to_vec()).collect();
+        let results = join_all(batches.into_iter().map(|chunk| {
+            let body = serde_json::json!({ "series_id": chunk.join(",") });
+            async move {
+                let mut found: Vec<(String, String)> = Vec::new();
+                let Ok(bm) = self
+                    .call_dynamic_api(cookie, "detail_batch", &[], Some(&body))
+                    .await
+                else {
+                    return found;
+                };
+                if jnum(&bm["code"]) as i64 != 0 {
+                    return found;
+                }
+                let mut data = &bm["data"];
+                if data["video_detail_data"].is_object() {
+                    data = &data["video_detail_data"];
+                }
+                if !data.is_object() {
+                    return found;
+                }
+                for id in chunk {
+                    let album = jstr(&data[&id]["video_data"]["related_album_id"]);
+                    if !album.is_empty() {
+                        found.push((id, album));
+                    }
+                }
+                found
+            }
+        }))
+        .await;
+        let mut albums: HashMap<String, String> = HashMap::new();
+        for found in results {
+            for (id, album) in found {
+                albums.insert(id, album);
+            }
+        }
+        for row in series.iter_mut() {
+            if let Some(album) = albums.get(&row.id) {
+                row.album_id = album.clone();
+                continue;
+            }
+            // 未上线季可能没有 related_album_id；官方标记为「第N季」的行属于当前剧集。
+            if row.album_id.is_empty() && !current_album.is_empty() {
+                let current_season = [&row.tag, &row.season_label].iter().any(|s| {
+                    let t = s.trim();
+                    t.starts_with('第') && (t.ends_with('季') || t.ends_with('期'))
+                });
+                if current_season {
+                    row.album_id = current_album.to_string();
+                }
+            }
+        }
     }
 
     /// 评论区列表（评论形态 comment_type=4，与弹幕形态完全分开）。
@@ -4619,6 +4893,217 @@ fn category_names(raw: &str) -> String {
     names.join(",")
 }
 
+fn parse_book_info_payload(m: &Value) -> Option<BookInfo> {
+    let blocks = m["data"].as_array()?;
+    for block in blocks {
+        let Some(rows) = block["book_data"].as_array() else {
+            continue;
+        };
+        if let Some(book) = rows.iter().find(|b| b.is_object()) {
+            return Some(parse_book_data(book));
+        }
+    }
+    None
+}
+
+fn parse_book_data(b: &Value) -> BookInfo {
+    let id = first_val_str(&[&b["book_id"], &b["bookId"]]);
+    let name = first_val_str(&[&b["book_name"], &b["original_book_name"], &b["name"]]);
+    let short_name = {
+        let value = first_val_str(&[&b["book_short_name"], &b["short_name"]]);
+        if !value.is_empty() {
+            value
+        } else {
+            name.split_once('：')
+                .map(|(_, tail)| tail.trim().to_string())
+                .filter(|tail| !tail.is_empty())
+                .unwrap_or_else(|| name.clone())
+        }
+    };
+    let mut tags = split_tag_list(&first_val_str(&[&b["tags"]]));
+    for tag in split_tag_list(&jstr(&b["category"])) {
+        if !tags.iter().any(|t| t == &tag) {
+            tags.push(tag);
+        }
+    }
+    let creation_status = jstr(&b["creation_status"]);
+    BookInfo {
+        id,
+        short_name,
+        name,
+        author: first_val_str(&[&b["author"], &b["author_name"]]),
+        cover: img_url(&first_val_str(&[
+            &b["detail_page_thumb_url"],
+            &b["thumb_url"],
+            &b["cover"],
+        ])),
+        intro: first_val_str(&[&b["abstract"], &b["book_abstract_v2"], &b["intro"]]),
+        tags,
+        read_count: jnum(&b["read_count"]) as i64,
+        word_count: jnum(&b["word_number"]) as i64,
+        chapter_count: jnum(&b["serial_count"]) as i32,
+        score: jstr(&b["score"]),
+        status_text: creation_status_text(&creation_status).to_string(),
+        creation_status,
+    }
+}
+
+fn book_from_detail(d: &Detail) -> BookInfo {
+    let name = clean_book_name(&d.original_book);
+    BookInfo {
+        id: d.book_id.clone(),
+        short_name: name.clone(),
+        name,
+        author: d.author.clone(),
+        ..Default::default()
+    }
+}
+
+fn restore_related_works(mut out: RelatedWorks, series_id: &str) -> RelatedWorks {
+    out.requested_id = series_id.to_string();
+    out.series.retain(|row| row.id != series_id);
+    for row in out.series.iter_mut() {
+        row.current = false;
+    }
+    out.total = out.series.len() as i32;
+    out
+}
+
+fn parse_related_works_payload(m: &Value, requested: &str) -> RelatedWorks {
+    let mut out = RelatedWorks {
+        requested_id: requested.to_string(),
+        ..Default::default()
+    };
+    let Some(blocks) = m["data"].as_array() else {
+        return out;
+    };
+    let mut seen = HashSet::new();
+    for block in blocks {
+        let is_related_block = jnum(&block["show_type"]) as i32 == 547
+            || jstr(&block["cell_name"]).contains("相关")
+            || jstr(&block["cell_name"]).contains("系列");
+        if !is_related_block {
+            continue;
+        }
+        let Some(rows) = block["video_data"].as_array() else {
+            continue;
+        };
+        for raw in rows {
+            let row = raw
+                .get("video_data")
+                .filter(|v| v.is_object())
+                .unwrap_or(raw);
+            let id = first_val_str(&[&row["series_id"], &row["series_id_str"]]);
+            if !is_digits(&id) || !seen.insert(id.clone()) {
+                continue;
+            }
+            let content_type = jnum(&row["content_type"]) as i32;
+            if !matches!(content_type, 1004 | 1007) {
+                continue;
+            }
+            let title = first_val_str(&[
+                &row["series_title"],
+                &row["series_name"],
+                &row["title"],
+            ]);
+            if title.is_empty() {
+                continue;
+            }
+            let season_index = jnum(&row["season_index"]) as i32;
+            let tag = first_val_str(&[&row["tag_info"]["text"]])
+                .trim()
+                .to_string();
+            let season_label = if !tag.is_empty() {
+                tag.clone()
+            } else {
+                season_label_from_row(row, season_index)
+            };
+            let episodes = jnum(&row["episode_cnt"]) as i32;
+            let vid = jstr(&row["vid"]);
+            let upcoming = content_type == 1007
+                || episodes <= 0
+                || vid.is_empty()
+                || row["subscribe_item"].is_object();
+            let plays = {
+                let p = jnum(&row["play_cnt"]);
+                if p > 0.0 {
+                    p
+                } else {
+                    jnum(&row["series_play_cnt"])
+                }
+            } as i64;
+            out.series.push(IpSeries {
+                id: id.clone(),
+                album_id: String::new(),
+                title,
+                cover: img_url(&first_val_str(&[
+                    &row["cover"],
+                    &row["series_cover"],
+                    &row["cover_url"],
+                ])),
+                episodes,
+                season_index,
+                season_label,
+                tag,
+                plays,
+                current: id == requested,
+                upcoming,
+                first_vid: vid,
+            });
+        }
+    }
+    out.total = out.series.len() as i32;
+    out
+}
+
+fn creation_status_text(raw: &str) -> &'static str {
+    match raw.trim() {
+        "0" => "已完结",
+        "1" => "连载中",
+        _ => "",
+    }
+}
+
+fn season_label_from_row(row: &Value, season_index: i32) -> String {
+    if let Some(arr) = row["secondary_info_list"].as_array() {
+        for info in arr {
+            let text = jstr(&info["content"]);
+            if explicit_season_number(&text) > 0 {
+                return text;
+            }
+        }
+    }
+    if season_index > 0 {
+        format!("第{season_index}季")
+    } else {
+        String::new()
+    }
+}
+
+fn split_tag_list(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for token in raw.split([',', '，', '、', '/', ';', '；']) {
+        let tag = token.trim();
+        if !tag.is_empty() && tag != "null" && !out.iter().any(|t| t == tag) {
+            out.push(tag.to_string());
+        }
+    }
+    out
+}
+
+fn clean_book_name(raw: &str) -> String {
+    let text = raw.trim();
+    if let Some(start) = text.find('《') {
+        if let Some(end) = text[start..].find('》') {
+            let name = &text[start + '《'.len_utf8()..start + end];
+            if !name.trim().is_empty() {
+                return name.trim().to_string();
+            }
+        }
+    }
+    text.to_string()
+}
+
 fn collect_series(v: &Value, out: &mut Vec<Series>, seen: &mut HashSet<String>) {
     match v {
         Value::Array(arr) => {
@@ -5907,6 +6392,64 @@ mod live_playback_tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires live upstream network"]
+    async fn live_book_info_and_related_works_smoke() {
+        let dir = std::env::temp_dir().join(format!("lvguo-ip-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let http = build_http_client(15);
+        let config = default_playback_config();
+        let devices = Arc::new(DeviceStore::new_with_profile(
+            &dir,
+            http.clone(),
+            config.device_profile.clone(),
+        ));
+        let content = Content::new_with_config(http.clone(), devices, config);
+        let series_id = "7673855639302442008";
+
+        let book = content
+            .book_info("", series_id)
+            .await
+            .expect("Content::book_info should succeed");
+        assert!(!book.name.is_empty(), "expected book name");
+        assert!(!book.creation_status.is_empty(), "expected creation status");
+        println!(
+            "book: name={:?}, status={:?}/{:?}, chapters={}",
+            book.name, book.creation_status, book.status_text, book.chapter_count
+        );
+
+        let works = content
+            .related_works("", series_id)
+            .await
+            .expect("Content::related_works should succeed");
+        assert!(!works.series.is_empty(), "expected related works");
+        println!("related: rows={}", works.series.len());
+
+        let jin = content
+            .related_works("", "7701907156169133118")
+            .await
+            .expect("Content::related_works for jin should succeed");
+        let season_one = jin
+            .series
+            .iter()
+            .find(|row| row.id == "7647789981687106622")
+            .expect("jin season 1");
+        let other_album = jin
+            .series
+            .iter()
+            .find(|row| row.id == "7654579310786776089")
+            .expect("jin other album season 1");
+        assert_eq!(season_one.album_id, "7651961612143709208");
+        assert_eq!(other_album.album_id, "7657535381348305944");
+        assert_ne!(season_one.album_id, other_album.album_id);
+        println!(
+            "albums: {} / {}",
+            season_one.album_id, other_album.album_id
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     #[ignore = "requires live upstream network and LVGUO_DANMAKU_DEVICE_DIR"]
     async fn live_danmaku_count_repeats() {
         let dir = std::env::var("LVGUO_DANMAKU_DEVICE_DIR")
@@ -6077,6 +6620,97 @@ mod live_playback_tests {
         assert_eq!(rich_json["cast"][0]["role"], "主角");
         assert_eq!(rich_json["cast"][0]["id"], "99");
         assert_eq!(rich_json["cast"][0]["encryptedId"], "enc99");
+    }
+
+    #[test]
+    fn book_info_parses_status_and_metadata() {
+        let payload = serde_json::json!({
+            "code": 0,
+            "data": [{
+                "book_data": [{
+                    "book_id": "7675413202804411416",
+                    "book_name": "新婚腻爱",
+                    "book_short_name": "新婚腻爱",
+                    "author": "香果味奶茶",
+                    "abstract": "简介",
+                    "word_number": "415527",
+                    "serial_count": "205",
+                    "read_count": "1054381",
+                    "score": "8.6",
+                    "tags": "豪门总裁,现代言情",
+                    "thumb_url": "https://p3-reading-sign.fqnovelpic.com/novel-pic/92dc5dce5ac4e9d07a4900d21e87743f~tplv-a.heic",
+                    "creation_status": "0"
+                }]
+            }]
+        });
+        let book = parse_book_info_payload(&payload).expect("book");
+        assert_eq!(book.id, "7675413202804411416");
+        assert_eq!(book.name, "新婚腻爱");
+        assert_eq!(book.creation_status, "0");
+        assert_eq!(book.status_text, "已完结");
+        assert_eq!(book.chapter_count, 205);
+        assert_eq!(book.word_count, 415527);
+        assert_eq!(book.tags, vec!["豪门总裁", "现代言情"]);
+        assert!(book.cover.ends_with("~tplv-noop.jpeg"));
+        assert_eq!(creation_status_text("1"), "连载中");
+    }
+
+    #[test]
+    fn related_works_parses_tags_types_and_skips_books() {
+        let payload = serde_json::json!({
+            "code": 0,
+            "data": [{
+                "show_type": 547,
+                "cell_name": "相关作品",
+                "video_data": [{
+                    "series_id": "111",
+                    "title": "聚宝仙盆之杂灵根才是真BOSS",
+                    "content_type": 1004,
+                    "episode_cnt": 99,
+                    "season_index": 1,
+                    "vid": "1001",
+                    "tag_info": {"text": "第1季"},
+                    "category_schema": "[{\"name\":\"玄幻\"}]"
+                }, {
+                    "series_id": "222",
+                    "title": "聚宝仙盆神界篇第一季",
+                    "content_type": 1004,
+                    "episode_cnt": 100,
+                    "season_index": 1,
+                    "vid": "1002",
+                    "tag_info": {"text": "同IP"}
+                }, {
+                    "series_id": "333",
+                    "title": "聚宝仙盆神界篇第二季",
+                    "content_type": 1007,
+                    "episode_cnt": 0,
+                    "season_index": 2,
+                    "tag_info": {"text": "同IP"}
+                }, {
+                    "series_id": "444",
+                    "title": "原著小说",
+                    "content_type": 1
+                }, {
+                    "book_id": "999",
+                    "title": "书籍卡"
+                }]
+            }]
+        });
+        let works = parse_related_works_payload(&payload, "111");
+        assert_eq!(works.series.len(), 3);
+        assert_eq!(works.series[0].tag, "第1季");
+        assert!(works.series[0].current);
+        assert_eq!(works.series[1].tag, "同IP");
+        assert!(works.series[2].upcoming);
+    }
+
+    #[test]
+    fn clean_book_name_extracts_title() {
+        assert_eq!(
+            clean_book_name("改编自番茄小说《万妖图录传》"),
+            "万妖图录传"
+        );
+        assert_eq!(clean_book_name("万妖图录传"), "万妖图录传");
     }
 
     #[test]
