@@ -40,6 +40,11 @@ const FEED_PLAN_ID: &str = "7294257258253254693";
 const PATH_CELL_CHANGE: &str = "/reading/bookapi/bookmall/cell/change/v1/";
 const PATH_BOOKMALL: &str = "/reading/bookapi/bookmall/tab/v1/";
 const WEB_SEARCH_BASE: &str = "https://hongguoduanju.com";
+/// 官网 PC 端整剧剧评公开接口：免登录、免签名，返回公开昵称/头像/评分。
+const WEB_REVIEWS_PATH: &str = "/api/pc/comments";
+const WEB_REVIEW_REPLIES_PATH: &str = "/api/pc/comment-replies";
+const WEB_REVIEWS_PAGE_SIZE: i32 = 20;
+const WEB_REVIEWS_CACHE_TTL_SECS: u64 = 120;
 /// 设备注册按机房分多个域名；某个机房拒发新设备时（返回 device_id=0）自动切换下一个。
 const MINI_REEL_SINGLE_DEVICE_BASES: [&str; 3] = [
     "https://log5-applog-lq.fqnovel.com",
@@ -1579,6 +1584,173 @@ impl Content {
             Duration::from_secs(self.opts().effective_detail_cache_ttl_secs()),
         );
         Ok(mark_current_season(out, series_id))
+    }
+
+    /// 整剧剧评（官网 PC 公开接口，免登录/免签名）。
+    ///
+    /// 官网 `/api/pc/comments?scope=series` 直接返回公开昵称、头像与 1-10 评分，
+    /// 是目前唯一能稳定拿到“有用户名/头像”的整剧剧评来源；分页用 offset。
+    pub async fn series_reviews(
+        &self,
+        series_id: &str,
+        offset: i32,
+        count: i32,
+    ) -> Result<Value, String> {
+        let id = series_id.trim();
+        if !is_digits(id) {
+            return Err("剧集编号无效".into());
+        }
+        let offset = offset.max(0);
+        let count = if count <= 0 {
+            WEB_REVIEWS_PAGE_SIZE
+        } else {
+            count.min(30)
+        };
+        let cache_key = format!("series_reviews:{id}:{offset}:{count}");
+        if let Some(CacheVal::Json(v)) = self.get_cached(&cache_key) {
+            return Ok(v);
+        }
+        let url = format!("{WEB_SEARCH_BASE}{WEB_REVIEWS_PATH}");
+        let offset_s = offset.to_string();
+        let count_s = count.to_string();
+        let resp = self
+            .http
+            .get(&url)
+            .query(&[
+                ("series_id", id),
+                ("group_id", id),
+                ("scope", "series"),
+                ("offset", offset_s.as_str()),
+                ("count", count_s.as_str()),
+            ])
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+            )
+            .header("Accept", "application/json")
+            .header("Accept-Language", "zh-CN,zh;q=0.9")
+            .header("Referer", "https://hongguoduanju.com/")
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| format!("剧评加载失败: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("剧评加载失败（HTTP {}）", resp.status().as_u16()));
+        }
+        let m: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("剧评响应解析失败: {e}"))?;
+        if !m["isSuccess"].as_bool().unwrap_or(false) {
+            let reason = jstr(&m["reason"]);
+            return Err(if reason.is_empty() {
+                "剧评加载失败".into()
+            } else {
+                format!("剧评加载失败: {reason}")
+            });
+        }
+        let d = &m["data"];
+        let rows = d["items"].as_array().cloned().unwrap_or_default();
+        let total = (jnum(&d["total_count"]) as i64).max(0);
+        let items: Vec<Value> = rows.iter().filter_map(render_web_review).collect();
+        let next_offset = offset.saturating_add(rows.len() as i32);
+        let has_more = d["has_more"].as_bool().unwrap_or(false) && !items.is_empty();
+        let out = serde_json::json!({
+            "items": items,
+            "cursor": next_offset.to_string(),
+            "next_offset": next_offset,
+            "has_more": has_more,
+            "total": total,
+        });
+        self.put_cached(
+            cache_key,
+            CacheVal::Json(out.clone()),
+            Duration::from_secs(WEB_REVIEWS_CACHE_TTL_SECS),
+        );
+        Ok(out)
+    }
+
+    /// 整剧剧评回复（官网 PC 公开接口，免登录/免签名）。
+    ///
+    /// 与 `series_reviews` 使用同一套评论 ID；官网 `/api/pc/comment-replies`
+    /// 返回公开昵称、头像与点赞数，分页用 offset。
+    pub async fn series_review_replies(
+        &self,
+        comment_id: &str,
+        offset: i32,
+        count: i32,
+    ) -> Result<Value, String> {
+        let id = comment_id.trim();
+        if !is_digits(id) {
+            return Err("剧评编号无效".into());
+        }
+        let offset = offset.max(0);
+        let count = if count <= 0 {
+            WEB_REVIEWS_PAGE_SIZE
+        } else {
+            count.min(30)
+        };
+        let cache_key = format!("series_review_replies:{id}:{offset}:{count}");
+        if let Some(CacheVal::Json(v)) = self.get_cached(&cache_key) {
+            return Ok(v);
+        }
+        let url = format!("{WEB_SEARCH_BASE}{WEB_REVIEW_REPLIES_PATH}");
+        let offset_s = offset.to_string();
+        let count_s = count.to_string();
+        let resp = self
+            .http
+            .get(&url)
+            .query(&[
+                ("comment_id", id),
+                ("scope", "series"),
+                ("offset", offset_s.as_str()),
+                ("count", count_s.as_str()),
+            ])
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+            )
+            .header("Accept", "application/json")
+            .header("Accept-Language", "zh-CN,zh;q=0.9")
+            .header("Referer", "https://hongguoduanju.com/")
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| format!("剧评回复加载失败: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("剧评回复加载失败（HTTP {}）", resp.status().as_u16()));
+        }
+        let m: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("剧评回复响应解析失败: {e}"))?;
+        if !m["isSuccess"].as_bool().unwrap_or(false) {
+            let reason = jstr(&m["reason"]);
+            return Err(if reason.is_empty() {
+                "剧评回复加载失败".into()
+            } else {
+                format!("剧评回复加载失败: {reason}")
+            });
+        }
+        let d = &m["data"];
+        let rows = d["items"].as_array().cloned().unwrap_or_default();
+        let total = (jnum(&d["total_count"]) as i64).max(0);
+        let items: Vec<Value> = rows.iter().filter_map(render_web_review_reply).collect();
+        let next_offset = offset.saturating_add(rows.len() as i32);
+        let has_more = d["has_more"].as_bool().unwrap_or(false) && !items.is_empty();
+        let out = serde_json::json!({
+            "items": items,
+            "cursor": next_offset.to_string(),
+            "next_offset": next_offset,
+            "has_more": has_more,
+            "total": total,
+        });
+        self.put_cached(
+            cache_key,
+            CacheVal::Json(out.clone()),
+            Duration::from_secs(WEB_REVIEWS_CACHE_TTL_SECS),
+        );
+        Ok(out)
     }
 
     /// 评论区列表（评论形态 comment_type=4，与弹幕形态完全分开）。
@@ -4934,6 +5106,53 @@ fn matches_query_any(items: &[Series], query: &str) -> bool {
     })
 }
 
+/// 官网 PC 整剧剧评条目归一化：保留公开昵称、头像、1-10 评分与点赞/回复数。
+fn render_web_review(row: &Value) -> Option<Value> {
+    let id = jstr(&row["id"]).trim().to_string();
+    let text = comment_text(&row["content"]).trim().to_string();
+    if id.is_empty() || text.is_empty() {
+        return None;
+    }
+    let rating = (jnum(&row["rating"]) as i64).clamp(0, 10);
+    Some(serde_json::json!({
+        "id": id,
+        "text": text,
+        "user": jstr(&row["user_name"]).trim().to_string(),
+        "avatar": img_url(&jstr(&row["user_avatar"])),
+        "likes": (jnum(&row["digg_count"]) as i64).max(0),
+        "liked": false,
+        "created": (jnum(&row["create_time"]) as i64).max(0),
+        "isMine": false,
+        "images": Vec::<Value>::new(),
+        "replyCount": (jnum(&row["reply_count"]) as i64).max(0),
+        "serviceId": "",
+        "score": if rating > 0 { rating.to_string() } else { String::new() },
+        "rating": rating,
+    }))
+}
+
+/// 官网 PC 整剧剧评回复归一化：保留公开昵称、头像与点赞/回复数。
+fn render_web_review_reply(row: &Value) -> Option<Value> {
+    let id = jstr(&row["id"]).trim().to_string();
+    let text = comment_text(&row["content"]).trim().to_string();
+    if id.is_empty() || text.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({
+        "id": id,
+        "text": text,
+        "user": jstr(&row["user_name"]).trim().to_string(),
+        "avatar": img_url(&jstr(&row["user_avatar"])),
+        "likes": (jnum(&row["digg_count"]) as i64).max(0),
+        "liked": false,
+        "created": (jnum(&row["create_time"]) as i64).max(0),
+        "isMine": false,
+        "images": Vec::<Value>::new(),
+        "replyCount": (jnum(&row["reply_count"]) as i64).max(0),
+        "serviceId": "",
+    }))
+}
+
 fn render_comment(c: &Value, force_mine: bool) -> Value {
     let common = &c["common"];
     let base = &common["user_info"]["base_info"];
@@ -5313,6 +5532,163 @@ fn parse_danmaku_response(
         next_ms,
         raw_cursor,
     })
+}
+
+#[cfg(test)]
+mod series_reviews_tests {
+    use super::*;
+
+    #[test]
+    fn render_web_review_keeps_identity_rating_and_counts() {
+        let row = serde_json::json!({
+            "id": "7705685502448993049",
+            "user_name": "江影沉沉",
+            "user_avatar": "http://p3-reading-sign.fqnovelpic.com/foo~tplv-s.jpeg?x=1",
+            "rating": 10,
+            "content": "好看[赞]",
+            "digg_count": "238",
+            "reply_count": "3",
+            "create_time": "1794124600"
+        });
+        let item = render_web_review(&row).expect("review");
+        assert_eq!(item["id"], "7705685502448993049");
+        assert_eq!(item["user"], "江影沉沉");
+        assert!(item["avatar"].as_str().unwrap().starts_with("https://"));
+        assert_eq!(item["rating"], 10);
+        assert_eq!(item["score"], "10");
+        assert_eq!(item["likes"], 238);
+        assert_eq!(item["replyCount"], 3);
+        assert_eq!(item["created"], 1794124600);
+        assert_eq!(item["liked"], false);
+        assert_eq!(item["isMine"], false);
+    }
+
+    #[test]
+    fn render_web_review_skips_empty_id_or_text() {
+        assert!(render_web_review(&serde_json::json!({ "id": "1", "content": "  " })).is_none());
+        assert!(render_web_review(&serde_json::json!({ "id": "", "content": "hi" })).is_none());
+    }
+
+    #[test]
+    fn render_web_review_without_rating_has_empty_score() {
+        let row = serde_json::json!({
+            "id": "1",
+            "content": "ok",
+            "user_name": "观众",
+            "user_avatar": ""
+        });
+        let item = render_web_review(&row).expect("review");
+        assert_eq!(item["rating"], 0);
+        assert_eq!(item["score"], "");
+    }
+
+    #[test]
+    fn render_web_review_reply_keeps_identity_and_counts() {
+        let row = serde_json::json!({
+            "id": "7716060244851606334",
+            "user_name": "不好意思我这人说话直",
+            "user_avatar": "http://p3-reading-sign.fqnovelpic.com/foo~tplv-s.jpeg?x=1",
+            "content": "还有一点我觉得也值得夸一下",
+            "digg_count": "4",
+            "reply_count": "0",
+            "create_time": "1796540398"
+        });
+        let item = render_web_review_reply(&row).expect("reply");
+        assert_eq!(item["id"], "7716060244851606334");
+        assert_eq!(item["user"], "不好意思我这人说话直");
+        assert!(item["avatar"].as_str().unwrap().starts_with("https://"));
+        assert_eq!(item["likes"], 4);
+        assert_eq!(item["created"], 1796540398);
+        assert_eq!(item["liked"], false);
+        assert_eq!(item["isMine"], false);
+        assert_eq!(item["replyCount"], 0);
+        assert!(item.get("rating").is_none());
+    }
+
+    #[test]
+    fn render_web_review_reply_skips_empty_id_or_text() {
+        assert!(render_web_review_reply(&serde_json::json!({ "id": "1", "content": " " })).is_none());
+        assert!(render_web_review_reply(&serde_json::json!({ "id": "", "content": "hi" })).is_none());
+    }
+}
+
+#[cfg(test)]
+mod live_series_reviews_tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires live upstream network"]
+    async fn live_series_reviews_return_public_identity_and_rating() {
+        // 用仓库 target 目录，避免部分沙箱环境禁止在系统临时目录创建子目录。
+        let root = std::env::current_dir()
+            .unwrap_or_else(|_| std::env::temp_dir())
+            .join("target");
+        let dir = root.join(format!("lvguo-reviews-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let http = build_http_client(15);
+        let config = default_playback_config();
+        let devices = Arc::new(DeviceStore::new_with_profile(
+            &dir,
+            http.clone(),
+            config.device_profile.clone(),
+        ));
+        let content = Content::new_with_config(http, devices, config);
+
+        let page = content
+            .series_reviews("7703820735365532734", 0, 20)
+            .await
+            .expect("series_reviews should succeed");
+        let items = page["items"].as_array().expect("items");
+        assert!(!items.is_empty(), "expected non-empty series reviews");
+        assert!(page["total"].as_i64().unwrap_or(0) > 0, "expected total");
+        let first = &items[0];
+        assert!(!first["user"].as_str().unwrap_or("").is_empty(), "expected user name");
+        assert!(!first["avatar"].as_str().unwrap_or("").is_empty(), "expected avatar");
+        assert!(first["rating"].as_i64().unwrap_or(0) >= 0, "expected rating");
+        println!(
+            "series reviews: total={}, first_user={}, first_rating={}, first_likes={}",
+            page["total"],
+            first["user"],
+            first["rating"],
+            first["likes"]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live upstream network"]
+    async fn live_series_review_replies_return_public_identity() {
+        let root = std::env::current_dir()
+            .unwrap_or_else(|_| std::env::temp_dir())
+            .join("target");
+        let dir = root.join(format!("lvguo-replies-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let http = build_http_client(15);
+        let config = default_playback_config();
+        let devices = Arc::new(DeviceStore::new_with_profile(
+            &dir,
+            http.clone(),
+            config.device_profile.clone(),
+        ));
+        let content = Content::new_with_config(http, devices, config);
+
+        let page = content
+            .series_review_replies("7705685502448993049", 0, 20)
+            .await
+            .expect("series_review_replies should succeed");
+        let items = page["items"].as_array().expect("items");
+        assert!(!items.is_empty(), "expected non-empty series review replies");
+        let first = &items[0];
+        assert!(!first["user"].as_str().unwrap_or("").is_empty(), "expected user name");
+        assert!(!first["avatar"].as_str().unwrap_or("").is_empty(), "expected avatar");
+        println!(
+            "series review replies: total={}, first_user={}, first_likes={}",
+            page["total"], first["user"], first["likes"]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]
