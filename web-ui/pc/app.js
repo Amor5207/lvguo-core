@@ -1623,6 +1623,7 @@
         ? resvBtn()
         : '<button class="btn primary lg" data-act="play">' + ic('play2') + (prog ? '继续观看 第 ' + (cur + 1) + ' 集' : '播放第 1 集') + '</button>') +
       '<button class="btn lg' + (fav ? ' faved' : '') + '" data-act="fav">' + ic(fav ? 'heartfill' : 'heart') + '<span>' + (fav ? '已收藏' : '收藏') + '</span></button>' +
+      '<button class="btn lg" data-act="reviews">' + ic('comment') + '<span>剧评</span></button>' +
       (n > 0 && LV.caps.download ? '<button class="btn lg" data-act="dl">' + ic('download') + '<span>下载剧集</span></button>' : '') + '</div>';
     var di = $('.dintro.clamp', root); if (di) { var p = $('p', di); if (p.scrollHeight <= p.clientHeight + 2) { di.classList.remove('clamp'); $('.more2', di).remove(); } }
     var warmed = false, targetEp = d.episodes[Math.max(0, cur)];
@@ -1635,6 +1636,7 @@
       if (a.dataset.act === 'more') { var w = a.parentNode, c = w.classList.toggle('clamp'); a.textContent = c ? '展开' : '收起'; return; }
       if (a.dataset.act === 'play') return openPlayer(d, Math.max(0, cur), prog ? prog.positionMs : 0);
       if (a.dataset.act === 'dl') return openDownloadDialog(d);
+      if (a.dataset.act === 'reviews') return openReviews(d);
       if (a.dataset.act === 'resv') {
         if (!LV.loggedIn) return showLogin(function () { route(); });
         var add = !reserved;
@@ -1717,6 +1719,205 @@
       else if (ep) { var i = +ep.dataset.ep; openPlayer(d, i, prog && i === cur ? prog.positionMs : 0); }
     });
     ready(); onScroll();
+  }
+
+  // ------------------------------------------------------------ 详情页剧评（官网公开整剧剧评）
+  function openReviews(d) {
+    if (!d || !d.id) return;
+    var id = d.id;
+    var root = document.createElement('div');
+    root.className = 'cfm revieww';
+    root.innerHTML = '<div class="cfm-card review-card" role="dialog" aria-modal="true" aria-label="剧评">' +
+      '<div class="review-head"><div class="review-title"><h3>剧评</h3><span class="review-sub" data-rcount>正在加载…</span></div>' +
+      '<button type="button" class="review-close" data-rclose aria-label="关闭">' + ic('close') + '</button></div>' +
+      '<div class="review-body" data-rbody><div class="cmempty">正在加载剧评…</div></div>' +
+      '<button type="button" class="cmmore" data-rmore hidden>加载更多</button></div>';
+    (document.fullscreenElement || document.body).appendChild(root);
+    requestAnimationFrame(function () { root.classList.add('on'); });
+    var body = $('[data-rbody]', root), more = $('[data-rmore]', root), countEl = $('[data-rcount]', root);
+    var state = { items: [], offset: 0, hasMore: true, loading: false, total: 0, replies: {} };
+    var closed = false;
+
+    function close() {
+      if (closed) return;
+      closed = true;
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('lv:nav', close);
+      window.removeEventListener('popstate', close);
+      root.classList.remove('on');
+      setTimeout(function () { if (root.parentNode) root.parentNode.removeChild(root); }, 220);
+    }
+    function onKey(e) { if (e.key === 'Escape') close(); }
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('lv:nav', close);
+    window.addEventListener('popstate', close);
+
+    function reviewHtml(c) {
+      var rating = Number(c.rating) || 0;
+      var replies = Number(c.replyCount) || 0;
+      var user = c.user || '匿名用户';
+      var ts = Number(c.created) || 0;
+      var when = ts ? (ts > 1e12 ? ts : ts * 1000) : 0;
+      return '<div class="cm review-item" data-rid="' + esc(c.id || '') + '">' +
+        '<div class="ca"><span class="review-initial">' + esc(user.slice(0, 1) || '用') + '</span>' +
+        (c.avatar ? LV.img(c.avatar, user, 80) : '') + '</div>' +
+        '<div class="cb"><div class="cn"><span class="cmname">' + esc(user) + '</span>' +
+        (rating > 0 ? '<span class="review-score" title="' + rating + ' 分">★ ' + rating + '</span>' : '') +
+        (when ? '<span class="cm-time">' + LV.ago(when) + '</span>' : '') + '</div>' +
+        '<div class="cx">' + LV.emojiHTML(c.text || '') + '</div>' +
+        '<div class="cmops"><span class="cmlike">' + ic('heart') + '<span>' + (c.likes || 0) + '</span></span>' +
+        (replies > 0 ? '<button type="button" class="cmreply" data-rrep="' + esc(c.id || '') + '" data-rcount="' + replies + '">展开 ' + replies + ' 条回复</button>' : '') +
+        '</div>' +
+        '<div class="cmreps" data-rreps="' + esc(c.id || '') + '" hidden></div>' +
+        '</div></div>';
+    }
+    function replyState(rid) {
+      var st = state.replies[rid];
+      if (!st) st = state.replies[rid] = { items: [], offset: 0, hasMore: true, loading: false, open: false, total: 0, error: '' };
+      return st;
+    }
+    function replyHtml(r) {
+      var user = r.user || '匿名用户';
+      var ts = Number(r.created) || 0;
+      var when = ts ? (ts > 1e12 ? ts : ts * 1000) : 0;
+      return '<div class="cmrp" data-rrid="' + esc(r.id || '') + '">' +
+        '<div class="cmrp-a"><span class="review-initial">' + esc(user.slice(0, 1) || '用') + '</span>' +
+        (r.avatar ? LV.img(r.avatar, user, 48) : '') + '</div>' +
+        '<div class="cmrp-b"><div class="cmrp-u"><span class="cmname">' + esc(user) + '</span>' +
+        (when ? '<span class="cm-time">' + LV.ago(when) + '</span>' : '') + '</div>' +
+        '<div class="cmrp-x">' + LV.emojiHTML(r.text || '') + '</div>' +
+        '<div class="cmrp-ops"><span class="cmlike">' + ic('heart') + '<span>' + (r.likes || 0) + '</span></span></div>' +
+        '</div></div>';
+    }
+    function renderReviewReplies(rid) {
+      var st = state.replies[rid];
+      if (!st) return;
+      var box = root.querySelector('[data-rreps="' + rid + '"]');
+      var btn = root.querySelector('[data-rrep="' + rid + '"]');
+      if (!box || !btn) return;
+      box.hidden = !st.open;
+      if (!st.open) {
+        btn.textContent = '展开 ' + (st.total || Number(btn.dataset.rcount) || 0) + ' 条回复';
+        return;
+      }
+      btn.textContent = '收起回复';
+      if (st.loading && !st.items.length) { box.innerHTML = '<div class="cmrp-empty">正在加载回复…</div>'; return; }
+      if (st.error && !st.items.length) {
+        box.innerHTML = '<div class="cmrp-empty">' + esc(st.error) + '<br><button type="button" class="cmreply" data-rrretry="' + esc(rid) + '">重试</button></div>';
+        return;
+      }
+      if (!st.items.length) { box.innerHTML = '<div class="cmrp-empty">暂无回复</div>'; return; }
+      box.innerHTML = st.items.map(replyHtml).join('') +
+        (st.hasMore ? '<button type="button" class="cmreply" data-rremore="' + esc(rid) + '">' + (st.loading ? '正在加载…' : '展开更多回复') + '</button>' : '') +
+        (st.error ? '<div class="cmrp-empty">' + esc(st.error) + ' <button type="button" class="cmreply" data-rrretry="' + esc(rid) + '">重试</button></div>' : '');
+    }
+    function loadReviewReplies(rid, nextPage) {
+      var st = replyState(rid);
+      if (st.loading) return;
+      st.loading = true;
+      st.error = '';
+      renderReviewReplies(rid);
+      var reqOffset = st.offset;
+      api('/api/comments/replies', {
+        query: { seriesId: id, vid: '', commentId: rid, offset: reqOffset, count: 20 },
+        ttl: nextPage ? 0 : 120000
+      }).then(function (res) {
+        if (closed) return;
+        st.loading = false;
+        var items = (res && res.items) || [];
+        st.total = Number(res && res.total) || st.total;
+        var seen = new Set(st.items.map(function (x) { return String(x && x.id || ''); }));
+        items.forEach(function (x) { if (x && x.id && !seen.has(String(x.id))) { seen.add(String(x.id)); st.items.push(x); } });
+        var next = res && res.next_offset;
+        st.offset = (next === 0 || next) ? Number(next) : reqOffset + items.length;
+        st.hasMore = !!(res && res.has_more) && items.length > 0;
+        renderReviewReplies(rid);
+      }).catch(function (er) {
+        if (closed) return;
+        st.loading = false;
+        st.error = (er && er.message) || '回复加载失败';
+        renderReviewReplies(rid);
+      });
+    }
+    function toggleReviewReplies(rid) {
+      var st = replyState(rid);
+      if (st.open) { st.open = false; renderReviewReplies(rid); return; }
+      st.open = true;
+      renderReviewReplies(rid);
+      if (!st.items.length && !st.loading) loadReviewReplies(rid, false);
+    }
+
+    function render() {
+      countEl.textContent = '共 ' + (state.total || state.items.length) + ' 条' + (d.rating ? ' · ' + d.rating : '');
+      if (!state.items.length) {
+        body.innerHTML = '<div class="cmempty">还没有剧评</div>';
+        more.hidden = true;
+        return;
+      }
+      body.innerHTML = '<div class="cms">' + state.items.map(reviewHtml).join('') + '</div>';
+      if (state.offset <= 20) body.scrollTop = 0;
+      Object.keys(state.replies).forEach(function (rid) {
+        if (state.replies[rid].open) renderReviewReplies(rid);
+      });
+      more.hidden = !state.hasMore;
+      more.disabled = false;
+      more.textContent = '加载更多';
+    }
+    function load(nextPage) {
+      if (state.loading || closed) return;
+      state.loading = true;
+      more.disabled = true;
+      more.textContent = '正在加载…';
+      if (!nextPage) {
+        state.items = [];
+        state.offset = 0;
+        state.hasMore = true;
+        state.total = 0;
+        state.replies = {};
+        body.innerHTML = '<div class="cmempty">正在加载剧评…</div>';
+        body.scrollTop = 0;
+        countEl.textContent = '正在加载…';
+      }
+      var reqOffset = state.offset;
+      api('/api/comments', { query: { id: id, offset: reqOffset, count: 20 }, ttl: nextPage ? 0 : 120000 }).then(function (res) {
+        if (closed) return;
+        state.loading = false;
+        var items = (res && res.items) || [];
+        state.total = Number(res && res.total) || state.total;
+        var seen = new Set(state.items.map(function (x) { return String(x && x.id || ''); }));
+        items.forEach(function (x) { if (x && x.id && !seen.has(String(x.id))) { seen.add(String(x.id)); state.items.push(x); } });
+        var next = res && res.next_offset;
+        state.offset = (next === 0 || next) ? Number(next) : reqOffset + items.length;
+        state.hasMore = !!(res && res.has_more) && items.length > 0;
+        render();
+      }).catch(function (er) {
+        if (closed) return;
+        state.loading = false;
+        if (!state.items.length) {
+          body.innerHTML = '<div class="cmempty">' + esc((er && er.message) || '剧评加载失败') + '<br><button type="button" class="btn" data-rretry>重试</button></div>';
+          countEl.textContent = '加载失败';
+          more.hidden = true;
+        } else {
+          more.disabled = false;
+          more.textContent = '重试加载';
+          LV.toast((er && er.message) || '剧评加载失败');
+        }
+      });
+    }
+    root.addEventListener('click', function (e) {
+      if (e.target === root || e.target.closest('[data-rclose]')) return close();
+      if (e.target.closest('[data-rmore]')) return load(true);
+      if (e.target.closest('[data-rretry]')) return load(false);
+      var rep = e.target.closest('[data-rrep]');
+      if (rep) return toggleReviewReplies(rep.dataset.rrep);
+      var repMore = e.target.closest('[data-rremore]');
+      if (repMore) return loadReviewReplies(repMore.dataset.rremore, true);
+      var repRetry = e.target.closest('[data-rrretry]');
+      if (repRetry) return loadReviewReplies(repRetry.dataset.rrretry, false);
+    });
+    var closeBtn = $('[data-rclose]', root);
+    setTimeout(function () { if (closeBtn && !closed) closeBtn.focus({ preventScroll: true }); }, 60);
+    load(false);
   }
 
 
