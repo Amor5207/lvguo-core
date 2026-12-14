@@ -7,7 +7,8 @@
 
 use crate::accounts::AccountVault;
 use crate::config::{
-    default_playback_config, CoreInitConfig, CoreOptions, SuggestMode, UpdateChannelMode,
+    default_playback_config, CoreInitConfig, CoreOptions, SeriesReviewsMode, SuggestMode,
+    UpdateChannelMode,
     CORE_ABI_VERSION, CORE_VERSION,
 };
 use crate::downloader::DownloadManager;
@@ -1749,9 +1750,12 @@ impl AppCore {
         let id = pstr(params, "id");
         let vid = pstr(params, "vid");
         let mut res = if vid.is_empty() {
-            // 整剧剧评：官网公开接口，offset 翻页。
+            // 整剧剧评：按 seriesReviewsMode / 单次 mode 覆盖走官网公开接口或 App 签名接口。
             let (offset, count) = review_page_params(params);
-            self.content.series_reviews(&id, offset, count).await?
+            let mode = SeriesReviewsMode::parse_str(&pstr(params, "mode"));
+            self.content
+                .series_reviews_with_mode(&cookie_of(&acct.user), &id, offset, count, mode)
+                .await?
         } else {
             let cursor = pstr(params, "cursor");
             self.content
@@ -1882,10 +1886,19 @@ impl AppCore {
         };
         let vid = pstr(params, "vid");
         let mut res = if vid.is_empty() {
-            // 整剧剧评回复：官网公开接口，offset 翻页。
+            // 整剧剧评回复：按 seriesReviewsMode / 单次 mode 覆盖走官网公开接口或 App 签名接口。
             let (offset, count) = review_page_params(params);
+            let mode = SeriesReviewsMode::parse_str(&pstr(params, "mode"));
             self.content
-                .series_review_replies(&comment_id, offset, count)
+                .series_review_replies_with_mode(
+                    &cookie_of(&acct.user),
+                    &pstr(params, "seriesId"),
+                    &comment_id,
+                    offset,
+                    count,
+                    &pstr(params, "cursor"),
+                    mode,
+                )
                 .await?
         } else {
             self.content

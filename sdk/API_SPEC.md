@@ -42,6 +42,11 @@
 | `detailCacheTtlSecs` | int | `600` | `0..=3600` | 详情 / 季列表 / 演员表 / 创作者信息内存缓存有效期（秒）；`0` 表示禁用缓存。 |
 | `feedCacheTtlSecs` | int | `180` | `0..=3600` | 推荐流分页内存缓存有效期（秒）；`0` 表示禁用缓存。 |
 | `channelsCacheTtlSecs` | int | `1800` | `0..=86400` | 频道列表内存缓存有效期（秒）；`0` 表示禁用缓存。 |
+| `seriesReviewsMode` | string | `"auto"` | `"auto"` / `"web"` / `"app"` | 整剧剧评来源策略：`"auto"` 优先官网公开实名剧评、失败或为空时自动回退 App 签名接口；`"web"` 仅走官网；`"app"` 仅走 App 签名接口（`/reading/ugc/novel_comment/book/v1/`）。 |
+| `seriesReviewsCacheTtlSecs` | int | `120` | `0..=3600` | 整剧剧评与回复内存缓存有效期（秒）；`0` 表示禁用缓存。 |
+| `seriesReviewsTimeoutMs` | int | `10000` | `1000..=30000` | 官网整剧剧评接口单次请求超时时间（毫秒）。 |
+| `seriesReviewsBaseUrl` | string | `"https://hongguoduanju.com"` | `http(s)://...` | 官网整剧剧评接口基址覆盖，留空沿用官方官网地址（支持自建反代）。 |
+| `relatedWorksCacheTtlSecs` | int | `600` | `0..=3600` | 原著资料（`book.info`）与同 IP 相关作品（`related.works`）内存缓存有效期（秒）；`0` 表示禁用缓存。 |
 | `fastDns` | string | 未覆盖（走环境变量/默认） | `"auto"` / `"on"` / `"off"` | 初始化时直接覆盖 FastDNS 并发竞速模式（等价于启动后调用 `dns.config`）。 |
 | `fastDnsServers` | string[] | 内置国内+国际梯队 | `["223.5.5.5:53", ...]` | 自定义 FastDNS 上游 DNS 服务器列表（省略端口默认 `:53`）；命中失败时自动回退内置梯队。 |
 | `httpTimeoutSecs` | int | `30` | `5..=120` | 上游 HTTP 客户端单次请求超时时间（秒）。 |
@@ -131,8 +136,8 @@
 | `seasons` | `{"id":"seriesId","quick":false,"fresh":false}` | 同专辑多季列表（`fresh`/`forceRefresh` 强制回源） |
 | `book.info` | `{"series":"seriesId"}` | 以剧集为锚点返回原著资料：`bookId`、书名/短名、作者、封面、简介、标签、阅读量、字数、章节数、评分、`creationStatus`（0=已完结，1=连载中）与 `statusText` |
 | `related.works` | `{"id":"seriesId"}` | 官方相关作品扁平列表：`series[]`，含 `albumId`（官方系列/专辑 ID，单季为空）、`tag`（第N季/同IP）、`seasonIndex`、`seasonLabel`、`upcoming`、`firstVid`；前端按 `albumId || seriesId` 分组去重 |
-| `comments` | `{"id":"seriesId","vid":"epVid","offset":0,"count":20,"cursor":""}` | 剧评与分集评论：`vid` 为空时走官网公开整剧剧评，返回公开昵称/头像/1-10 评分（`user`、`avatar`、`rating`、`score`），用 `offset`/`next_offset` 翻页；`vid` 非空时返回分集评论，用 `cursor` 翻页 |
-| `comments.replies` | `{"seriesId":"seriesId","vid":"epVid","commentId":"...","offset":0,"count":20,"cursor":""}` | 某条评论/剧评的回复：`vid` 为空时走官网公开整剧剧评回复，返回公开昵称/头像/点赞，用 `offset`/`next_offset` 翻页；`vid` 非空时返回分集评论回复，用 `cursor` 翻页 |
+| `comments` | `{"id":"seriesId","vid":"epVid","offset":0,"count":20,"cursor":"","mode":"auto"}` | 剧评与分集评论：`vid` 为空时按 `seriesReviewsMode`（或单次 `mode`: `"auto"` / `"web"` / `"app"`）获取整剧剧评（返回 `source`、公开昵称/头像/1-10 评分、`offset`/`next_offset`）；`vid` 非空时返回分集评论，用 `cursor` 翻页 |
+| `comments.replies` | `{"seriesId":"seriesId","vid":"epVid","commentId":"...","offset":0,"count":20,"cursor":"","mode":"auto"}` | 某条评论/剧评的回复：`vid` 为空时按 `seriesReviewsMode`（或单次 `mode`）获取整剧剧评回复；`vid` 非空时返回分集评论回复，用 `cursor` 翻页 |
 | `danmaku` | `{"id":"seriesId","vid":"epVid","startMs":0,"durationMs":0,"count":90,"cursor":"","all":true,"forceRefresh":false}` | 原生时间轴弹幕查询（仅含官方弹幕、不混入评论，含 `offsetMs`、`likes`、`plusOnes`、`liked`、`isMine`；未传 `cursor` 时默认 `all:true` 返回多高配额设备合并后的全集，上层自行控制渲染密度；传 `all:false` 或 `cursor` 可单窗分页；`forceRefresh:true` 跳过缓存） |
 | `danmaku.send` | `{"id":"seriesId","vid":"epVid","text":"弹幕内容","offsetMs":12500,"color":"#FFFFFF","mode":"scroll"}` | 发送带时间轴位置的弹幕（需登录） |
 | `danmaku.like` | `{"commentId":"...","liked":true}` | 弹幕点赞 / 取消点赞（需登录） |

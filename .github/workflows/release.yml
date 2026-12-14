@@ -640,11 +640,9 @@ jobs:
 
           ### 本次更新
 
-          - **全端多账号切换（#33）**：Core 层新增按槽位完全隔离的 \`AccountVault\`（兼容老版本单账号零迁移、同 UID 自动合并去重、退出当前账号保留其余已保存账号）；Android TV 新增全屏大屏「谁在观看？」头像卡片选号页（支持遥控器横向切卡、一键免密切换、扫码/手机添加新账号及底部防误删移除）；PC 与 Web 端同步新增侧边栏与设置页多账号切换/添加/退出交互。
-          - **Core 可选参数体系（\`CoreInitConfig.options\` + 调用级 \`params\`）**：支持下游客户端在初始化时通过 \`options\` 定制 \`hevcLevelPatch\`、\`categoryMaxRounds\`、\`suggestMode\`、\`suggestWebTimeoutMs\`、\`suggestCacheTtlSecs\`、\`danmakuCacheTtlSecs\`、\`fastDns\`、\`httpTimeoutSecs\`、\`proxyUrl\`、\`mediaMetaTtlSecs\`、\`deviceProfile\`（共 11 项），以及在单次调用时覆盖 \`accountId\` / \`maxRounds\` / \`mode\` / \`limit\` / \`forceRefresh\` / \`addAccount\`；默认不传完全保持既有行为，详见 \`sdk/API_SPEC.md\`。
-          - **Android TV 老系统应用内更新 TLS 兼容修复（#35）**：为更新检查与下载补充内置 \`ISRG Root X1\` 信任链，修复 Android 6.0 / 7.0 等老旧电视/投影仪因系统缺少 Let's Encrypt 根证书导致的应用内更新失败问题；感谢 [@smapie](https://github.com/smapie) 反馈。
-          - **Android TV 剧集上新缓存刷新修复（#36）**：Core \`detail\` / \`seasons\` 新增 \`fresh\` / \`forceRefresh\` 参数，TV 端对详情与多季内存缓存引入 60 秒 TTL 与强制刷新，解决连载剧上新集/新季后需重启 App 才能看到的问题；感谢 [@heyvye](https://github.com/heyvye) 反馈。
-          - **Android TV「我的」模块新增「查看全部」入口（#37）**：在观看历史、我的收藏、我的预约分区标题栏常驻「查看全部」按钮，无需滚动到行尾即可一键展开全部列表；感谢 [@ChenML6](https://github.com/ChenML6) 建议。
+          - **整剧剧评双源升级与 Web 剧评入口（#39 / #40）**：Core 整剧剧评接入官网公开实名评论接口并修复 App 签名剧评接口（\`/reading/ugc/novel_comment/book/v1/\`），支持通过 \`seriesReviewsMode\`（\`auto\` / \`web\` / \`app\`）及单次 \`mode\` 参数自由切换；Web 详情页新增「剧评」入口弹窗，支持 1–10 分评分标签、分页与回复展开；感谢 [@heyvye](https://github.com/heyvye) 贡献。
+          - **原著资料与同 IP 相关剧集（#41 / #42 / #43）**：Core 新增 \`book.info\` 与 \`related.works\` 接口（带官方 \`albumId\` 去重、专辑级缓存一致性修复与可配置 TTL）；Web 端新增 \`/related/<id>\` 聚合页与详情入口；Android TV 详情页顶部操作栏新增动态箭头「展开同 IP / 收起同 IP」按钮（默认收起不干扰选集主次，支持原著弹窗遥控器上下键平滑滚动，并在「设置 → 偏好」提供「详情同 IP 入口」与「同 IP 默认展开」两项独立开关）；感谢 [@heyvye](https://github.com/heyvye) 贡献。
+          - **Core 可配置参数扩展**：新增 \`seriesReviewsMode\`、\`seriesReviewsCacheTtlSecs\`、\`seriesReviewsTimeoutMs\`、\`seriesReviewsBaseUrl\`、\`relatedWorksCacheTtlSecs\` 共 5 项支持 \`core.set_options\` 热更新的参数（详见 \`sdk/API_SPEC.md\`）。
 
           ### 附件说明
 
@@ -700,20 +698,9 @@ jobs:
 
           ### 本次更新
 
-          - **多账号隔离引擎（\`AccountVault\`，#33）**：新增 \`accounts.list\`、\`accounts.switch\`、\`accounts.remove\` 及登录 \`addAccount\` 参数，按账号槽位完全隔离登录态与本地观看记录，支持老用户单账号零迁移、同 UID 自动合并去重以及单次调用 \`accountId\` 覆盖。
-          - **初始化可选参数（\`CoreInitConfig.options\`，全部缺省保持原默认行为）**：
-            - \`hevcLevelPatch\`（默认 \`"auto"\`，可选 \`"auto" | "always" | "never"\`）：控制是否修补上游虚标的 HEVC Level 6.2（iOS VideoToolbox / 透传可设为 \`"never"\`）。
-            - \`categoryMaxRounds\`（默认 \`4\`，范围 \`1..=8\`）：分类页单次请求最大串行翻页补齐轮数（手机端可设 \`1\` 实现首屏秒返）。
-            - \`suggestMode\`（默认 \`"fused"\`，可选 \`"fused" | "app" | "web"\`）：搜索联想来源策略（双源融合 / 仅 App 签名 / 仅官网公开）。
-            - \`suggestWebTimeoutMs\`（默认 \`1500\`，范围 \`300..=10000\`）：官网联想接口独立超时（毫秒），超时自动降级。
-            - \`suggestCacheTtlSecs\`（默认 \`120\`，范围 \`0..=3600\`）：搜索联想内存缓存 TTL（秒，\`0\` 禁用）。
-            - \`danmakuCacheTtlSecs\`（默认 \`600\`，范围 \`0..=3600\`）：弹幕内存缓存 TTL（秒，\`0\` 禁用）。
-            - \`fastDns\`（默认沿用环境变量，可选 \`"auto" | "on" | "off"\`）：启动时直接指定 FastDNS 并发竞速模式。
-            - \`httpTimeoutSecs\`（默认 \`30\`，范围 \`5..=120\`）：上游 HTTP 请求超时秒数。
-            - \`proxyUrl\`（默认空直连）：上游统一 HTTP/SOCKS 代理地址。
-            - \`mediaMetaTtlSecs\`（默认 \`90\`，范围 \`10..=600\`）：本地解密媒体服务元信息缓存 TTL（秒）。
-            - \`deviceProfile\`（可选对象）：局部覆盖设备注册与签名使用的设备画像字段（\`versionCode\` / \`versionName\` / \`deviceBrand\` / \`deviceManufacturer\` / \`deviceType\` / \`osVersion\` / \`osApi\` / \`channel\` / \`resolution\` / \`dpi\` / \`romVersion\` / \`ua\`）。
-          - **调用级可选覆盖参数（\`lvguo_call\` / \`POST /api/call\`）**：支持通用 \`accountId\`、\`category.list\` 的 \`maxRounds\`、\`suggest\` 的 \`mode\` / \`limit\` / \`forceRefresh\`、\`detail\` / \`seasons\` 的 \`forceRefresh\` / \`fresh\`、\`danmaku\` 的 \`forceRefresh\`、以及登录接口的 \`addAccount\`；\`core.info\` 同步返回 \`options\`、\`supportedOptions\` 与 \`multiAccount: true\`（完整表格见 \`sdk/API_SPEC.md\`）。
+          - **整剧剧评双源支持（#39）**：\`comments\` / \`comments.replies\` 在 \`vid\` 为空时接入官网公开实名剧评（返回公开昵称、头像与 1–10 评分），同时修复 App 签名整剧剧评接口（\`/reading/ugc/novel_comment/book/v1/\`），支持通过 \`CoreOptions.seriesReviewsMode\`（\`"auto"\` / \`"web"\` / \`"app"\`）与单次 \`mode\` 参数灵活切换；分集评论（\`vid\` 非空）保持原链路不变；感谢 [@heyvye](https://github.com/heyvye) 贡献。
+          - **原著资料与同 IP 相关作品接口（#41）**：新增 \`book.info\`（\`/api/book/info\`）与 \`related.works\`（\`/api/related/works\`、\`/related/\` SPA 路由），过滤伪书籍并并发补齐官方 \`albumId\` 供多季去重，统一缓存命中与未命中的返回一致性；感谢 [@heyvye](https://github.com/heyvye) 贡献。
+          - **新增 5 项热更新配置参数（\`CoreOptions\` / \`core.set_options\`）**：\`seriesReviewsMode\`、\`seriesReviewsCacheTtlSecs\`、\`seriesReviewsTimeoutMs\`、\`seriesReviewsBaseUrl\`、\`relatedWorksCacheTtlSecs\`（详见 \`sdk/API_SPEC.md\`）。
 
           ### 附件说明
 

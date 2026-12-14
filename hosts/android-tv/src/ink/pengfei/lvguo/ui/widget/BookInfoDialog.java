@@ -106,10 +106,22 @@ public final class BookInfoDialog {
         }
 
         dialog.setOnKeyListener((d, key, event) -> {
-            if (key != KeyEvent.KEYCODE_BACK && key != KeyEvent.KEYCODE_ESCAPE
-                    && key != KeyEvent.KEYCODE_BUTTON_B) return false;
-            if (event.getAction() == KeyEvent.ACTION_UP) dialog.dismiss();
-            return true;
+            if (key == KeyEvent.KEYCODE_BACK || key == KeyEvent.KEYCODE_ESCAPE
+                    || key == KeyEvent.KEYCODE_BUTTON_B) {
+                if (event.getAction() == KeyEvent.ACTION_UP) dialog.dismiss();
+                return true;
+            }
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (key == KeyEvent.KEYCODE_DPAD_DOWN && scroll.canScrollVertically(1)) {
+                    scroll.smoothScrollBy(0, Ui.dp(host, 120));
+                    return true;
+                }
+                if (key == KeyEvent.KEYCODE_DPAD_UP && scroll.canScrollVertically(-1)) {
+                    scroll.smoothScrollBy(0, -Ui.dp(host, 120));
+                    return true;
+                }
+            }
+            return false;
         });
         dialog.setContentView(panel);
         dialog.show();
