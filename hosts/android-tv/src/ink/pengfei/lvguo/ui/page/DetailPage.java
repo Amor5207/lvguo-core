@@ -375,6 +375,7 @@ public class DetailPage extends Page {
         mPlayBtn.setText("开始播放");
         mPlayBtn.setVisibility(View.VISIBLE);
         if (mReserveBtn != null) mReserveBtn.setVisibility(View.GONE);
+        if (mRelatedBtn != null) mRelatedBtn.setVisibility(View.GONE);
         mIntro.setText("");
         mIntro.setVisibility(View.VISIBLE);
         mActors.setText("");
@@ -826,7 +827,8 @@ public class DetailPage extends Page {
         }
 
         if (mRelatedHost != null) {
-            boolean showEntry = App.prefs().getBoolean("detail_related_show", true);
+            boolean showEntry = (hasOfficialBook() || hasOriginalHint())
+                    && App.prefs().getBoolean("detail_related_show", true);
             boolean autoExpand = showEntry && App.prefs().getBoolean("detail_related_auto_expand", false);
             if (mRelatedBtn != null) {
                 mRelatedBtn.setVisibility(showEntry ? View.VISIBLE : View.GONE);
@@ -934,6 +936,7 @@ public class DetailPage extends Page {
 
     private void renderDegraded(String err) {
         android.util.Log.w("DetailPage","Detail unavailable: "+mSeriesId+" : "+err);mRangeHost.removeAllViews();mRangeHost.setVisibility(View.GONE);mSeasonTabs.removeAllViews();mSeasonScroll.setVisibility(View.GONE);setEpisodeHeaderSpacing(false);
+        if (mRelatedBtn != null) mRelatedBtn.setVisibility(View.GONE);
         mTitle.setText(displayTitle());
         renderIntro();
 
