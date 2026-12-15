@@ -67,6 +67,10 @@ public final class Repo {
         public String bookId = "";
         public String originalBook = "";
         public int payType = -1;
+        /** 连载状态：finished / ongoing / upcoming / unknown（旧 Core 无字段时按 unknown 处理）。 */
+        public String serialStatus = "unknown";
+        public String statusText = "";
+        public boolean isOngoing() { return "ongoing".equals(serialStatus); }
         public String rating = "";
         public String heatText = "";
         public String hotTag = "";
@@ -227,6 +231,9 @@ public final class Repo {
         d.cover = o.optString("cover");
         d.intro = o.optString("intro");
         d.episodeCount = o.optInt("count");
+        d.serialStatus = o.optString("serialStatus", "unknown");
+        if (d.serialStatus == null || d.serialStatus.isEmpty()) d.serialStatus = "unknown";
+        d.statusText = o.optString("statusText", "");
         d.rating = o.optString("rating");
         d.heatText = o.optString("heat");
         d.hotTag = o.optString("tag");

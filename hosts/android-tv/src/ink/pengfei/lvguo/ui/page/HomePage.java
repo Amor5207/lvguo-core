@@ -344,6 +344,7 @@ public class HomePage extends Page {
             App.io().execute(() -> {
                 try {
                     Repo.Detail d = Repo.detail(id);
+                    Store.noteSeriesDetail(id, d.episodes.isEmpty()?d.episodeCount:d.episodes.size(), d.serialStatus);
                     if (s.intro == null || s.intro.trim().isEmpty()) s.intro = d.intro;
                     if (s.episodeCount <= 0) s.episodeCount = d.episodes.size();
                     if (s.playCount <= 0) s.playCount = d.playCount;
@@ -398,6 +399,7 @@ public class HomePage extends Page {
     @Override public void onShow() {
         if (!listening) { listening = true; Store.listen(libraryListener); }
         renderContinue();
+        refreshSeriesMeta();
         renderShelves();
         if (started) return;
         started = true;
@@ -405,6 +407,39 @@ public class HomePage extends Page {
         feedIndex = Math.max(0, visit) % FEEDS.length;
         App.prefs().edit().putInt("home_feed_visit", (visit + 1) % FEEDS.length).apply();
         grid.showLoading(); loadMore(); loadChannels();
+    }
+
+    private static final long SERIES_META_REFRESH_INTERVAL_MS = 6L * 3600 * 1000;
+    private static final int SERIES_META_REFRESH_LIMIT = 12;
+    private volatile boolean refreshingSeriesMeta;
+
+    /** 后台刷新最近观看剧的集数/连载状态，避免详情已更新但首页/历史角标仍停在旧集数。 */
+    private void refreshSeriesMeta() {
+        if (refreshingSeriesMeta) return;
+        long now = System.currentTimeMillis();
+        if (now - App.prefs().getLong("series_meta_refresh_at", 0L) < SERIES_META_REFRESH_INTERVAL_MS) return;
+        List<Store.Item> all = Store.history();
+        if (all.isEmpty()) return;
+        final List<Store.Item> items = new ArrayList<>(all.subList(0, Math.min(SERIES_META_REFRESH_LIMIT, all.size())));
+        refreshingSeriesMeta = true;
+        App.prefs().edit().putLong("series_meta_refresh_at", now).apply();
+        App.io().execute(() -> {
+            try {
+                for (Store.Item item : items) {
+                    if (item == null || item.seriesId == null || item.seriesId.isEmpty()) continue;
+                    try {
+                        Repo.Detail d = Repo.detail(item.seriesId);
+                        Store.noteSeriesDetail(item.seriesId,
+                                d.episodes.isEmpty() ? d.episodeCount : d.episodes.size(), d.serialStatus);
+                    } catch (Exception ignored) { }
+                }
+            } finally {
+                refreshingSeriesMeta = false;
+            }
+            host.runOnUiThread(() -> {
+                if (root != null && root.isShown()) { renderContinue(); renderShelves(); }
+            });
+        });
     }
 
     private String lastContinueSig = "";

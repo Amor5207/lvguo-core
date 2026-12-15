@@ -124,8 +124,10 @@ public final class ResumePrompt {
         App.io().execute(() -> {
             try {
                 ink.pengfei.lvguo.net.Repo.Detail det = ink.pengfei.lvguo.net.Repo.detail(sid);
+                int total = det.episodes.isEmpty() ? det.episodeCount : det.episodes.size();
+                if (total > 0) Store.noteSeriesDetail(sid, total, det.serialStatus);
                 java.util.List<String> parts = new java.util.ArrayList<>();
-                if (det.episodes.size() > 0) parts.add("全 " + det.episodes.size() + " 集");
+                if (total > 0) parts.add(det.isOngoing() ? "更新至 " + total + " 集" : "全 " + total + " 集");
                 if (det.hotTag != null && !det.hotTag.isEmpty()) parts.add(det.hotTag);
                 String category = "";
                 java.util.List<ink.pengfei.lvguo.model.Series> all = ink.pengfei.lvguo.net.Catalog.cached();

@@ -530,6 +530,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     }
     private void applyLoadedSeries(Repo.Detail detail,int selected,String vid,int episodeNo){
         seriesDetail=detail;episodes=detail.episodes;
+        Store.noteSeriesDetail(seriesId, detail.episodes.isEmpty()?detail.episodeCount:detail.episodes.size(), detail.serialStatus);
         if(feedMode && detail.multiSeason){
             final String sid=seriesId,album=detail.relatedAlbumId;
             if(!sid.equals(feedSeasonSeriesId)){
@@ -830,7 +831,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         loadingRequested=false;ui.removeCallbacks(delayedLoading);loading.setVisibility(View.GONE);
         ink.pengfei.lvguo.remote.PlaybackControl.starting(seriesId,seriesTitle,episode.index,playbackIntent().getStringExtra(EXTRA_COVER));
         title.setText(seriesTitle==null?"正在播放":seriesTitle);
-        subtitle.setText("第 "+episode.index+" 集  /  "+episodes.size()+" 集    ·    "+prefer.toUpperCase(Locale.US));
+        subtitle.setText(episodeProgressLabel(episode.index,episodes.size())+"    ·    "+prefer.toUpperCase(Locale.US));
         episodeButton.setText("选集");
         readyHint.setText(""); timeline.setProgress(0); timeline.setSecondaryProgress(0); setTimes(0,0);
         refreshFeedInfo();
@@ -1192,8 +1193,8 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             if(!foreground || !surfaceReady) resumeAfterPause=!restorePaused;
             android.util.Log.i("TVPlayback","Prepared seq="+sequence+" ms="+(android.os.SystemClock.elapsedRealtime()-playbackStartedAt)+" paused="+paused+" foreground="+foreground);
             setLoading(!paused,"正在加载画面…");
-            subtitle.setText("第 "+episodes.get(index).index+" 集  /  "+episodes.size()+
-                    " 集    ·    "+activeGear.shortSide()+"P");
+            subtitle.setText(episodeProgressLabel(episodes.get(index).index,episodes.size())+
+                    "    ·    "+activeGear.shortSide()+"P");
             applyPlaybackSpeed(false);if(activeGear!=null)qualityButton.setText(activeGear.shortSide()+"P");
             // 新建的播放器从第一个采样起播，零位 seek 没必要；换集/续播统一在这里对齐到 startupPosition（下一集=0）。
             if(startupPosition>0 && Math.abs(mp.getCurrentPosition()-startupPosition)>1500)seekNative(mp,startupPosition);
@@ -1258,7 +1259,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         startupRewound=true;ended=false;allFinished=false;buffering=false;bufferingStartedAt=0;lastTickPosition=-1;lastTickAdvanceAt=0;bufferedPercent=0;upNextCancelled=false;hideUpNext();
         loadingRequested=false;ui.removeCallbacks(delayedLoading);loading.setVisibility(View.GONE);
         seekPreview=-1;ui.removeCallbacks(commitSeek);timeline.setProgress(0);timeline.setSecondaryProgress(0);setTimes(0,0);
-        subtitle.setText("第 "+next.index+" 集  /  "+episodes.size()+" 集    ·    "+nextGear.shortSide()+"P");
+        subtitle.setText(episodeProgressLabel(next.index,episodes.size())+"    ·    "+nextGear.shortSide()+"P");
         qualityButton.setText(nextGear.shortSide()+"P");readyHint.setText("");
         if(nextGear!=null)fitVideoSize(nextGear.width,nextGear.height);
         applyPlaybackSpeed(false);
@@ -1563,6 +1564,11 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             if(feedMode && !feedMasked)notice(delta<0?"快退 10 秒":"快进 10 秒",900);else showChrome();
         }catch(IllegalStateException ignored){}
     }
+    /** 正式播放层顶部集数：连载中显示「更新至 N 集」，其余显示「全 N 集」。 */
+    private String episodeProgressLabel(int number,int total){
+        String count=(seriesDetail!=null && seriesDetail.isOngoing())?"更新至 "+total+" 集":"全 "+total+" 集";
+        return "第 "+number+" 集  /  "+count;
+    }
     private void commitPendingSeek(){
         if(seekPreview<0 || !prepared || player==null)return;
         int position=seekPreview;seekPreview=-1;timeline.setActive(false);readyHint.setText("");
@@ -1588,7 +1594,8 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private void onEpisodeComplete(){
         savePlaybackPosition();
         ink.pengfei.lvguo.net.LibrarySync.flushProgress();
-        if(!feedMode && !degraded && episodes!=null && index+1>=episodes.size()){
+        boolean ongoing=seriesDetail!=null && seriesDetail.isOngoing();
+        if(!feedMode && !degraded && !ongoing && episodes!=null && index+1>=episodes.size()){
             final int request=sequence;
             ink.pengfei.lvguo.ui.widget.FavoriteActions.onCompleted(this,seriesId,episodes.size(),()->{
                 if(!destroyed && request==sequence){paintFavorite();continueAfterEpisodeComplete();}
@@ -1631,7 +1638,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                     // Reuse this Activity so lifecycle transitions cannot leave the next season paused.
                     feedSwitching=true;changePlaybackIntent(intent);
                 });
-            }catch(Exception error){ui.post(()->{if(destroyed || request!=sequence)return;finishPlayback(false);readyHint.setText("本季已播完 · 下一季加载失败");});}});
+            }catch(Exception error){ui.post(()->{if(destroyed || request!=sequence)return;finishPlayback(false);readyHint.setText((detail!=null && detail.isOngoing()?"已追到最新一集":"本季已播完")+" · 下一季加载失败");});}});
             return;
         }
         finishPlayback(seasonEnd);
@@ -1640,9 +1647,10 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private void promptUpcomingSeason(final Repo.Season season,boolean reserved){
         finishPlayback(true);
         final String label="第 "+season.number+" 季";
-        if(reserved){readyHint.setText("本季已播完 · "+label+"已预约");return;}
-        if(!ink.pengfei.lvguo.net.Session.loggedIn()){readyHint.setText("本季已播完 · "+label+"尚未上线");return;}
-        readyHint.setText("本季已播完 · "+label+"尚未上线");
+        final String prefix=seriesDetail!=null && seriesDetail.isOngoing()?"已追到最新一集":"本季已播完";
+        if(reserved){readyHint.setText(prefix+" · "+label+"已预约");return;}
+        if(!ink.pengfei.lvguo.net.Session.loggedIn()){readyHint.setText(prefix+" · "+label+"尚未上线");return;}
+        readyHint.setText(prefix+" · "+label+"尚未上线");
         ink.pengfei.lvguo.ui.widget.TvDialog.confirm(this,label+"尚未上线","上线后可在「我的 · 预约」查看。","预约",()->
             App.io().execute(()->{
                 String err=null;
@@ -1650,7 +1658,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 final String error=err;
                 ui.post(()->{if(destroyed)return;
                     if(error!=null){notice("预约失败："+error,4000);return;}
-                    readyHint.setText("本季已播完 · "+label+"已预约");notice("已预约"+label,3000);});
+                    readyHint.setText(prefix+" · "+label+"已预约");notice("已预约"+label,3000);});
             }));
     }
     /** 已公布但未上线（0 集）的下一季：季号比当前大、最近的那一个。 */
@@ -1667,7 +1675,10 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private void finishPlayback(boolean complete){
         ended=true;allFinished=complete;paused=true;buffering=false;bufferingStartedAt=0;lastTickAdvanceAt=0;
         ink.pengfei.lvguo.remote.PlaybackControl.ended(true);
-        setLoading(false,null);refreshPauseState();readyHint.setText(allFinished?"已全部播放完毕":"本集结束 · 可选择下一集");
+        setLoading(false,null);refreshPauseState();
+        readyHint.setText(allFinished
+                ?(seriesDetail!=null && seriesDetail.isOngoing()?"已追到最新一集 · 等待更新":"已全部播放完毕")
+                :"本集结束 · 可选择下一集");
         revealControls();ui.removeCallbacks(hideTask);
     }
     private Gear pickPlaybackGear(List<Gear> gears){
@@ -2135,7 +2146,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             for(Repo.Season s:browseSeasons)if(s.id.equals(browseSeriesId)){parts.add("第 "+s.number+" 季");break;}
         }
         int eps=browseEpisodes!=null?browseEpisodes.size():0;
-        if(eps>0)parts.add("全 "+eps+" 集");
+        if(eps>0)parts.add(d!=null && d.isOngoing()?"更新至 "+eps+" 集":"全 "+eps+" 集");
         if(d!=null && d.playCount>0){
             if(d.playCount>=100_000_000L)parts.add(String.format(Locale.US,"%.1f亿播放",d.playCount/1e8));
             else if(d.playCount>=10_000L)parts.add(String.format(Locale.US,"%.1f万播放",d.playCount/1e4));
@@ -2287,6 +2298,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         seriesId=targetSeriesId;
         seriesTitle=targetDetail.title;
         seriesDetail=targetDetail;
+        Store.noteSeriesDetail(targetSeriesId, targetDetail.episodes.isEmpty()?targetDetail.episodeCount:targetDetail.episodes.size(), targetDetail.serialStatus);
         episodes=targetDetail.episodes;
         degraded=false;
         restorePosition=0;restorePaused=false;
@@ -3674,11 +3686,13 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         ink.pengfei.lvguo.model.Series item=feedIndex>=0 && feedIndex<feedList.size()?feedList.get(feedIndex):null;
         int count=episodes!=null && !degraded?episodes.size():item!=null?item.episodeCount:0;
         int number=episodes!=null && index>=0 && index<episodes.size()?episodes.get(index).index:0;
-        String key=seriesId+"#"+number+"#"+count+"#"+feedIndex+"#"+feedList.size()+"#"+(seriesDetail!=null)+"#"+feedSeasonCount;
+        String status=seriesDetail!=null?seriesDetail.serialStatus:"";
+        String key=seriesId+"#"+number+"#"+count+"#"+feedIndex+"#"+feedList.size()+"#"+(seriesDetail!=null)+"#"+feedSeasonCount+"#"+status;
         if(key.equals(feedShownKey))return;
         feedShownKey=key;
         feedTitle.setText(seriesTitle!=null && !seriesTitle.isEmpty()?seriesTitle:item!=null?item.title:"");
-        feedMeta.setText(number>0 && count>0?"第 "+number+" 集  /  全 "+count+" 集":count>0?"全 "+count+" 集":"");
+        String countLabel=seriesDetail!=null && seriesDetail.isOngoing()?"更新至 "+count+" 集":"全 "+count+" 集";
+        feedMeta.setText(number>0 && count>0?"第 "+number+" 集  /  "+countLabel:count>0?countLabel:"");
         feedMeta.setVisibility(feedMeta.length()>0?View.VISIBLE:View.GONE);
         List<String> parts=new ArrayList<>();
         if(feedSeasonCount>0)parts.add("共 "+feedSeasonCount+" 季");
