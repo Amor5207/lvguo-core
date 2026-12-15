@@ -155,16 +155,16 @@
 ### 可选账号同步与多账号管理（Core 1.3.0+）
 | Action | 主要参数 | 返回说明 |
 | --- | --- | --- |
-| `me` | `{}` | 返回 `loggedIn`、`accountId`、`accountsCount`、`profile`、`daysLeft` |
+| `me` | `{}` | 返回 `loggedIn`、`accountId`、`accountsCount`、`profile`、`daysLeft`；游客态 `loggedIn:false` 且 `accountId:"guest"` |
 | `accounts.list` | `{}` | 返回 `activeId` 与全部已保存有效账号列表 `accounts`（含 `id`/`uid`/`name`/`avatar`/`vip`/`active`/`daysLeft`/`lastUsedAt`） |
-| `accounts.switch` | `{"accountId":"..."}` | 免密切换到指定已保存账号槽位，返回新账号资料与完整账号列表 |
+| `accounts.switch` | `{"accountId":"..."}` | 免密切换到指定已保存账号槽位，或传 `"guest"` 切到本机游客态（不退出、不删除已保存账号）；返回新账号资料与完整账号列表 |
 | `accounts.remove` | `{"accountId":"..."}` | 从本机移除指定账号槽位（不影响红果云端数据；若移除当前账号则切回游客态） |
 | `login.qr.start` | `{}` | 获取扫码登录二维码 Base64 与轮询 `token` |
 | `login.qr.poll` | `{"token":"...","addAccount":false}` | 轮询扫码状态（`waiting`/`scanned`/`confirmed`/`expired`/`canceled`）及落盘 `accountId`；`addAccount:true` 保留原账号并同 UID 自动去重 |
 | `login.phone.send` | `{"phone":"138...","sessionId":""}` | 发送短信验证码 |
 | `login.phone.login` | `{"sessionId":"...","code":"123456","addAccount":false}` | 短信登录（需要二次验证时返回 `status:"mfa"`） |
 | `login.phone.verify` | `{"sessionId":"...","addAccount":false}` | 查询并确认风控上行短信 |
-| `logout` | `{}` | 仅退出当前活跃账号并切回游客态，其它已保存账号完好保留 |
+| `logout` | `{}` | 仅退出当前活跃账号并切回游客态，其它已保存账号完好保留；当前已是游客时为空操作 |
 | `history.list` / `history.delete` | `limit` / `seriesId` | 观看历史读取（优先云端，未登录走本地缓存）与删除 |
 | `favorites.list` / `favorite.set` | `seriesId`, `add` | 云端收藏读写（需已登录） |
 | `reservations.list` / `reservation.set` | `online`, `seriesId`, `add` | 在线/待上线预约读写 |
