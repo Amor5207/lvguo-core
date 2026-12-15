@@ -51,6 +51,34 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
     /** 直接打开刷剧播放器的导航动作，不对应 mPages 页面。 */
     public static final int TAB_FEED = 6;
 
+    /** 从正式播放器跳转过来直接打开某部剧的详情页（携带 id/title/cover）。 */
+    public static final String EXTRA_OPEN_DETAIL_ID = "open_detail_id";
+    public static final String EXTRA_OPEN_DETAIL_TITLE = "open_detail_title";
+    public static final String EXTRA_OPEN_DETAIL_COVER = "open_detail_cover";
+    /** 详情页返回时恢复正式播放器所需的播放状态。 */
+    public static final String EXTRA_RETURN_PLAYER = "return_player";
+    public static final String EXTRA_RETURN_INDEX = "return_index";
+    public static final String EXTRA_RETURN_VID = "return_vid";
+    public static final String EXTRA_RETURN_EPISODE_NO = "return_episode_no";
+    public static final String EXTRA_RETURN_POSITION_MS = "return_position_ms";
+
+    private static final class PlayerReturnState {
+        final String seriesId, title, cover, vid;
+        final int index, episodeNo, positionMs;
+        PlayerReturnState(String seriesId, String title, String cover, String vid, int index, int episodeNo, int positionMs) {
+            this.seriesId = seriesId; this.title = title; this.cover = cover; this.vid = vid;
+            this.index = index; this.episodeNo = episodeNo; this.positionMs = positionMs;
+        }
+    }
+
+    private static final class DetailOpenRequest {
+        final ink.pengfei.lvguo.model.Series series;
+        final PlayerReturnState returnState;
+        DetailOpenRequest(ink.pengfei.lvguo.model.Series series, PlayerReturnState returnState) {
+            this.series = series; this.returnState = returnState;
+        }
+    }
+
     // 「设置」不在左侧导航里了：从「我的」进入，是一个单独的页面（仍是 TAB_MINE，返回回到「我的」）
     // 左侧导航：首页 / 刷剧 / 榜单 / 分类 / 我的 / 设置；搜索和手机遥控是首页右上角的按钮
     private static final String[] NAV_TITLES = {"首页", "刷剧", "榜单", "分类", "我的", "设置"};
@@ -74,6 +102,11 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
     private boolean mResumed;
 
     private DetailPage mDetail;
+    private DetailOpenRequest mPendingOpenDetail;
+    /** 从正式播放器进入详情时暂存播放状态，详情最终关闭时用它恢复播放器。 */
+    private PlayerReturnState mReturnToPlayer;
+    private boolean mSuppressFeedResumeOnClose;
+    private boolean mDetailRequestPending;
     private View mFocusBeforeOverlay;
     private Runnable mRestoreOverlayPosition;
     private android.app.Dialog mExitDialog;
@@ -86,6 +119,7 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
     protected void onCreate(Bundle b) {
         sCurrent = new java.lang.ref.WeakReference<>(this);
         super.onCreate(b);
+        mPendingOpenDetail=detailRequestFromIntent(getIntent());
         if(ink.pengfei.lvguo.care.RestMode.enforce(this)){StartupGate.drawn();return;}   // 强制休息时段内：不进入正常界面
         try{ink.pengfei.lvguo.update.UpdateManager.cleanup(this);}catch(Throwable ignored){}
         Ui.applyTheme(this);
@@ -126,6 +160,12 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         }
         reportStartupDrawn();
         if(!toFeed)maybeShowLoginPrompt();
+        if(mPendingOpenDetail!=null){
+            final DetailOpenRequest pending=mPendingOpenDetail;
+            mPendingOpenDetail=null;
+            mDetailRequestPending=true;
+            mRoot.post(()->{if(!isFinishing() && !isDestroyed()){mReturnToPlayer=pending.returnState;openDetail(pending.series);}mDetailRequestPending=false;});
+        }
         // 启动续播：上次没看完的剧（弹窗询问 / 直接续播 / 不提示，见设置 → 播放）
         // 强制休息结束回到首页时不续播（需求：休息结束不自动恢复之前的视频）
         if(!getIntent().getBooleanExtra(ink.pengfei.lvguo.care.RestActivity.EXTRA_AFTER_REST,false))
@@ -407,7 +447,7 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
                 return true;
             });
             box.setOnClickListener(v -> {
-                for (int guard = 0; guard < 8 && isOverlayOpen(); guard++) closeOverlay();
+                closeOverlaysForNavigation();
                 switchTab(idx, false);
                 if (idx == TAB_FEED) focusFeed();
             });
@@ -782,6 +822,42 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         if(mRestoreOverlayPosition!=null){Runnable restore=mRestoreOverlayPosition;mRestoreOverlayPosition=null;restore.run();mContent.post(restore);}
         // 恢复滚动位置后，确保焦点所在的控件仍在屏幕内（否则焦点会停在看不见的地方）
         if(restored){final View f=back;mContent.postDelayed(()->{if(f.isAttachedToWindow()&&f.hasFocus())f.requestRectangleOnScreen(new android.graphics.Rect(0,0,f.getWidth(),f.getHeight()),false);},60);}
+        // 从正式播放器进入的详情：关闭时带着上次的剧集/进度回到播放器
+        final PlayerReturnState ret = mReturnToPlayer;
+        mReturnToPlayer = null;
+        if (ret != null) {
+            startActivity(playerReturnIntent(ret));
+        } else if (mCur == TAB_FEED && !mSuppressFeedResumeOnClose) {
+            // 刷剧层上的详情关闭且不回播放器时，恢复内嵌刷剧播放
+            showEmbeddedPlayback();
+        }
+    }
+
+    /** 切页/打开设置或搜索前关闭所有覆盖层：不触发"返回播放器"，也不恢复刷剧层播放。 */
+    private void closeOverlaysForNavigation() {
+        mReturnToPlayer = null;
+        mSuppressFeedResumeOnClose = true;
+        try {
+            for (int guard = 0; guard < 8 && isOverlayOpen(); guard++) closeOverlay();
+        } finally {
+            mSuppressFeedResumeOnClose = false;
+        }
+    }
+
+    private android.content.Intent playerReturnIntent(PlayerReturnState ret) {
+        android.content.Intent i = new android.content.Intent(this, ink.pengfei.lvguo.PlayerActivity.class);
+        i.putExtra(ink.pengfei.lvguo.PlaybackHostActivity.EXTRA_SERIES, ret.seriesId);
+        i.putExtra(ink.pengfei.lvguo.PlaybackHostActivity.EXTRA_TITLE, ret.title == null ? "" : ret.title);
+        if (ret.cover != null) i.putExtra(ink.pengfei.lvguo.PlaybackHostActivity.EXTRA_COVER, ret.cover);
+        if (ret.vid != null && !ret.vid.isEmpty()) i.putExtra(ink.pengfei.lvguo.PlaybackHostActivity.EXTRA_VID, ret.vid);
+        i.putExtra(ink.pengfei.lvguo.PlaybackHostActivity.EXTRA_INDEX, ret.index);
+        i.putExtra(ink.pengfei.lvguo.PlaybackHostActivity.EXTRA_EPISODE_NO, ret.episodeNo);
+        i.putExtra("position_ms", ret.positionMs);
+        return i;
+    }
+
+    @Override protected boolean embeddedResumeSuppressed() {
+        return mDetailRequestPending || (mOverlay != null && mOverlay.getVisibility() == View.VISIBLE);
     }
 
     /** 当前焦点：getCurrentFocus() 在窗口刚切换时可能为空，兜底用视图树查找。 */
@@ -795,11 +871,53 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
     @Override protected void onNewIntent(android.content.Intent intent) {
         super.onNewIntent(intent);
         int tab = intent.getIntExtra("open_tab", -1);
+        DetailOpenRequest request = detailRequestFromIntent(intent);
+        if (request == null) mReturnToPlayer = null;
         if (tab >= 0 && mRoot != null) {
-            if (isOverlayOpen()) closeOverlay();
+            closeOverlaysForNavigation();
             switchTab(tab, false);
             mRoot.post(() -> focusNav(tab));
         }
+        if (request != null) {
+            if (mRoot == null) { mPendingOpenDetail = request; return; }
+            // 替换旧覆盖层时不能触发"返回播放器"
+            closeOverlaysForNavigation();
+            mReturnToPlayer = request.returnState;
+            mDetailRequestPending = true;
+            mRoot.post(() -> {
+                if (!isFinishing() && !isDestroyed()) openDetail(request.series);
+                mDetailRequestPending = false;
+            });
+        }
+    }
+
+    /** 从播放器「更多 → 查看详情」跳转过来时携带的剧集信息与播放器恢复状态。 */
+    private static DetailOpenRequest detailRequestFromIntent(android.content.Intent intent) {
+        if (intent == null) return null;
+        String id = intent.getStringExtra(EXTRA_OPEN_DETAIL_ID);
+        if (id == null || id.trim().isEmpty()) return null;
+        id = id.trim();
+        String title = intent.getStringExtra(EXTRA_OPEN_DETAIL_TITLE);
+        String cover = intent.getStringExtra(EXTRA_OPEN_DETAIL_COVER);
+        ink.pengfei.lvguo.model.Series s = new ink.pengfei.lvguo.model.Series();
+        s.seriesId = id;
+        s.title = title;
+        s.cover = cover;
+        PlayerReturnState ret = null;
+        if (intent.getBooleanExtra(EXTRA_RETURN_PLAYER, false)) {
+            ret = new PlayerReturnState(id, title, cover,
+                    intent.getStringExtra(EXTRA_RETURN_VID),
+                    intent.getIntExtra(EXTRA_RETURN_INDEX, 0),
+                    intent.getIntExtra(EXTRA_RETURN_EPISODE_NO, 1),
+                    Math.max(0, intent.getIntExtra(EXTRA_RETURN_POSITION_MS, 0)));
+        }
+        return new DetailOpenRequest(s, ret);
+    }
+
+    /** 详情页里点「播放」：走新播放，不再返回旧的播放器状态。 */
+    public void startPlayerFromDetail(android.content.Intent intent) {
+        mReturnToPlayer = null;
+        startActivity(intent);
     }
 
     public boolean isOverlayOpen() {
@@ -911,7 +1029,7 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
     /** 设置：和「关于」一样是单独的整页（覆盖层），返回回到打开它的地方（「我的」里的设置入口）。 */
     private ink.pengfei.lvguo.ui.page.SettingsPage mSettings;
     public void openSettings(){
-        for(int guard=0;guard<8 && isOverlayOpen();guard++)closeOverlay();   // 关掉所有层再打开设置
+        closeOverlaysForNavigation();   // 关掉所有层再打开设置
         switchTab(TAB_MINE,false);
         mSettings=(ink.pengfei.lvguo.ui.page.SettingsPage)mPages[TAB_MINE];
         final ink.pengfei.lvguo.ui.page.SettingsPage sp=mSettings;
@@ -920,7 +1038,7 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
 
     /** 首页右上角「搜索」：打开搜索页，返回回到首页的搜索按钮。 */
     public void openSearch(){
-        for(int guard=0;guard<8 && isOverlayOpen();guard++)closeOverlay();
+        closeOverlaysForNavigation();
         switchTab(TAB_SEARCH,false);
         final Page sp=mPages[TAB_SEARCH];
         mRoot.post(sp::focusFirst);

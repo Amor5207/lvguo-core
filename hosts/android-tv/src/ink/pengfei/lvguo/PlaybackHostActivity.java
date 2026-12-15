@@ -161,6 +161,8 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         Ui.adaptScreen(this);
     }
     protected boolean isEmbeddedPlaybackHost(){return false;}
+    /** 内嵌刷剧层被详情/列表等覆盖层盖住时，暂缓 onResume 自动恢复播放。 */
+    protected boolean embeddedResumeSuppressed(){return false;}
     private android.content.Intent embeddedIntent;
     private boolean embeddedActive;
     public android.content.Intent playbackIntent(){return embeddedIntent!=null?embeddedIntent:getIntent();}
@@ -1795,12 +1797,13 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         boolean auto=App.prefs().getBoolean("autoplay_next",true);
         final String[] zoomNames={"完整画幅","2:3","3:4"};
         // 按 label 分发，条目是否出现不影响其它项的下标。
-        final String comment="本集评论",review="整部剧的剧评",autoNext="自动连播下一集",
+        final String comment="本集评论",review="整部剧的剧评",detail="查看详情",autoNext="自动连播下一集",
                 okKeyLabel="确定键行为",
                 advancedLabel="竖屏视频体验进阶",zoomLabel="竖屏视频放大裁切",remote="手机遥控";
         List<String> labels=new ArrayList<>(Arrays.asList(
                 comment,
                 review,
+                detail,
                 autoNext+"\t"+(auto?"开启":"关闭"),
                 okKeyLabel+"\t"+(okDirectPause()?"单击暂停":"先显菜单")));
         labels.add(remote+"\t扫码连接");
@@ -1811,6 +1814,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             String label=n>=0 && n<labels.size()?labels.get(n):"";
             if(label.startsWith(comment))showComments(true);
             else if(label.startsWith(review))showComments(false);
+            else if(label.startsWith(detail))openSeriesDetailFromPlayer();
             else if(label.startsWith(autoNext))options("自动连播下一集",Arrays.asList("开启","关闭"),auto?0:1,k->{setAutoNext(k==0);openPlaybackSettings(labelIndex(labels,autoNext));});
             else if(label.startsWith(okKeyLabel))options("确定键行为","控制栏隐藏时按遥控器 OK / 确定键的动作",Arrays.asList("先显示控制栏","单击直接暂停并显示控制栏"),okDirectPause()?1:0,okDirectPause()?1:0,k->{
                 App.prefs().edit().putBoolean("ok_direct_pause",k==1).apply();
@@ -2090,6 +2094,39 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 });
             }
         }
+    }
+
+    /** 从「更多 → 查看详情」进入当前播放剧集详情；返回时恢复原播放器与进度。 */
+    private void openSeriesDetailFromPlayer(){
+        if(seriesId==null || seriesId.isEmpty())return;
+        final String id=seriesId;
+        ink.pengfei.lvguo.model.Series s=new ink.pengfei.lvguo.model.Series();
+        s.seriesId=id;
+        s.title=seriesDetail!=null && seriesDetail.title!=null && !seriesDetail.title.isEmpty()
+                ?seriesDetail.title:(seriesTitle!=null?seriesTitle:"");
+        s.cover=seriesDetail!=null && seriesDetail.cover!=null && !seriesDetail.cover.isEmpty()
+                ?seriesDetail.cover:playbackIntent().getStringExtra(EXTRA_COVER);
+        s.episodeCount=episodes!=null?episodes.size():0;
+        if(episodes!=null && !episodes.isEmpty() && episodes.get(0)!=null)s.firstVid=episodes.get(0).vid;
+        int playPos=0;
+        try{if(prepared && player!=null)playPos=Math.max(0,player.getCurrentPosition());}catch(IllegalStateException ignored){}
+        final Episode cur=(episodes!=null && index>=0 && index<episodes.size())?episodes.get(index):null;
+        if(this instanceof ink.pengfei.lvguo.ui.RootActivity){
+            pausePlayback();
+            ((ink.pengfei.lvguo.ui.RootActivity)this).openDetail(s);
+            return;
+        }
+        startActivity(new android.content.Intent(this,ink.pengfei.lvguo.ui.RootActivity.class)
+                .putExtra(ink.pengfei.lvguo.ui.RootActivity.EXTRA_OPEN_DETAIL_ID,id)
+                .putExtra(ink.pengfei.lvguo.ui.RootActivity.EXTRA_OPEN_DETAIL_TITLE,s.title)
+                .putExtra(ink.pengfei.lvguo.ui.RootActivity.EXTRA_OPEN_DETAIL_COVER,s.cover)
+                .putExtra(ink.pengfei.lvguo.ui.RootActivity.EXTRA_RETURN_PLAYER,true)
+                .putExtra(ink.pengfei.lvguo.ui.RootActivity.EXTRA_RETURN_INDEX,index)
+                .putExtra(ink.pengfei.lvguo.ui.RootActivity.EXTRA_RETURN_VID,cur==null?"":cur.vid)
+                .putExtra(ink.pengfei.lvguo.ui.RootActivity.EXTRA_RETURN_EPISODE_NO,cur==null?index+1:cur.index)
+                .putExtra(ink.pengfei.lvguo.ui.RootActivity.EXTRA_RETURN_POSITION_MS,playPos)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP|android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        finish();
     }
 
     private void showSeasonTabsSkeleton(){
@@ -2941,12 +2978,13 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     @Override protected void onResume() {
         super.onResume();
         ink.pengfei.lvguo.media.PlaybackDiagnostics.event("lifecycle_resume","player="+(player!=null)+" prepared="+prepared);
-        if(root!=null && (!isEmbeddedPlaybackHost() || embeddedActive)){
+        final boolean resumeEmbedded=!isEmbeddedPlaybackHost() || (embeddedActive && !embeddedResumeSuppressed());
+        if(root!=null && resumeEmbedded){
             ink.pengfei.lvguo.remote.PlaybackControl.attach(this);resumePlayback();
             refreshPlayerOverlays();
             if(feedMode && !feedMasked)showFeedOverlay();
         }
-        if(ambientBackground!=null && (!isEmbeddedPlaybackHost() || embeddedActive)){
+        if(ambientBackground!=null && resumeEmbedded){
             ambientBackground.onResume();
             if(firstFrame)ambientBackground.primeFirstFrame();
         }
