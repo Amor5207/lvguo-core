@@ -288,7 +288,7 @@ impl CoreUpdater {
 
     /// 构造当前生效的更新源插槽实现。
     pub fn active_provider(&self) -> Box<dyn UpdateProvider> {
-        let prefs = self.state.lock().unwrap().prefs.clone();
+        let prefs = self.state.lock().unwrap_or_else(|e| e.into_inner()).prefs.clone();
         match prefs.mode {
             UpdateChannelMode::Default => Box::new(HttpManifestProvider::new(
                 UpdateChannelMode::Default,
@@ -315,6 +315,30 @@ impl CoreUpdater {
             .join(core_library_filename())
     }
 
+    pub fn current_mode(&self) -> UpdateChannelMode {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .prefs
+            .mode
+    }
+
+    /// 仅更新已保存的 custom_url（不改变当前更新渠道模式），用于离线模式下同步自建地址。
+    pub fn set_custom_url_keep_mode(&self, custom_url: &str) -> Result<(), String> {
+        let u = custom_url.trim().to_string();
+        if !u.is_empty() && !valid_update_url(&u) {
+            return Err("自建更新地址必须为合法的公网 http/https URL".into());
+        }
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.prefs.custom_url = u;
+        st.last_error.clear();
+        let serialized = serde_json::to_string_pretty(&st.prefs).map_err(|e| e.to_string())?;
+        let tmp = self.prefs_path.with_extension("tmp");
+        std::fs::write(&tmp, serialized).map_err(|e| e.to_string())?;
+        let _ = std::fs::rename(&tmp, &self.prefs_path);
+        Ok(())
+    }
+
     /// 切换更新渠道模式与自建更新 URL，并持久化渠道偏好。
     pub fn set_channel(
         &self,
@@ -322,22 +346,25 @@ impl CoreUpdater {
         custom_url: Option<&str>,
     ) -> Result<CoreUpdateStatus, String> {
         let clean_url = custom_url.map(|s| s.trim().to_string());
-        if mode == UpdateChannelMode::Custom {
-            let candidate = clean_url
-                .as_deref()
-                .unwrap_or("")
-                .trim();
-            if !candidate.is_empty() && !valid_update_url(candidate) {
-                return Err("自建更新地址必须为合法的 http/https URL".into());
-            }
-        }
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if mode == UpdateChannelMode::Custom {
+                let effective = match clean_url.as_deref() {
+                    Some(u) => u,
+                    None => st.prefs.custom_url.trim(),
+                };
+                // 允许旧 PC 宿主先以空 URL 切换到 Custom 模式展开输入框；非空时仍严格校验公网 URL
+                if !effective.is_empty() && !valid_update_url(effective) {
+                    return Err("自建更新地址必须为合法的公网 http/https URL".into());
+                }
+            } else if let Some(u) = clean_url.as_deref() {
+                if !u.is_empty() && !valid_update_url(u) {
+                    return Err("自建更新地址必须为合法的公网 http/https URL".into());
+                }
+            }
             st.prefs.mode = mode;
             if let Some(u) = clean_url {
-                if u.is_empty() || valid_update_url(&u) {
-                    st.prefs.custom_url = u;
-                }
+                st.prefs.custom_url = u;
             }
             st.last_error.clear();
             let serialized = serde_json::to_string_pretty(&st.prefs).map_err(|e| e.to_string())?;
@@ -354,7 +381,7 @@ impl CoreUpdater {
         let _ = std::fs::remove_file(&hot);
         let _ = std::fs::remove_file(hot.with_extension("attempt"));
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.staged_version.clear();
             st.restart_required = false;
             st.last_error.clear();
@@ -379,7 +406,7 @@ impl CoreUpdater {
             return Ok(self.status());
         }
         if provider.effective_url().is_empty() {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.last_error = "自定义更新源地址未配置或无效".into();
             return Err(st.last_error.clone());
         }
@@ -391,7 +418,7 @@ impl CoreUpdater {
         {
             Ok(m) => m,
             Err(e) => {
-                let mut st = self.state.lock().unwrap();
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 st.last_check_at = now_secs();
                 st.last_error = e.clone();
                 return Err(e);
@@ -408,7 +435,7 @@ impl CoreUpdater {
                 "远端核心 ABI v{} 与当前宿主期待 ABI v{} 不兼容，请升级宿主安装包",
                 manifest.abi_version, CORE_ABI_VERSION
             );
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.last_check_at = now_secs();
             st.latest_version = manifest.version;
             st.latest_notes = manifest.notes;
@@ -424,12 +451,12 @@ impl CoreUpdater {
         let newer = is_newer_version(&manifest.version, CORE_VERSION)
             && manifest.update.unwrap_or(true);
         let already_staged = {
-            let st = self.state.lock().unwrap();
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             !st.staged_version.is_empty() && !is_newer_version(&manifest.version, &st.staged_version)
         };
 
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.last_check_at = now_secs();
             st.latest_version = manifest.version.clone();
             st.latest_notes = manifest.notes.clone();
@@ -439,7 +466,7 @@ impl CoreUpdater {
         if auto_download && newer && !already_staged {
             if let Some(art) = artifact {
                 if let Err(e) = self.download_single_core(&manifest.version, &art).await {
-                    let mut st = self.state.lock().unwrap();
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.last_error = e.clone();
                     return Err(e);
                 }
@@ -513,7 +540,7 @@ impl CoreUpdater {
         std::fs::rename(&part, &target_path).map_err(|e| format!("切换核心文件失败: {e}"))?;
         let _ = std::fs::remove_file(target_path.with_extension("attempt"));
 
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.staged_version = next_version.to_string();
         st.restart_required = true;
         st.last_error.clear();
@@ -523,7 +550,7 @@ impl CoreUpdater {
     /// 返回当前更新状态快照。
     pub fn status(&self) -> CoreUpdateStatus {
         let provider = self.active_provider();
-        let st = self.state.lock().unwrap();
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let hot = self.hot_library_path();
         let staged_exists = hot.is_file() || staged_next_path(&hot).is_file();
         let update_available = !st.latest_version.is_empty()
@@ -575,12 +602,17 @@ impl CoreUpdater {
             });
         }
         let custom_app_base = {
-            let st = self.state.lock().unwrap();
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.prefs.mode == UpdateChannelMode::Custom {
                 let raw = st.prefs.custom_url.trim();
                 if let Ok(u) = reqwest::Url::parse(raw) {
                     if !u.path().ends_with(".json") {
-                        Some(format!("{}://{}/api/v1/desktop/check", u.scheme(), u.host_str().unwrap_or_default()))
+                        let host = u.host_str().unwrap_or_default();
+                        let authority = match u.port() {
+                            Some(p) => format!("{host}:{p}"),
+                            None => host.to_string(),
+                        };
+                        Some(format!("{}://{}/api/v1/desktop/check", u.scheme(), authority))
                     } else {
                         None
                     }
@@ -598,6 +630,9 @@ impl CoreUpdater {
         } else {
             DEFAULT_APP_UPDATE_URL.to_string()
         };
+        if !crate::config::is_safe_public_http_url(&base) {
+            return Err("软件更新地址必须为合法的公网 http/https URL".into());
+        }
         let os_key = match std::env::consts::OS {
             "windows" => "windows",
             "macos" => "macos",
@@ -654,7 +689,7 @@ impl CoreUpdater {
         asset_name: &str,
     ) -> Result<serde_json::Value, String> {
         let url = url.trim();
-        if !(url.starts_with("https://") || url.starts_with("http://")) {
+        if !crate::config::is_safe_public_http_url(url) {
             return Err("无效的安装包下载地址".into());
         }
         let raw_name = if !asset_name.trim().is_empty() {
@@ -761,14 +796,7 @@ impl CoreUpdater {
 }
 
 fn valid_update_url(raw: &str) -> bool {
-    let s = raw.trim();
-    if s.is_empty() {
-        return false;
-    }
-    match reqwest::Url::parse(s) {
-        Ok(u) => matches!(u.scheme(), "http" | "https") && u.host_str().is_some(),
-        Err(_) => false,
-    }
+    crate::config::is_safe_public_http_url(raw)
 }
 
 fn verify_binary_magic(bytes: &[u8]) -> bool {
@@ -831,5 +859,41 @@ mod tests {
         assert!(is_newer_version("v1.1.0", "1.0.9"));
         assert!(!is_newer_version("1.0.0", "1.0.0"));
         assert!(!is_newer_version("0.9.9", "1.0.0"));
+    }
+
+    #[test]
+    fn channel_state_machine_compat_ssrf_and_disabled() {
+        let dir = std::env::temp_dir().join(format!(
+            "lvguo_updater_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let http = Client::new();
+        let upd = CoreUpdater::new(&dir, http, None, "");
+
+        // 1. 兼容旧 PC 前端两步式切换：允许 Custom + 空 URL 展开输入框
+        let st = upd.set_channel(UpdateChannelMode::Custom, Some("")).unwrap();
+        assert_eq!(st.mode, UpdateChannelMode::Custom);
+        assert!(st.custom_url.is_empty());
+
+        // 2. 拦截内网 SSRF 地址
+        assert!(upd
+            .set_channel(UpdateChannelMode::Custom, Some("http://127.0.0.1/check"))
+            .is_err());
+
+        // 3. Disabled 离线模式下同步 custom_url 不切回联网态
+        upd.set_channel(UpdateChannelMode::Disabled, None).unwrap();
+        assert_eq!(upd.current_mode(), UpdateChannelMode::Disabled);
+        upd.set_custom_url_keep_mode("https://example.com:8443/api/v1/core/check")
+            .unwrap();
+        assert_eq!(upd.current_mode(), UpdateChannelMode::Disabled);
+
+        // 4. 切回 Custom 时自动沿用已保存的合法地址
+        let st2 = upd.set_channel(UpdateChannelMode::Custom, None).unwrap();
+        assert_eq!(st2.mode, UpdateChannelMode::Custom);
+        assert_eq!(st2.custom_url, "https://example.com:8443/api/v1/core/check");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

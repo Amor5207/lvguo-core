@@ -228,6 +228,30 @@ pub struct CoreOptions {
     /// 原著资料与同 IP 相关作品内存缓存 TTL 秒数（默认 600；0 表示禁用缓存；范围 0..=3600）。
     #[serde(default)]
     pub related_works_cache_ttl_secs: Option<u64>,
+    /// 发现类接口（热搜/热标/搜索热词/热搜榜/分类日榜/偏好标签）内存缓存 TTL 秒数（默认 300；0 表示禁用缓存；范围 0..=3600）。
+    #[serde(default)]
+    pub discovery_cache_ttl_secs: Option<u64>,
+    /// 演员/明星列表与用户资料内存缓存 TTL 秒数（默认 600；0 表示禁用缓存；范围 0..=3600）。
+    #[serde(default)]
+    pub celebrity_cache_ttl_secs: Option<u64>,
+    /// 原著目录/批量详情/详情榜/看剧推书/扩展信息内存缓存 TTL 秒数（默认 600；0 表示禁用缓存；范围 0..=3600）。
+    #[serde(default)]
+    pub book_directory_cache_ttl_secs: Option<u64>,
+    /// 搜索发现默认频道 Tab（默认 2=短剧/视频，范围 0..=20；宿主未传 tab 时生效）。
+    #[serde(default)]
+    pub search_bookstore_tab: Option<i32>,
+    /// 热搜/热标/搜索热词默认返回条数（默认 20；范围 1..=50）。
+    #[serde(default)]
+    pub search_hot_limit: Option<usize>,
+    /// 演员列表与用户搜索默认分页条数（默认 20；范围 1..=50）。
+    #[serde(default)]
+    pub celebrity_page_size: Option<usize>,
+    /// 生成分享短链时拼装默认详情页 URL 的基址（默认 `"https://novelquickapp.com"`）。
+    #[serde(default)]
+    pub share_base_url: Option<String>,
+    /// 互动/通知消息列表默认分页条数（默认 20；范围 1..=50）。
+    #[serde(default)]
+    pub msg_page_size: Option<usize>,
     /// FastDNS 模式覆盖：auto / on / off（未填时沿用环境变量或默认策略）。
     #[serde(default)]
     pub fast_dns: Option<String>,
@@ -303,6 +327,14 @@ impl CoreOptions {
         "seriesReviewsTimeoutMs",
         "seriesReviewsBaseUrl",
         "relatedWorksCacheTtlSecs",
+        "discoveryCacheTtlSecs",
+        "celebrityCacheTtlSecs",
+        "bookDirectoryCacheTtlSecs",
+        "searchBookstoreTab",
+        "searchHotLimit",
+        "celebrityPageSize",
+        "shareBaseUrl",
+        "msgPageSize",
         "fastDns",
         "fastDnsServers",
         "httpTimeoutSecs",
@@ -366,12 +398,48 @@ impl CoreOptions {
         self.series_reviews_base_url
             .as_deref()
             .map(|s| s.trim().trim_end_matches('/').to_string())
-            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+            .filter(|s| is_safe_public_http_url(s))
             .unwrap_or_else(|| "https://hongguoduanju.com".to_string())
     }
 
     pub fn effective_related_works_cache_ttl_secs(&self) -> u64 {
         self.related_works_cache_ttl_secs.unwrap_or(600).min(3600)
+    }
+
+    pub fn effective_discovery_cache_ttl_secs(&self) -> u64 {
+        self.discovery_cache_ttl_secs.unwrap_or(300).min(3600)
+    }
+
+    pub fn effective_celebrity_cache_ttl_secs(&self) -> u64 {
+        self.celebrity_cache_ttl_secs.unwrap_or(600).min(3600)
+    }
+
+    pub fn effective_book_directory_cache_ttl_secs(&self) -> u64 {
+        self.book_directory_cache_ttl_secs.unwrap_or(600).min(3600)
+    }
+
+    pub fn effective_search_bookstore_tab(&self) -> i32 {
+        self.search_bookstore_tab.unwrap_or(2).clamp(0, 20)
+    }
+
+    pub fn effective_search_hot_limit(&self) -> usize {
+        self.search_hot_limit.unwrap_or(20).clamp(1, 50)
+    }
+
+    pub fn effective_celebrity_page_size(&self) -> usize {
+        self.celebrity_page_size.unwrap_or(20).clamp(1, 50)
+    }
+
+    pub fn effective_share_base_url(&self) -> String {
+        self.share_base_url
+            .as_deref()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| is_safe_public_http_url(s))
+            .unwrap_or_else(|| "https://novelquickapp.com".to_string())
+    }
+
+    pub fn effective_msg_page_size(&self) -> usize {
+        self.msg_page_size.unwrap_or(20).clamp(1, 50)
     }
 
     pub fn effective_http_timeout_secs(&self) -> u64 {
@@ -432,7 +500,7 @@ impl CoreOptions {
         self.update_base_url
             .as_deref()
             .map(|s| s.trim().trim_end_matches('/').to_string())
-            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+            .filter(|s| is_safe_public_http_url(s))
     }
 
     pub fn effective_proxy_url(&self) -> Option<&str> {
@@ -506,15 +574,64 @@ impl CoreOptions {
         if let Some(v) = obj.get("seriesReviewsBaseUrl") {
             if v.is_null() {
                 self.series_reviews_base_url = None;
+                live.push("seriesReviewsBaseUrl".into());
             } else if let Some(s) = v.as_str() {
                 let t = s.trim().trim_end_matches('/').to_string();
-                self.series_reviews_base_url = if t.is_empty() { None } else { Some(t) };
+                if t.is_empty() {
+                    self.series_reviews_base_url = None;
+                    live.push("seriesReviewsBaseUrl".into());
+                } else if is_safe_public_http_url(&t) {
+                    self.series_reviews_base_url = Some(t);
+                    live.push("seriesReviewsBaseUrl".into());
+                }
             }
-            live.push("seriesReviewsBaseUrl".into());
         }
         if let Some(v) = obj.get("relatedWorksCacheTtlSecs").and_then(|v| v.as_u64()) {
             self.related_works_cache_ttl_secs = Some(v.min(3600));
             live.push("relatedWorksCacheTtlSecs".into());
+        }
+        if let Some(v) = obj.get("discoveryCacheTtlSecs").and_then(|v| v.as_u64()) {
+            self.discovery_cache_ttl_secs = Some(v.min(3600));
+            live.push("discoveryCacheTtlSecs".into());
+        }
+        if let Some(v) = obj.get("celebrityCacheTtlSecs").and_then(|v| v.as_u64()) {
+            self.celebrity_cache_ttl_secs = Some(v.min(3600));
+            live.push("celebrityCacheTtlSecs".into());
+        }
+        if let Some(v) = obj.get("bookDirectoryCacheTtlSecs").and_then(|v| v.as_u64()) {
+            self.book_directory_cache_ttl_secs = Some(v.min(3600));
+            live.push("bookDirectoryCacheTtlSecs".into());
+        }
+        if let Some(v) = obj.get("searchBookstoreTab").and_then(|v| v.as_i64()) {
+            self.search_bookstore_tab = Some(v.clamp(0, 20) as i32);
+            live.push("searchBookstoreTab".into());
+        }
+        if let Some(v) = obj.get("searchHotLimit").and_then(|v| v.as_u64()) {
+            self.search_hot_limit = Some((v as usize).clamp(1, 50));
+            live.push("searchHotLimit".into());
+        }
+        if let Some(v) = obj.get("celebrityPageSize").and_then(|v| v.as_u64()) {
+            self.celebrity_page_size = Some((v as usize).clamp(1, 50));
+            live.push("celebrityPageSize".into());
+        }
+        if let Some(v) = obj.get("shareBaseUrl") {
+            if v.is_null() {
+                self.share_base_url = None;
+                live.push("shareBaseUrl".into());
+            } else if let Some(s) = v.as_str() {
+                let t = s.trim().trim_end_matches('/').to_string();
+                if t.is_empty() {
+                    self.share_base_url = None;
+                    live.push("shareBaseUrl".into());
+                } else if is_safe_public_http_url(&t) {
+                    self.share_base_url = Some(t);
+                    live.push("shareBaseUrl".into());
+                }
+            }
+        }
+        if let Some(v) = obj.get("msgPageSize").and_then(|v| v.as_u64()) {
+            self.msg_page_size = Some((v as usize).clamp(1, 50));
+            live.push("msgPageSize".into());
         }
         if let Some(v) = obj.get("fastDns").and_then(|v| v.as_str()) {
             self.fast_dns = Some(v.trim().to_string());
@@ -557,19 +674,31 @@ impl CoreOptions {
         if let Some(v) = obj.get("updateBaseUrl") {
             if v.is_null() {
                 self.update_base_url = None;
+                live.push("updateBaseUrl".into());
             } else if let Some(s) = v.as_str() {
                 let t = s.trim().trim_end_matches('/').to_string();
-                self.update_base_url = if t.is_empty() { None } else { Some(t) };
+                if t.is_empty() {
+                    self.update_base_url = None;
+                    live.push("updateBaseUrl".into());
+                } else if is_safe_public_http_url(&t) {
+                    self.update_base_url = Some(t);
+                    live.push("updateBaseUrl".into());
+                }
             }
-            live.push("updateBaseUrl".into());
         }
         if let Some(v) = obj.get("httpTimeoutSecs").and_then(|v| v.as_u64()) {
             self.http_timeout_secs = Some(v.clamp(5, 120));
             restart.push("httpTimeoutSecs".into());
         }
         if let Some(v) = obj.get("proxyUrl") {
-            self.proxy_url = v.as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-            restart.push("proxyUrl".into());
+            if v.is_null() {
+                self.proxy_url = None;
+                restart.push("proxyUrl".into());
+            } else if let Some(s) = v.as_str() {
+                let t = s.trim().to_string();
+                self.proxy_url = if t.is_empty() { None } else { Some(t) };
+                restart.push("proxyUrl".into());
+            }
         }
         if let Some(v) = obj.get("mediaServerEnabled").and_then(|v| v.as_bool()) {
             self.media_server_enabled = Some(v);
@@ -585,7 +714,7 @@ impl CoreOptions {
         }
         if let Some(v) = obj.get("mediaChunkTimeoutSecs").and_then(|v| v.as_u64()) {
             self.media_chunk_timeout_secs = Some(v.clamp(5, 120));
-            restart.push("mediaChunkTimeoutSecs".into());
+            live.push("mediaChunkTimeoutSecs".into());
         }
         if let Some(v) = obj.get("downloadTimeoutSecs").and_then(|v| v.as_u64()) {
             self.download_timeout_secs = Some(v.clamp(10, 300));
@@ -1261,6 +1390,80 @@ pub fn core_library_filename() -> &'static str {
     }
 }
 
+fn is_safe_public_ipv4(v4: std::net::Ipv4Addr) -> bool {
+    let o = v4.octets();
+    let is_this_network = o[0] == 0; // 0.0.0.0/8 (routes to loopback on Linux)
+    let is_cgnat = o[0] == 100 && (o[1] & 0xc0) == 64; // 100.64.0.0/10 (incl. Alibaba metadata 100.100.100.200)
+    let is_benchmark = o[0] == 198 && (o[1] & 0xfe) == 18; // 198.18.0.0/15
+    let is_reserved = o[0] >= 240; // 240.0.0.0/4
+    !is_this_network
+        && !v4.is_private()
+        && !v4.is_loopback()
+        && !v4.is_link_local()
+        && !v4.is_multicast()
+        && !v4.is_broadcast()
+        && !v4.is_documentation()
+        && !v4.is_unspecified()
+        && !is_cgnat
+        && !is_benchmark
+        && !is_reserved
+}
+
+/// 校验用户/配置传入的外部 HTTP(S) 基址，阻断回环、内网、链路本地与非 HTTP(S) 协议（防 SSRF）。
+pub fn is_safe_public_http_url(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() {
+        return false;
+    }
+    let Ok(url) = reqwest::Url::parse(s) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if lower.is_empty()
+        || lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+    {
+        return false;
+    }
+    match url.host() {
+        Some(url::Host::Ipv4(v4)) => is_safe_public_ipv4(v4),
+        Some(url::Host::Ipv6(v6)) => {
+            let segs = v6.segments();
+            let is_ula = (segs[0] & 0xfe00) == 0xfc00;
+            let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
+            let is_site_local = (segs[0] & 0xffc0) == 0xfec0; // fec0::/10
+            let is_nat64 = segs[0] == 0x0064 && segs[1] == 0xff9b; // 64:ff9b::/96 & 64:ff9b:1::/48
+            if v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || is_ula
+                || is_link_local
+                || is_site_local
+                || is_nat64
+            {
+                return false;
+            }
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_safe_public_ipv4(mapped);
+            }
+            if let Some(compat) = v6.to_ipv4() {
+                return is_safe_public_ipv4(compat);
+            }
+            true
+        }
+        Some(url::Host::Domain(_)) => true,
+        None => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1337,5 +1540,35 @@ mod tests {
         assert_eq!(merged.device_brand, "APPLE_TEST");
         assert_eq!(merged.os_version, "14");
         assert_eq!(merged.device_type, default_device_profile().device_type);
+    }
+
+    #[test]
+    fn is_safe_public_http_url_blocks_ssrf_edge_cases() {
+        for bad in [
+            "http://0.0.0.0/",
+            "http://0.0.0.1/",
+            "http://127.0.0.1/",
+            "http://100.100.100.200/latest/meta-data",
+            "http://169.254.169.254/latest/meta-data",
+            "http://198.18.0.1/",
+            "http://240.0.0.1/",
+            "http://[::1]/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://[::127.0.0.1]/",
+            "http://[::169.254.169.254]/",
+            "http://[64:ff9b::127.0.0.1]/",
+            "http://[fec0::1]/",
+            "http://localhost:8080/",
+            "file:///etc/passwd",
+        ] {
+            assert!(!is_safe_public_http_url(bad), "should reject {bad}");
+        }
+        for good in [
+            "https://update.pengfei.ink/api/v1/core/check",
+            "https://example.com:8443/api/v1/core/check",
+            "http://8.8.8.8/",
+        ] {
+            assert!(is_safe_public_http_url(good), "should allow {good}");
+        }
     }
 }

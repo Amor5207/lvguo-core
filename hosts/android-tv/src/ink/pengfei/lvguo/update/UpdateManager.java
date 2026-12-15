@@ -37,10 +37,11 @@ public final class UpdateManager {
     private static volatile UpdateInfo info;
     private static volatile File ready;
     private static volatile long done, total;
-    private static volatile boolean checking, readyPrompted;
+    private static volatile boolean checking, readyPrompted, foundPrompted;
     private static volatile long lastSessionCheckAt;
     private static volatile UpdateDownloader downloader;
     private static volatile UpdateDialog progressDialog;
+    private static volatile UpdateDialog foundDialog;
 
     private static SharedPreferences prefs() { return ink.pengfei.lvguo.App.prefs(); }
 
@@ -61,11 +62,15 @@ public final class UpdateManager {
     /** 首页恢复时调用：每次冷启动立即检查；同一次进程内按间隔节流；有后台下好的新版本则提示安装。绝不抛异常。 */
     public static void onHomeResume(Activity host) {
         try {
+            // 优先续装用户刚授权「安装未知应用」的待安装包（即使更新渠道为 disabled 也应完成手动触发的安装）
+            if (resumePendingInstall(host)) return;
             if ("disabled".equals(ink.pengfei.lvguo.core.CoreUpdateManager.currentMode())) return;
-            resumePendingInstall(host);
             if (state == State.READY) { promptReadyOnce(host); return; }
             if (state == State.DOWNLOADING || checking) return;
-            if (state == State.AVAILABLE && info != null && shouldPrompt(info)) { showFound(host); return; }
+            if (state == State.AVAILABLE && info != null && !foundPrompted && shouldPrompt(info)) {
+                showFound(host);
+                return;
+            }
             long now = System.currentTimeMillis();
             if (lastSessionCheckAt > 0 && now - lastSessionCheckAt < UpdateConfig.checkInterval(host)) return;
             runCheck(host, false);
@@ -87,34 +92,46 @@ public final class UpdateManager {
         } catch (Throwable e) { safeToast(host, "检查失败，请稍后重试"); }
     }
 
-    /** 启动时清理旧安装包（已安装的版本 / 残留的半成品）。 */
+    /** 启动时清理旧安装包（已安装的版本 / 残留的半成品，含 Android 6 外部目录副本）。 */
     public static void cleanup(Context c) {
         POOL.execute(() -> {
             try {
                 int cur = UpdateChecker.versionCode(c);
-                File[] fs = UpdateDownloader.dir(c).listFiles();
-                if (fs == null) return;
-                for (File f : fs) {
-                    String n = f.getName();
-                    int code = -1;
-                    try { code = Integer.parseInt(n.replaceAll("^update-(\\d+)\\.apk(\\.part)?$", "$1")); } catch (Exception ignored) { }
-                    if (code <= cur || code < 0) //noinspection ResultOfMethodCallIgnored
-                        f.delete();
-                }
+                cleanupDir(UpdateDownloader.dir(c), cur);
+                File ext = c.getExternalFilesDir("updates");
+                if (ext != null) cleanupDir(ext, cur);
             } catch (Throwable ignored) { }
         });
+    }
+
+    private static void cleanupDir(File dir, int cur) {
+        File[] fs = dir.listFiles();
+        if (fs == null) return;
+        for (File f : fs) {
+            String n = f.getName();
+            int code = -1;
+            try { code = Integer.parseInt(n.replaceAll("^update-(\\d+)\\.apk(\\.part)?$", "$1")); } catch (Exception ignored) { }
+            if (code <= cur || code < 0) //noinspection ResultOfMethodCallIgnored
+                f.delete();
+        }
     }
 
     /** 删掉除 keepCode 以外的所有已下载安装包（keepCode = -1 表示全删；正在下载的不动）。 */
     private static void purgeExcept(Context c, int keepCode) {
         try {
             if (state == State.DOWNLOADING) return;
-            File[] fs = UpdateDownloader.dir(c).listFiles();
-            if (fs == null) return;
-            String keep = keepCode > 0 ? "update-" + keepCode + ".apk" : null;
-            for (File f : fs) if (f.getName().startsWith("update-") && (keep == null || !f.getName().startsWith(keep))) //noinspection ResultOfMethodCallIgnored
-                f.delete();
+            purgeDirExcept(UpdateDownloader.dir(c), keepCode);
+            File ext = c.getExternalFilesDir("updates");
+            if (ext != null) purgeDirExcept(ext, keepCode);
         } catch (Throwable ignored) { }
+    }
+
+    private static void purgeDirExcept(File dir, int keepCode) {
+        File[] fs = dir.listFiles();
+        if (fs == null) return;
+        String keep = keepCode > 0 ? "update-" + keepCode + ".apk" : null;
+        for (File f : fs) if (f.getName().startsWith("update-") && (keep == null || !f.getName().startsWith(keep))) //noinspection ResultOfMethodCallIgnored
+            f.delete();
     }
 
     // ------------------------------------------------------------ 检查
@@ -132,17 +149,25 @@ public final class UpdateManager {
                 prefs().edit().putLong(P_LAST, checkedAt).apply();
                 purgeExcept(app, r.info == null ? -1 : r.info.versionCode);   // 服务器已不提供的版本，残留安装包不再保留
             }
+            // 在后台线程完成本地缓存包 SHA-256 校验，避免阻塞 UI 线程
+            File verifiedCached = null;
+            if (r.info != null) {
+                File f = new File(UpdateDownloader.dir(app), r.info.fileName());
+                if (f.isFile() && UpdateDownloader.verify(f, r.info)) {
+                    verifiedCached = f;
+                }
+            }
             final UpdateChecker.Result res = r;
+            final File cachedReady = verifiedCached;
             MAIN.post(() -> {
                 try {
                     if (res.info != null) {
                         info = res.info;
-                        File f = new File(UpdateDownloader.dir(app), info.fileName());
-                        if (f.isFile() && UpdateDownloader.verify(f, info)) { ready = f; state = State.READY; }
+                        if (cachedReady != null) { ready = cachedReady; state = State.READY; }
                         else if (state != State.DOWNLOADING) state = State.AVAILABLE;
                         if (host.isFinishing()) return;
                         if (state == State.READY) { if (manual) install(host); else promptReadyOnce(host); }
-                        else if (state == State.AVAILABLE && (manual || shouldPrompt(info))) showFound(host);
+                        else if (state == State.AVAILABLE && (manual || (!foundPrompted && shouldPrompt(info)))) showFound(host);
                     } else if (manual) {
                         toast(host, res.ok ? "已是最新版本" : "检查失败，请稍后重试");
                     }
@@ -157,6 +182,7 @@ public final class UpdateManager {
     }
 
     private static boolean ignored(UpdateInfo i) {
+        if (i.force) return false;
         return prefs().getInt(P_IGNORED, 0) == i.versionCode;
     }
 
@@ -171,23 +197,33 @@ public final class UpdateManager {
     private static void showFound(Activity host) {
         final UpdateInfo i = info;
         if (i == null || host.isFinishing()) return;
+        if (foundDialog != null && foundDialog.showing()) return;
+        foundPrompted = true;
         String msg = String.format(Locale.US, "%s · %.1f MB", i.versionName, i.size / 1048576.0)
                 + (i.notes.isEmpty() ? "" : "\n\n" + i.notes);
-        String title = "发现新版本 " + i.versionName;
-        // 可忽略：记住这一版，之后不再自动弹窗，只能在关于页手动更新
-        UpdateDialog.Btn ignore = new UpdateDialog.Btn("忽略本次更新", false, () ->
-                prefs().edit().putInt(P_IGNORED, i.versionCode).apply());
-        UpdateDialog.Btn go = new UpdateDialog.Btn("更新", true, () -> { startDownload(host, i, true); showProgress(host); });
-        new UpdateDialog(host, title, msg, false, null, ignore, go);
+        String title = i.force ? ("重要版本更新 " + i.versionName) : ("发现新版本 " + i.versionName);
+        UpdateDialog.Btn go = new UpdateDialog.Btn("更新", true, () -> { startDownload(host, i); showProgress(host); });
+        if (i.force) {
+            foundDialog = new UpdateDialog(host, title, msg, false, false, () -> foundDialog = null, go);
+        } else {
+            // 可忽略：记住这一版，之后不再自动弹窗，只能在关于页手动更新
+            UpdateDialog.Btn ignore = new UpdateDialog.Btn("忽略本次更新", false, () ->
+                    prefs().edit().putInt(P_IGNORED, i.versionCode).apply());
+            foundDialog = new UpdateDialog(host, title, msg, false, true, () -> foundDialog = null, ignore, go);
+        }
     }
 
     private static void showProgress(Activity host) {
         final UpdateInfo i = info;
         if (i == null || host.isFinishing()) return;
         if (progressDialog != null && progressDialog.showing()) return;
-        progressDialog = new UpdateDialog(host, "正在下载 " + i.versionName, progressText(), true, () -> progressDialog = null,
-                new UpdateDialog.Btn("取消", false, () -> cancelDownload()),
-                new UpdateDialog.Btn("后台更新", true, () -> toast(host, "已转入后台下载")));
+        if (i.force) {
+            progressDialog = new UpdateDialog(host, "正在下载重要更新 " + i.versionName, progressText(), true, false, () -> progressDialog = null);
+        } else {
+            progressDialog = new UpdateDialog(host, "正在下载 " + i.versionName, progressText(), true, true, () -> progressDialog = null,
+                    new UpdateDialog.Btn("取消", false, () -> cancelDownload()),
+                    new UpdateDialog.Btn("后台更新", true, () -> toast(host, "已转入后台下载")));
+        }
         tickProgress();
     }
 
@@ -208,14 +244,19 @@ public final class UpdateManager {
         final UpdateInfo i = info;
         if (readyPrompted || i == null || ready == null || host.isFinishing() || ignored(i)) return;
         readyPrompted = true;
-        new UpdateDialog(host, "新版本已下载", i.versionName + " 已准备好，是否现在安装？", false, null,
-                new UpdateDialog.Btn("取消", false, null),
-                new UpdateDialog.Btn("安装", true, () -> install(host)));
+        if (i.force) {
+            new UpdateDialog(host, "重要更新已下载", i.versionName + " 已准备好，请立即安装", false, false, null,
+                    new UpdateDialog.Btn("立即安装", true, () -> install(host)));
+        } else {
+            new UpdateDialog(host, "新版本已下载", i.versionName + " 已准备好，是否现在安装？", false, true, null,
+                    new UpdateDialog.Btn("取消", false, null),
+                    new UpdateDialog.Btn("安装", true, () -> install(host)));
+        }
     }
 
     // ------------------------------------------------------------ 下载 / 安装
 
-    private static void startDownload(Activity host, UpdateInfo i, boolean foreground) {
+    private static void startDownload(Activity host, UpdateInfo i) {
         if (state == State.DOWNLOADING) return;
         state = State.DOWNLOADING;
         done = 0; total = i.size;
@@ -231,20 +272,27 @@ public final class UpdateManager {
                 try {
                     UpdateDialog pd = progressDialog;
                     if (out != null) {
-                        ready = out; state = State.READY; readyPrompted = true;
-                        if (pd != null && pd.showing()) pd.dismiss();
-                        if (!host.isFinishing() && isForeground(host)) {
-                            // 用户还停在这个界面：直接进入安装；否则只提示
-                            if (foreground || (pd != null)) install(host);
-                            else new UpdateDialog(host, "新版本已下载", i.versionName + " 已准备好，是否现在安装？", false, null,
-                                    new UpdateDialog.Btn("取消", false, null), new UpdateDialog.Btn("安装", true, () -> install(host)));
+                        ready = out; state = State.READY;
+                        boolean watchingProgress = pd != null && pd.showing();
+                        if (watchingProgress) pd.dismiss();
+                        // 仅当用户仍停留在前台进度弹窗时自动进入安装；若已点「后台更新」或切换去播放，则不打断当前操作，待回到首页再提示
+                        if (watchingProgress && isForeground(host)) {
+                            readyPrompted = true;
+                            install(host);
+                        } else {
+                            readyPrompted = false;
                         }
                     } else {
                         // 取消或失败：回到「有更新」状态；只有用户在盯着进度条时才提示
                         state = State.AVAILABLE;
                         if (pd != null && pd.showing()) {
                             pd.dismiss();
-                            if (!d.isCancelled()) safeToast(host, "下载失败，可在「设置 · 关于」重试");
+                            if (!d.isCancelled()) {
+                                String reason = d.lastError();
+                                safeToast(host, reason != null && !reason.isEmpty()
+                                        ? "下载失败（" + reason + "），可在「设置 · 关于」重试"
+                                        : "下载失败，可在「设置 · 关于」重试");
+                            }
                         }
                     }
                 } catch (Throwable ignored) { }
@@ -257,7 +305,11 @@ public final class UpdateManager {
         if (d != null) d.cancel();
     }
 
-    private static boolean isForeground(Activity a) { return !a.isFinishing() && !a.isDestroyed(); }
+    private static boolean isForeground(Activity a) {
+        if (a.isFinishing() || a.isDestroyed()) return false;
+        android.view.Window w = a.getWindow();
+        return w == null || w.getDecorView().getWindowVisibility() == android.view.View.VISIBLE;
+    }
 
     private static final int INSTALL_COUNTDOWN = 5;
 
@@ -266,6 +318,7 @@ public final class UpdateManager {
         File f = ready;
         if (f == null || !f.isFile()) { state = State.AVAILABLE; return; }
         if (host.isFinishing() || host.isDestroyed()) return;
+        readyPrompted = true;
         final String ver = info != null ? info.versionName : "新版本";
         final boolean[] cancelled = {false};
         final Runnable[] tick = new Runnable[1];
@@ -275,10 +328,8 @@ public final class UpdateManager {
             cancelled[0] = true;
             MAIN.removeCallbacks(tick[0]);
             if (dlg[0] != null) dlg[0].dismiss();
-            UpdateRelaunchReceiver.arm(host);   // 安装完成后自动重新打开
-            if (!UpdateInstaller.install(host, f)) {
-                toast(host, "无法调起系统安装器，请重新下载或使用 U 盘安装");
-            }
+            UpdateRelaunchReceiver.arm(host);   // 安装完成后自动重新打开（Android 10+ 受 BAL 限制由系统决定）
+            launchInstall(host, f);
         };
         dlg[0] = new UpdateDialog(host, "即将安装 " + ver, countdownText(INSTALL_COUNTDOWN), true,
                 () -> { if (!cancelled[0]) { cancelled[0] = true; MAIN.removeCallbacks(tick[0]); } },
@@ -297,16 +348,39 @@ public final class UpdateManager {
     }
 
     private static String countdownText(int sec) {
-        return sec + " 秒后安装，完成后自动重新打开。";
+        return android.os.Build.VERSION.SDK_INT >= 29
+                ? sec + " 秒后调起系统安装器。"
+                : sec + " 秒后安装，完成后自动重新打开。";
     }
 
-    /** 用户去系统设置里放行「安装未知应用」后回到应用：继续刚才的安装。 */
-    private static void resumePendingInstall(Activity host) {
-        File f = UpdateInstaller.pending;
-        if (f == null) return;
-        if (android.os.Build.VERSION.SDK_INT >= 26 && !host.getPackageManager().canRequestPackageInstalls()) return;
-        UpdateInstaller.pending = null;
-        if (f.isFile()) UpdateInstaller.install(host, f);
+    /** 先在主线程尝试拉起未知来源授权页或系统安装器；仅在已具备安装权限且系统安装器不可用时才回退到后台 PackageInstaller。 */
+    private static void launchInstall(Activity host, File apk) {
+        if (UpdateInstaller.systemInstall(host, apk)) return;
+        if (android.os.Build.VERSION.SDK_INT >= 26 && !host.getPackageManager().canRequestPackageInstalls()) {
+            safeToast(host, "请在系统设置中允许安装未知来源应用，开启后返回将自动继续安装");
+            return;
+        }
+        POOL.execute(() -> {
+            boolean ok = UpdateInstaller.sessionInstall(host, apk);
+            if (!ok) {
+                MAIN.post(() -> safeToast(host, "无法调起系统安装器，请重新下载或使用 U 盘安装"));
+            }
+        });
+    }
+
+    /** 用户去系统设置里放行「安装未知应用」后回到应用：继续刚才的安装（未放行则清理残留状态）。 */
+    private static boolean resumePendingInstall(Activity host) {
+        File f = UpdateInstaller.peekPending();
+        if (f == null) return false;
+        UpdateInstaller.clearPending();
+        if (android.os.Build.VERSION.SDK_INT >= 26 && !host.getPackageManager().canRequestPackageInstalls()) {
+            return false;
+        }
+        if (f.isFile()) {
+            launchInstall(host, f);
+            return true;
+        }
+        return false;
     }
 
     private static void toast(Activity host, String s) { try { Toast.makeText(host, s, Toast.LENGTH_SHORT).show(); } catch (Throwable ignored) { } }

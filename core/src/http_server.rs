@@ -75,6 +75,7 @@ pub fn start(core: Arc<AppCore>, bind_addr: &str) -> Result<(String, watch::Send
     Ok((local_addr.to_string(), stop_tx))
 }
 
+#[derive(Debug)]
 struct HttpRequest {
     method: String,
     path: String,
@@ -118,57 +119,66 @@ async fn read_line_capped<R: tokio::io::AsyncBufRead + Unpin>(
 }
 
 async fn read_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>, String> {
-    let mut reader = BufReader::new(stream);
-    let req_line = match read_line_capped(&mut reader, 4096).await? {
-        Some(l) => l,
-        None => return Ok(None),
-    };
-    let parts: Vec<&str> = req_line.split_whitespace().collect();
-    if parts.len() < 2 {
-        return Err("请求行无效".into());
-    }
-    let method = parts[0].to_ascii_uppercase();
-    let raw_target = parts[1];
-    let (path, query) = raw_target.split_once('?').unwrap_or((raw_target, ""));
-
-    let mut headers = HashMap::new();
-    let mut content_len: usize = 0;
-    loop {
-        let line = match read_line_capped(&mut reader, 8192).await? {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async move {
+        let mut reader = BufReader::new(stream);
+        let req_line = match read_line_capped(&mut reader, 4096).await? {
             Some(l) => l,
-            None => break,
+            None => return Ok(None),
         };
-        if line.is_empty() {
-            break;
+        let parts: Vec<&str> = req_line.split_whitespace().collect();
+        if parts.len() < 2 {
+            return Err("请求行无效".into());
         }
-        if headers.len() >= 128 {
-            return Err("请求头过多".into());
-        }
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim().to_ascii_lowercase();
-            let val = v.trim().to_string();
-            if key == "content-length" {
-                content_len = val.parse::<usize>().unwrap_or(0).min(12 * 1024 * 1024);
+        let method = parts[0].to_ascii_uppercase();
+        let raw_target = parts[1];
+        let (path, query) = raw_target.split_once('?').unwrap_or((raw_target, ""));
+
+        let mut headers = HashMap::new();
+        let mut content_len: usize = 0;
+        loop {
+            let line = match read_line_capped(&mut reader, 8192).await? {
+                Some(l) => l,
+                None => break,
+            };
+            if line.is_empty() {
+                break;
             }
-            headers.insert(key, val);
+            if headers.len() >= 128 {
+                return Err("请求头过多".into());
+            }
+            if let Some((k, v)) = line.split_once(':') {
+                let key = k.trim().to_ascii_lowercase();
+                let val = v.trim().to_string();
+                if key == "content-length" {
+                    content_len = val.parse::<usize>().unwrap_or(0).min(12 * 1024 * 1024);
+                }
+                headers.insert(key, val);
+            }
         }
-    }
 
-    let mut body = vec![0u8; content_len];
-    if content_len > 0 {
-        reader
-            .read_exact(&mut body)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
+        // 按需增量读取请求体，避免伪造超大 Content-Length 导致一次性预分配 12 MiB
+        let mut body = Vec::with_capacity(content_len.min(64 * 1024));
+        if content_len > 0 {
+            let mut limited = reader.take(content_len as u64);
+            limited
+                .read_to_end(&mut body)
+                .await
+                .map_err(|e| e.to_string())?;
+            if body.len() < content_len {
+                return Err("请求体读取不完整".into());
+            }
+        }
 
-    Ok(Some(HttpRequest {
-        method,
-        path: path.to_string(),
-        query: query.to_string(),
-        headers,
-        body,
-    }))
+        Ok(Some(HttpRequest {
+            method,
+            path: path.to_string(),
+            query: query.to_string(),
+            headers,
+            body,
+        }))
+    })
+    .await
+    .map_err(|_| "读取请求超时".to_string())?
 }
 
 
@@ -348,6 +358,34 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
             let action = body["action"].as_str().unwrap_or("").trim().to_string();
             if action.is_empty() {
                 return Err((400, "缺少 action".into()));
+            }
+            if core.session_isolation()
+                && matches!(
+                    action.as_str(),
+                    "core.set_options"
+                        | "core.options.set"
+                        | "core.update.channel"
+                        | "core.update.check"
+                        | "core.update.rollback"
+                        | "app.update.check"
+                        | "app.update.download"
+                        | "download.list"
+                        | "download.summary"
+                        | "download.add"
+                        | "download.add_batch"
+                        | "download.delete_batch"
+                        | "download.action"
+                        | "download.settings.get"
+                        | "download.settings.set"
+                        | "download.local"
+                        | "download.open"
+                        | "download.merge"
+                        | "downloads.merge"
+                        | "dns.probe"
+                        | "dns.config"
+                )
+            {
+                return Err((403, "多用户模式下禁止远程修改全局配置或访问宿主机资源".into()));
             }
             let params = body.get("params").cloned().unwrap_or_else(|| json!({}));
             let data = core.dispatch_session(sid, &action, params).await.map_err(map_err)?;
@@ -585,19 +623,20 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
                 let e = qstr("ep");
                 if e.is_empty() { qstr("vid") } else { e }
             };
+            let mut params = json!({
+                "id": qstr("id"),
+                "vid": vid,
+                "cursor": qstr("cursor"),
+                "count": qstr("count").parse::<i64>().unwrap_or(20),
+                "mode": qstr("mode"),
+                "source": qstr("source"),
+            });
+            let off_s = qstr("offset");
+            if let Ok(off) = off_s.trim().parse::<i64>() {
+                params["offset"] = json!(off);
+            }
             let raw = core
-                .dispatch_session(
-                    sid,
-                    "comments",
-                    json!({
-                        "id": qstr("id"),
-                        "vid": vid,
-                        "cursor": qstr("cursor"),
-                        "offset": qstr("offset").parse::<i64>().unwrap_or(0),
-                        "count": qstr("count").parse::<i64>().unwrap_or(20),
-                        "mode": qstr("mode"),
-                    }),
-                )
+                .dispatch_session(sid, "comments", params)
                 .await
                 .map_err(map_err)?;
             Ok((200, raw))
@@ -627,20 +666,29 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
             Ok((200, raw))
         }
         ("GET", "/api/comments/replies") => {
+            let vid = {
+                let e = qstr("ep");
+                if e.is_empty() { qstr("vid") } else { e }
+            };
+            let comment_id = {
+                let c = qstr("commentId");
+                if c.is_empty() { qstr("id") } else { c }
+            };
+            let mut params = json!({
+                "seriesId": qstr("seriesId"),
+                "vid": vid,
+                "commentId": comment_id,
+                "cursor": qstr("cursor"),
+                "count": qstr("count").parse::<i64>().unwrap_or(20),
+                "mode": qstr("mode"),
+                "source": qstr("source"),
+            });
+            let off_s = qstr("offset");
+            if let Ok(off) = off_s.trim().parse::<i64>() {
+                params["offset"] = json!(off);
+            }
             let raw = core
-                .dispatch_session(
-                    sid,
-                    "comments.replies",
-                    json!({
-                        "seriesId": qstr("seriesId"),
-                        "vid": qstr("vid"),
-                        "commentId": qstr("commentId"),
-                        "cursor": qstr("cursor"),
-                        "offset": qstr("offset").parse::<i64>().unwrap_or(0),
-                        "count": qstr("count").parse::<i64>().unwrap_or(20),
-                        "mode": qstr("mode")
-                    }),
-                )
+                .dispatch_session(sid, "comments.replies", params)
                 .await
                 .map_err(map_err)?;
             Ok((200, raw))
@@ -729,7 +777,7 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
             let quality = qstr("q");
             let fresh = qstr("fresh") == "1";
             let online = qstr("online") == "1";
-            if !fresh && !online {
+            if !fresh && !online && !core.session_isolation() {
                 if let Some(local_path) = core.downloader.get_local_path(&vid) {
                     let def = if quality.is_empty() { "本地" } else { quality.as_str() };
                     return Ok((
@@ -857,46 +905,96 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
         }
 
         // ---------------- PC 离线下载、原生播放与单文件 Core 热更新 ----------------
-        ("GET", "/api/download/list") => Ok((
-            200,
-            core.dispatch_session(sid, "download.list", json!({})).await.map_err(map_err)?,
-        )),
-        ("GET", "/api/download/summary") => Ok((
-            200,
-            core.dispatch_session(sid, "download.summary", json!({})).await.map_err(map_err)?,
-        )),
-        ("POST", "/api/download/add") => Ok((
-            200,
-            core.dispatch_session(sid, "download.add", body_json(req)).await.map_err(map_err)?,
-        )),
-        ("POST", "/api/download/add-batch") => Ok((
-            200,
-            core.dispatch_session(sid, "download.add_batch", body_json(req)).await.map_err(map_err)?,
-        )),
-        ("POST", "/api/download/delete-batch") => Ok((
-            200,
-            core.dispatch_session(sid, "download.delete_batch", body_json(req)).await.map_err(map_err)?,
-        )),
-        ("POST", "/api/download/action") => Ok((
-            200,
-            core.dispatch_session(sid, "download.action", body_json(req)).await.map_err(map_err)?,
-        )),
-        ("GET", "/api/download/settings") => Ok((
-            200,
-            core.dispatch_session(sid, "download.settings.get", json!({})).await.map_err(map_err)?,
-        )),
-        ("POST", "/api/download/settings") => Ok((
-            200,
-            core.dispatch_session(sid, "download.settings.set", body_json(req)).await.map_err(map_err)?,
-        )),
-        ("POST", "/api/download/open") => Ok((
-            200,
-            core.dispatch_session(sid, "download.open", body_json(req)).await.map_err(map_err)?,
-        )),
-        ("POST", "/api/download/merge") | ("POST", "/api/downloads/merge") => Ok((
-            200,
-            core.dispatch_session(sid, "download.merge", body_json(req)).await.map_err(map_err)?,
-        )),
+        ("GET", "/api/download/list") => {
+            if core.session_isolation() {
+                return Err((403, "多用户模式下禁止远程访问离线下载管理".into()));
+            }
+            Ok((
+                200,
+                core.dispatch_session(sid, "download.list", json!({})).await.map_err(map_err)?,
+            ))
+        }
+        ("GET", "/api/download/summary") => {
+            if core.session_isolation() {
+                return Err((403, "多用户模式下禁止远程访问离线下载管理".into()));
+            }
+            Ok((
+                200,
+                core.dispatch_session(sid, "download.summary", json!({})).await.map_err(map_err)?,
+            ))
+        }
+        ("POST", "/api/download/add") => {
+            if core.session_isolation() {
+                return Err((403, "多用户模式下禁止远程访问离线下载管理".into()));
+            }
+            Ok((
+                200,
+                core.dispatch_session(sid, "download.add", body_json(req)).await.map_err(map_err)?,
+            ))
+        }
+        ("POST", "/api/download/add-batch") => {
+            if core.session_isolation() {
+                return Err((403, "多用户模式下禁止远程访问离线下载管理".into()));
+            }
+            Ok((
+                200,
+                core.dispatch_session(sid, "download.add_batch", body_json(req)).await.map_err(map_err)?,
+            ))
+        }
+        ("POST", "/api/download/delete-batch") => {
+            if core.session_isolation() {
+                return Err((403, "多用户模式下禁止远程访问离线下载管理".into()));
+            }
+            Ok((
+                200,
+                core.dispatch_session(sid, "download.delete_batch", body_json(req)).await.map_err(map_err)?,
+            ))
+        }
+        ("POST", "/api/download/action") => {
+            if core.session_isolation() {
+                return Err((403, "多用户模式下禁止远程访问离线下载管理".into()));
+            }
+            Ok((
+                200,
+                core.dispatch_session(sid, "download.action", body_json(req)).await.map_err(map_err)?,
+            ))
+        }
+        ("GET", "/api/download/settings") => {
+            if core.session_isolation() {
+                return Err((403, "多用户模式下禁止远程访问离线下载管理".into()));
+            }
+            Ok((
+                200,
+                core.dispatch_session(sid, "download.settings.get", json!({})).await.map_err(map_err)?,
+            ))
+        }
+        ("POST", "/api/download/settings") => {
+            if core.session_isolation() {
+                return Err((403, "多用户模式下禁止远程修改全局配置".into()));
+            }
+            Ok((
+                200,
+                core.dispatch_session(sid, "download.settings.set", body_json(req)).await.map_err(map_err)?,
+            ))
+        }
+        ("POST", "/api/download/open") => {
+            if core.session_isolation() {
+                return Err((403, "多用户模式下禁止远程访问离线下载管理".into()));
+            }
+            Ok((
+                200,
+                core.dispatch_session(sid, "download.open", body_json(req)).await.map_err(map_err)?,
+            ))
+        }
+        ("POST", "/api/download/merge") | ("POST", "/api/downloads/merge") => {
+            if core.session_isolation() {
+                return Err((403, "多用户模式下禁止远程访问离线下载管理".into()));
+            }
+            Ok((
+                200,
+                core.dispatch_session(sid, "download.merge", body_json(req)).await.map_err(map_err)?,
+            ))
+        }
         ("GET", "/api/share/resolve") => {
             let q = {
                 let raw = qstr("q");
@@ -909,6 +1007,9 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
             Ok((200, res))
         }
         ("GET", "/api/dns/probe") => {
+            if core.session_isolation() {
+                return Err((403, "多用户模式下禁止远程 DNS 探测".into()));
+            }
             let res = core
                 .dispatch_session(sid, "dns.probe", json!({ "host": qstr("host") }))
                 .await
@@ -923,6 +1024,9 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
             Ok((200, res))
         }
         ("POST", "/api/dns/config") => {
+            if core.session_isolation() {
+                return Err((403, "多用户模式下禁止远程修改全局配置".into()));
+            }
             let res = core
                 .dispatch_session(sid, "dns.config", body_json(req))
                 .await
@@ -933,11 +1037,19 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
             200,
             core.dispatch_session(sid, "core.update.status", json!({})).await.map_err(map_err)?,
         )),
-        ("POST", "/api/core/update/check") => Ok((
-            200,
-            core.dispatch_session(sid, "core.update.check", body_json(req)).await.map_err(map_err)?,
-        )),
+        ("POST", "/api/core/update/check") => {
+            if core.session_isolation() {
+                return Err((403, "多用户模式下禁止远程触发更新".into()));
+            }
+            Ok((
+                200,
+                core.dispatch_session(sid, "core.update.check", body_json(req)).await.map_err(map_err)?,
+            ))
+        }
         ("POST", "/api/core/update/channel") => {
+            if core.session_isolation() {
+                return Err((403, "多用户模式下禁止远程修改更新渠道".into()));
+            }
             let b = body_json(req);
             let mode = match b["mode"].as_str().unwrap_or("default") {
                 "custom" => UpdateChannelMode::Custom,
@@ -950,23 +1062,41 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
                 .map_err(map_err)?;
             Ok((200, serde_json::to_value(st).unwrap()))
         }
-        ("POST", "/api/core/update/rollback") => Ok((
-            200,
-            core.dispatch_session(sid, "core.update.rollback", json!({})).await.map_err(map_err)?,
-        )),
-        ("GET", "/api/app/update/check") => Ok((
-            200,
-            core.dispatch_session(sid, "app.update.check", json!({ "appVersion": qstr("version") }))
-                .await
-                .map_err(map_err)?,
-        )),
-        ("POST", "/api/app/update/download") => Ok((
-            200,
-            core.dispatch_session(sid, "app.update.download", body_json(req))
-                .await
-                .map_err(map_err)?,
-        )),
+        ("POST", "/api/core/update/rollback") => {
+            if core.session_isolation() {
+                return Err((403, "多用户模式下禁止远程回滚核心".into()));
+            }
+            Ok((
+                200,
+                core.dispatch_session(sid, "core.update.rollback", json!({})).await.map_err(map_err)?,
+            ))
+        }
+        ("GET", "/api/app/update/check") => {
+            if core.session_isolation() {
+                return Err((403, "多用户模式下禁止远程检查宿主更新".into()));
+            }
+            Ok((
+                200,
+                core.dispatch_session(sid, "app.update.check", json!({ "appVersion": qstr("version") }))
+                    .await
+                    .map_err(map_err)?,
+            ))
+        }
+        ("POST", "/api/app/update/download") => {
+            if core.session_isolation() {
+                return Err((403, "多用户模式下禁止远程下载宿主安装包".into()));
+            }
+            Ok((
+                200,
+                core.dispatch_session(sid, "app.update.download", body_json(req))
+                    .await
+                    .map_err(map_err)?,
+            ))
+        }
         ("POST", "/api/native/play") => {
+            if core.session_isolation() {
+                return Err((403, "多用户模式下禁止远程拉起宿主机播放器".into()));
+            }
             let res = core.invoke_native_play(body_json(req)).map_err(map_err)?;
             Ok((200, res))
         }
@@ -975,8 +1105,230 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
             Ok((200, build_diagnostics(core, probe).await))
         }
 
-        _ => Err((404, "未找到接口".into())),
+        _ => match Box::pin(handle_extended_api(req, core, sid, &q)).await {
+            Some(res) => res,
+            None => Err((404, "未找到接口".into())),
+        },
     }
+}
+
+/// 独立装箱处理红果扩展 HTTP REST 路由，避免 `handle_api` 异步状态机栈帧过大。
+async fn handle_extended_api(
+    req: &HttpRequest,
+    core: &Arc<AppCore>,
+    sid: &str,
+    q: &HashMap<String, String>,
+) -> Option<Result<(u16, Value), (u16, String)>> {
+    let qstr = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let qfresh = || {
+        let f = qstr("fresh");
+        let fr = qstr("forceRefresh");
+        f == "1"
+            || f.eq_ignore_ascii_case("true")
+            || fr == "1"
+            || fr.eq_ignore_ascii_case("true")
+    };
+    let (action, params): (&str, Value) = match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/share/short-url") => (
+            "share.short_url",
+            json!({
+                "target": qstr("target"),
+                "url": qstr("url"),
+                "seriesId": qstr("seriesId"),
+                "id": qstr("id"),
+            }),
+        ),
+        ("GET", "/api/share/info") => (
+            "share.info",
+            json!({
+                "groupId": qstr("groupId"),
+                "seriesId": qstr("seriesId"),
+                "id": qstr("id"),
+            }),
+        ),
+        ("GET", "/api/search/hot") => (
+            "search.hot",
+            json!({
+                "tab": qstr("tab").parse::<i32>().ok(),
+                "limit": qstr("limit").parse::<usize>().ok(),
+                "fresh": qfresh(),
+            }),
+        ),
+        ("GET", "/api/search/hot-tags") => (
+            "search.hot_tags",
+            json!({
+                "tab": qstr("tab").parse::<i32>().ok(),
+                "limit": qstr("limit").parse::<usize>().ok(),
+                "fresh": qfresh(),
+            }),
+        ),
+        ("GET", "/api/search/cue") => (
+            "search.cue",
+            json!({
+                "tab": qstr("tab").parse::<i32>().ok(),
+                "limit": qstr("limit").parse::<usize>().ok(),
+                "fresh": qfresh(),
+            }),
+        ),
+        ("GET", "/api/search/rank-list") => (
+            "search.rank_list",
+            json!({
+                "fresh": qfresh(),
+            }),
+        ),
+        ("GET", "/api/search/users") => (
+            "search.users",
+            json!({
+                "q": qstr("q"),
+                "query": qstr("query"),
+                "page": qstr("page").parse::<usize>().unwrap_or(0),
+                "count": qstr("count").parse::<usize>().ok(),
+            }),
+        ),
+        ("GET", "/api/celebrity/list") => (
+            "celebrity.list",
+            json!({
+                "listType": qstr("listType"),
+                "type": qstr("type"),
+                "seriesId": qstr("seriesId"),
+                "id": qstr("id"),
+                "offset": qstr("offset").parse::<usize>().unwrap_or(0),
+                "count": qstr("count").parse::<usize>().ok(),
+                "fresh": qfresh(),
+            }),
+        ),
+        ("GET", "/api/detail/rank") => (
+            "detail.rank",
+            json!({
+                "bookId": qstr("bookId"),
+                "id": qstr("id"),
+                "fresh": qfresh(),
+            }),
+        ),
+        ("GET", "/api/video/recommend-books") => (
+            "video.recommend_books",
+            json!({
+                "seriesId": qstr("seriesId"),
+                "id": qstr("id"),
+                "fresh": qfresh(),
+            }),
+        ),
+        ("GET", "/api/category/daily-rank") => (
+            "category.daily_rank",
+            json!({
+                "categoryIds": qstr("categoryIds"),
+                "ids": qstr("ids"),
+                "fresh": qfresh(),
+            }),
+        ),
+        ("GET", "/api/book/multi-detail") => (
+            "book.multi_detail",
+            json!({
+                "ids": qstr("ids"),
+                "fresh": qfresh(),
+            }),
+        ),
+        ("GET", "/api/book/extra") => (
+            "book.extra",
+            json!({
+                "bookId": qstr("bookId"),
+                "id": qstr("id"),
+                "fresh": qfresh(),
+            }),
+        ),
+        ("GET", "/api/book/directory") => (
+            "book.directory",
+            json!({
+                "bookId": qstr("bookId"),
+                "id": qstr("id"),
+                "fresh": qfresh(),
+            }),
+        ),
+        ("GET", "/api/user/profile") => (
+            "user.profile",
+            json!({
+                "userId": qstr("userId"),
+                "id": qstr("id"),
+                "fresh": qfresh(),
+            }),
+        ),
+        ("GET", "/api/user/basic-info") => (
+            "user.basic_info",
+            json!({
+                "userId": qstr("userId"),
+                "id": qstr("id"),
+                "fresh": qfresh(),
+            }),
+        ),
+        ("GET", "/api/user/comments") => (
+            "user.comments",
+            json!({
+                "userId": qstr("userId"),
+                "id": qstr("id"),
+                "offset": qstr("offset").parse::<usize>().unwrap_or(0),
+                "count": qstr("count").parse::<usize>().ok(),
+            }),
+        ),
+        ("GET", "/api/user/relations") => (
+            "user.relations",
+            json!({
+                "userId": qstr("userId"),
+                "id": qstr("id"),
+                "relationType": qstr("relationType").parse::<i32>().unwrap_or(2),
+                "offset": qstr("offset").parse::<usize>().unwrap_or(0),
+                "count": qstr("count").parse::<usize>().ok(),
+            }),
+        ),
+        ("POST", "/api/user/follow") => ("user.follow", body_json(req)),
+        ("GET", "/api/user/read-stat") => (
+            "user.read_stat",
+            json!({
+                "bookId": qstr("bookId"),
+                "id": qstr("id"),
+            }),
+        ),
+        ("GET", "/api/user/preferences") => (
+            "user.preferences",
+            json!({
+                "fresh": qfresh(),
+            }),
+        ),
+        ("POST", "/api/reviews/send") => ("reviews.send", body_json(req)),
+        ("POST", "/api/reviews/like") => ("reviews.like", body_json(req)),
+        ("POST", "/api/reviews/delete") => ("reviews.delete", body_json(req)),
+        ("GET", "/api/ugc/emoticons") => (
+            "ugc.emoticons",
+            json!({
+                "keyword": qstr("keyword"),
+                "offset": qstr("offset").parse::<usize>().unwrap_or(0),
+                "count": qstr("count").parse::<usize>().ok(),
+            }),
+        ),
+        ("GET", "/api/bookshelf/check") => (
+            "bookshelf.check",
+            json!({
+                "bookId": qstr("bookId"),
+                "id": qstr("id"),
+            }),
+        ),
+        ("GET", "/api/bookshelf/topping") => ("bookshelf.topping", json!({})),
+        ("GET", "/api/msg/unread") => ("msg.unread", json!({})),
+        ("GET", "/api/msg/notifications") => ("msg.notifications", json!({})),
+        ("GET", "/api/msg/interactions") => (
+            "msg.interactions",
+            json!({
+                "offset": qstr("offset").parse::<usize>().unwrap_or(0),
+                "count": qstr("count").parse::<usize>().ok(),
+            }),
+        ),
+        _ => return None,
+    };
+    Some(
+        core.dispatch_session(sid, action, params)
+            .await
+            .map(|v| (200, v))
+            .map_err(map_err),
+    )
 }
 
 fn map_err(msg: String) -> (u16, String) {
@@ -1026,8 +1378,8 @@ async fn handle_media(stream: &mut TcpStream, req: &HttpRequest, core: &Arc<AppC
     let (q_map, _) = parse_query_map(&req.query);
     let force_online = q_map.get("online").map(|s| s == "1").unwrap_or(false);
 
-    // 若本地已完成离线下载且未强制在线切清晰度，直接按磁盘分块流式输出，避免整片加载到内存
-    if !force_online {
+    // 若本地已完成离线下载且未强制在线切清晰度（且非多用户隔离模式），直接按磁盘分块流式输出，避免整片加载到内存
+    if !force_online && !core.session_isolation() {
         if let Some(local_path) = core.downloader.get_local_path(vid) {
             if stream_local_file(stream, &local_path, range_hdr, is_head).await.is_ok() {
                 return;
@@ -1198,6 +1550,7 @@ fn build_http_head(
         304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         _ => "Bad Gateway",
@@ -1272,25 +1625,35 @@ async fn probe_url(client: &reqwest::Client, url: &str) -> (bool, Option<u64>, O
 
 async fn build_diagnostics(core: &AppCore, probe: bool) -> Value {
     let caps = core.capabilities();
-    let tasks = core.downloader.list_slim();
-    let mut active = 0usize;
-    let mut completed = 0usize;
-    let mut failed = 0usize;
-    for t in &tasks {
-        match t.get("status").and_then(|v| v.as_str()).unwrap_or("") {
-            "queued" | "downloading" => active += 1,
-            "completed" => completed += 1,
-            "failed" => failed += 1,
-            _ => {}
+    let isolated = core.session_isolation();
+    let downloads = if isolated {
+        json!({
+            "total": 0,
+            "active": 0,
+            "completed": 0,
+            "failed": 0,
+        })
+    } else {
+        let tasks = core.downloader.list_slim();
+        let mut active = 0usize;
+        let mut completed = 0usize;
+        let mut failed = 0usize;
+        for t in &tasks {
+            match t.get("status").and_then(|v| v.as_str()).unwrap_or("") {
+                "queued" | "downloading" => active += 1,
+                "completed" => completed += 1,
+                "failed" => failed += 1,
+                _ => {}
+            }
         }
-    }
-    let downloads = json!({
-        "total": tasks.len(),
-        "active": active,
-        "completed": completed,
-        "failed": failed,
-    });
-    let network = if probe {
+        json!({
+            "total": tasks.len(),
+            "active": active,
+            "completed": completed,
+            "failed": failed,
+        })
+    };
+    let network = if probe && !isolated {
         let (up_fut, upd_fut) = (
             probe_url(&core.http, "https://api5-normal-sinfonlinea.fqnovel.com/"),
             probe_url(&core.http, DEFAULT_CORE_UPDATE_URL),
@@ -1327,7 +1690,7 @@ async fn build_diagnostics(core: &AppCore, probe: bool) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_http_head, emoji_etag, etag_matches, is_immutable_cdn_asset, parse_proc_status_kb, read_process_memory};
+    use super::{build_http_head, emoji_etag, etag_matches, is_immutable_cdn_asset, parse_proc_status_kb};
 
     #[test]
     fn immutable_cdn_matcher_covers_emoji_and_ai_assets() {
@@ -1344,7 +1707,7 @@ mod tests {
         assert_eq!(parse_proc_status_kb("Name:\tx\n"), None);
         #[cfg(target_os = "linux")]
         {
-            let m = read_process_memory();
+            let m = super::read_process_memory();
             assert!(m["rssKb"].as_u64().unwrap_or(0) > 0);
         }
     }
@@ -1393,5 +1756,51 @@ mod tests {
             &extra,
         );
         assert!(head304.starts_with("HTTP/1.1 304 Not Modified\r\n"));
+        let head403 = build_http_head(403, "application/json", 2, "no-store", "");
+        assert!(head403.starts_with("HTTP/1.1 403 Forbidden\r\n"));
+    }
+
+    #[test]
+    fn read_request_handles_valid_and_truncated_body() {
+        use tokio::io::AsyncWriteExt;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+
+            // 1. 正常 POST JSON 请求体
+            let client = tokio::spawn(async move {
+                let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+                let payload = r#"{"action":"core.info","params":{}}"#;
+                let req = format!(
+                    "POST /api/call HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                s.write_all(req.as_bytes()).await.unwrap();
+                s.shutdown().await.unwrap();
+            });
+            let (mut srv, _) = listener.accept().await.unwrap();
+            let parsed = super::read_request(&mut srv).await.unwrap().unwrap();
+            assert_eq!(parsed.method, "POST");
+            assert_eq!(parsed.path, "/api/call");
+            assert_eq!(
+                String::from_utf8(parsed.body).unwrap(),
+                r#"{"action":"core.info","params":{}}"#
+            );
+            client.await.unwrap();
+
+            // 2. 截断的请求体（声称 50 字节但仅发 5 字节即断开）
+            let client2 = tokio::spawn(async move {
+                let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+                let req = "POST /api/call HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 50\r\n\r\nhello";
+                s.write_all(req.as_bytes()).await.unwrap();
+                s.shutdown().await.unwrap();
+            });
+            let (mut srv2, _) = listener.accept().await.unwrap();
+            let err = super::read_request(&mut srv2).await.unwrap_err();
+            assert!(err.contains("请求体读取不完整"), "unexpected err: {err}");
+            client2.await.unwrap();
+        });
     }
 }

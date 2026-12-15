@@ -47,6 +47,14 @@
 | `seriesReviewsTimeoutMs` | int | `10000` | `1000..=30000` | 官网整剧剧评接口单次请求超时时间（毫秒）。 |
 | `seriesReviewsBaseUrl` | string | `"https://hongguoduanju.com"` | `http(s)://...` | 官网整剧剧评接口基址覆盖，留空沿用官方官网地址（支持自建反代）。 |
 | `relatedWorksCacheTtlSecs` | int | `600` | `0..=3600` | 原著资料（`book.info`）与同 IP 相关作品（`related.works`）内存缓存有效期（秒）；`0` 表示禁用缓存。 |
+| `discoveryCacheTtlSecs` | int | `300` | `0..=3600` | 搜索发现类接口（`search.hot`、`search.hot_tags`、`search.cue`、`search.rank_list`、`category.daily_rank`、`user.preferences`）内存缓存有效期（秒）；`0` 禁用缓存。 |
+| `celebrityCacheTtlSecs` | int | `600` | `0..=3600` | 演员列表（`celebrity.list`）与用户资料（`user.profile`、`user.basic_info`）内存缓存有效期（秒）；`0` 禁用缓存。 |
+| `bookDirectoryCacheTtlSecs` | int | `600` | `0..=3600` | 原著目录（`book.directory`）、批量详情（`book.multi_detail`）、详情同榜（`detail.rank`）、看剧推书（`video.recommend_books`）与扩展信息（`book.extra`）内存缓存有效期（秒）；`0` 禁用缓存。 |
+| `searchBookstoreTab` | int | `2` | `0..=20` | 搜索发现类接口默认频道 Tab（`2` = 短剧/视频）；单次传 `tab` 时覆盖。 |
+| `searchHotLimit` | int | `20` | `1..=50` | `search.hot` / `search.hot_tags` / `search.cue` 默认返回条数。 |
+| `celebrityPageSize` | int | `20` | `1..=50` | `celebrity.list` / `search.users` / `user.comments` / `user.relations` 默认分页条数。 |
+| `shareBaseUrl` | string | `"https://novelquickapp.com"` | `http(s)://...` | `share.short_url` 仅传 `seriesId` 时用于拼装默认详情页 URL 的基址。 |
+| `msgPageSize` | int | `20` | `1..=50` | `msg.interactions` 默认分页条数。 |
 | `fastDns` | string | 未覆盖（走环境变量/默认） | `"auto"` / `"on"` / `"off"` | 初始化时直接覆盖 FastDNS 并发竞速模式（等价于启动后调用 `dns.config`）。 |
 | `fastDnsServers` | string[] | 内置国内+国际梯队 | `["223.5.5.5:53", ...]` | 自定义 FastDNS 上游 DNS 服务器列表（省略端口默认 `:53`）；命中失败时自动回退内置梯队。 |
 | `httpTimeoutSecs` | int | `30` | `5..=120` | 上游 HTTP 客户端单次请求超时时间（秒）。 |
@@ -134,7 +142,7 @@
 | `suggest` | `{"q":"关键词","mode":"fused","limit":10,"forceRefresh":false}` | 搜索联想词与直达剧卡（支持按次覆盖 `mode` / `limit` / `forceRefresh`） |
 | `detail` | `{"id":"seriesId","lite":false,"fresh":false}` | 剧集详情、全集列表、演职员、分季标记及本地/云端进度（`fresh`/`forceRefresh` 强制回源） |
 | `seasons` | `{"id":"seriesId","quick":false,"fresh":false}` | 同专辑多季列表（`fresh`/`forceRefresh` 强制回源） |
-| `book.info` | `{"series":"seriesId"}` | 以剧集为锚点返回原著资料：`bookId`、书名/短名、作者、封面、简介、标签、阅读量、字数、章节数、评分、`creationStatus`（0=已完结，1=连载中）与 `statusText` |
+| `book.info` | `{"series":"seriesId"}` | 以剧集为锚点返回原著资料：`id`（原著书籍 ID）、书名/短名、作者、封面、简介、标签、阅读量、字数、章节数、评分、`creationStatus`（0=已完结，1=连载中）与 `statusText` |
 | `related.works` | `{"id":"seriesId"}` | 官方相关作品扁平列表：`series[]`，含 `albumId`（官方系列/专辑 ID，单季为空）、`tag`（第N季/同IP）、`seasonIndex`、`seasonLabel`、`upcoming`、`firstVid`；前端按 `albumId || seriesId` 分组去重 |
 | `comments` | `{"id":"seriesId","vid":"epVid","offset":0,"count":20,"cursor":"","mode":"auto"}` | 剧评与分集评论：`vid` 为空时按 `seriesReviewsMode`（或单次 `mode`: `"auto"` / `"web"` / `"app"`）获取整剧剧评（返回 `source`、公开昵称/头像/1-10 评分、`offset`/`next_offset`）；`vid` 非空时返回分集评论，用 `cursor` 翻页 |
 | `comments.replies` | `{"seriesId":"seriesId","vid":"epVid","commentId":"...","offset":0,"count":20,"cursor":"","mode":"auto"}` | 某条评论/剧评的回复：`vid` 为空时按 `seriesReviewsMode`（或单次 `mode`）获取整剧剧评回复；`vid` 非空时返回分集评论回复，用 `cursor` 翻页 |
@@ -161,6 +169,42 @@
 | `favorites.list` / `favorite.set` | `seriesId`, `add` | 云端收藏读写（需已登录） |
 | `reservations.list` / `reservation.set` | `online`, `seriesId`, `add` | 在线/待上线预约读写 |
 | `progress.report` | `seriesId`, `vid`, `index`, `positionMs`, `title`, `cover`, `episodeCount` | 本地与云端播放进度上报 |
+
+### 扩展能力：搜索发现 / 演员主创 / 详情扩展 / 分享短链 / 剧评写 / 用户与消息
+所有接口均同时提供 RPC Action 与对应的 HTTP REST 路由（`/api/...`），读接口支持 `fresh=true` 强刷缓存，写接口需登录红果账号：
+
+| Action | HTTP 路由 | 主要参数 | 返回说明 |
+| --- | --- | --- | --- |
+| `search.hot` | `GET /api/search/hot` | `tab`, `limit`, `fresh` | 热门搜索词与热门剧/书列表 |
+| `search.hot_tags` | `GET /api/search/hot-tags` | `tab`, `limit`, `fresh` | 热门搜索标签列表 |
+| `search.cue` | `GET /api/search/cue` | `tab`, `limit`, `fresh` | 搜索框默认推荐热词与标签 |
+| `search.rank_list` | `GET /api/search/rank-list` | `fresh` | 完整搜索热搜榜（含更新日期与热搜值） |
+| `search.users` | `GET /api/search/users` | `q`, `page`, `count` | 搜索演员 / 创作者 / 用户（返回 `actorId`、简介、头像等） |
+| `celebrity.list` | `GET /api/celebrity/list` | `listType` (`hot`/`all`/`creators`), `seriesId`, `offset`, `count`, `fresh` | 热门演员榜、全部演员表，或指定短剧的主创/主演分组列表 |
+| `detail.rank` | `GET /api/detail/rank` | `bookId`/`id`, `fresh` | 详情页同榜 / 同分类推荐作品 |
+| `video.recommend_books` | `GET /api/video/recommend-books` | `seriesId`/`id`, `fresh` | 看短剧推荐关联原著/书籍 |
+| `category.daily_rank` | `GET /api/category/daily-rank` | `categoryIds`, `fresh` | 分类日榜频道列表 |
+| `book.multi_detail` | `GET /api/book/multi-detail` | `ids`（数组或逗号分隔，最多 30 个）, `fresh` | 批量查询多部短剧/原著基础详情 |
+| `book.extra` | `GET /api/book/extra` | `bookId`/`id`, `fresh` | 剧集/原著扩展状态标志 |
+| `book.directory` | `GET /api/book/directory` | `bookId`/`id`, `fresh` | 原著小说完整章节目录（卷名、章节标题、`itemId`、字数） |
+| `share.short_url` | `GET /api/share/short-url` | `target`/`url` 或 `seriesId`/`id` | 生成红果官方短链（`shortUrl`） |
+| `share.info` | `GET /api/share/info` | `groupId`/`seriesId`/`id` | 获取官方分享卡片信息与 `uniqueShareId` |
+| `user.profile` | `GET /api/user/profile` | `userId`/`id`, `fresh` | 用户/演员主页资料 |
+| `user.basic_info` | `GET /api/user/basic-info` | `userId`/`id`, `fresh` | 用户基础信息 |
+| `user.comments` | `GET /api/user/comments` | `userId`/`id`, `offset`, `count` | 指定用户的历史评论/剧评列表 |
+| `user.relations` | `GET /api/user/relations` | `userId`/`id`, `relationType`（默认 `2` 公开可查；`1` 需登录）, `offset`, `count` | 用户关注/粉丝关系列表 |
+| `user.follow` | `POST /api/user/follow` | `userId`, `follow` (`true`/`false`), `relativeType` | 关注或取消关注演员/用户（需登录） |
+| `user.read_stat` | `GET /api/user/read-stat` | `bookId`（可选） | 个人观影/阅读统计（天数、时长、完播数、评论数等） |
+| `user.preferences` | `GET /api/user/preferences` | `fresh` | 用户观影/阅读偏好分类标签 |
+| `reviews.send` | `POST /api/reviews/send` | `bookId`/`id`, `text`, `score` (1..=10) | 发表整剧剧评（需登录） |
+| `reviews.like` | `POST /api/reviews/like` | `bookId`, `commentId`, `like` | 点赞/取消点赞整剧剧评（需登录） |
+| `reviews.delete` | `POST /api/reviews/delete` | `commentId` | 删除自己的整剧剧评（需登录） |
+| `ugc.emoticons` | `GET /api/ugc/emoticons` | `keyword`, `offset`, `count` | 评论表情包列表 |
+| `bookshelf.check` | `GET /api/bookshelf/check` | `bookId`/`id` | 检查指定剧/书是否在收藏/书架中 |
+| `bookshelf.topping` | `GET /api/bookshelf/topping` | `{}` | 获取收藏置顶信息 |
+| `msg.unread` | `GET /api/msg/unread` | `{}` | 未读消息汇总（点赞、回复、@我、系统通知） |
+| `msg.notifications` | `GET /api/msg/notifications` | `{}` | 系统通知列表 |
+| `msg.interactions` | `GET /api/msg/interactions` | `offset`, `count` | 互动消息列表 |
 
 ### 多线程断点下载（PC / 原生宿主）
 | Action | 主要参数 | 返回说明 |
@@ -201,5 +245,5 @@
 }
 ```
 
-- Web 服务端模式（`lvguo-web`）：仅开启 `coreUpdate: true`，界面聚焦纯浏览与网页播放；
+- Web 服务端模式（`lvguo-web`）：仅开启 `coreUpdate: true`，界面聚焦纯浏览与网页播放；同时默认启用多用户会话隔离（`session_isolation`），对宿主机配置、下载、DNS 探测/配置、Core/App 更新与本地播放等受保护 RPC Action 与 REST 路由统一返回 `403 Forbidden`，并对 `core.info`、`/api/core/update`、`/api/diagnostics` 敏感路径与配置自动脱敏；
 - PC 桌面模式（`lvguo-pc`）：解锁多集批量多线程下载、离线优先播放、`mpv` 独立 GPU 硬件解码窗口（CAS 锐化 / FSR 超分 GLSL 着色器）、热更新渠道配置。

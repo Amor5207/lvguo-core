@@ -185,6 +185,7 @@ pub fn init_core(cfg: CoreInitConfig) -> Result<Arc<AppCore>, String> {
         .enable_all()
         .worker_threads(workers)
         .max_blocking_threads(workers.max(2))
+        .thread_stack_size(if cfg.low_memory { 4 * 1024 * 1024 } else { 8 * 1024 * 1024 })
         .thread_name("lvguo-core")
         .build()
         .map_err(|e| format!("启动核心异步运行时失败: {e}"))?;
@@ -251,9 +252,13 @@ pub fn init_core(cfg: CoreInitConfig) -> Result<Arc<AppCore>, String> {
         None if !effective_custom_update_url.is_empty() => Some(UpdateChannelMode::Custom),
         None => None,
     };
+    let updater_http = crate::upstream::device::build_safe_update_http_client(
+        options.effective_http_timeout_secs().max(60),
+        options.effective_proxy_url(),
+    );
     let updater = CoreUpdater::new(
         &data_dir,
-        http.clone(),
+        updater_http,
         effective_update_mode,
         &effective_custom_update_url,
     );
@@ -439,27 +444,42 @@ impl AppCore {
             );
         }
 
-        // 支持在 core.set_options 中一并切换自建更新服务基址 / 单独地址
-        if let Some(base) = next_opts.effective_update_base_url() {
-            if patch.get("updateBaseUrl").is_some() {
+        // 支持在 core.set_options 中一并切换自建更新服务基址 / 单独地址（仅在 updateBaseUrl 校验通过时生效）
+        let update_base_applied = applied_live.iter().any(|k| k == "updateBaseUrl");
+        if update_base_applied {
+            if let Some(base) = next_opts.effective_update_base_url() {
                 let core_url = format!("{base}/api/v1/core/check");
                 let app_url = format!("{base}/api/v1/desktop/check");
-                let _ = self.updater.set_channel(UpdateChannelMode::Custom, Some(&core_url));
+                // 若当前处于 Disabled 离线模式且未显式修改 updateMode，仅同步 custom_url 而不擅自启用联网更新
+                if self.updater.current_mode() == UpdateChannelMode::Disabled
+                    && patch.get("updateMode").is_none()
+                {
+                    let _ = self.updater.set_custom_url_keep_mode(&core_url);
+                } else {
+                    let _ = self.updater.set_channel(UpdateChannelMode::Custom, Some(&core_url));
+                }
                 if let Ok(mut u) = self.app_update_url.write() {
                     *u = app_url;
                 }
-            }
-        } else if patch.get("updateBaseUrl").is_some() {
-            let _ = self.updater.set_channel(UpdateChannelMode::Default, None);
-            if let Ok(mut u) = self.app_update_url.write() {
-                u.clear();
+            } else {
+                if self.updater.current_mode() == UpdateChannelMode::Custom {
+                    let _ = self.updater.set_channel(UpdateChannelMode::Default, Some(""));
+                } else {
+                    let _ = self.updater.set_custom_url_keep_mode("");
+                }
+                if let Ok(mut u) = self.app_update_url.write() {
+                    u.clear();
+                }
             }
         }
         if let Some(app_url) = patch.get("appUpdateUrl").and_then(|v| v.as_str()) {
-            if let Ok(mut u) = self.app_update_url.write() {
-                *u = app_url.trim().to_string();
+            let t = app_url.trim();
+            if t.is_empty() || crate::config::is_safe_public_http_url(t) {
+                if let Ok(mut u) = self.app_update_url.write() {
+                    *u = t.to_string();
+                }
+                applied_live.push("appUpdateUrl".into());
             }
-            applied_live.push("appUpdateUrl".into());
         }
         if let Some(mode_str) = patch.get("updateMode").and_then(|v| v.as_str()) {
             let mode = match mode_str.trim().to_ascii_lowercase().as_str() {
@@ -468,11 +488,35 @@ impl AppCore {
                 _ => UpdateChannelMode::Default,
             };
             let custom_url = patch.get("customUpdateUrl").and_then(|v| v.as_str());
-            let _ = self.updater.set_channel(mode, custom_url);
-            applied_live.push("updateMode".into());
+            if self.updater.set_channel(mode, custom_url).is_ok() {
+                applied_live.push("updateMode".into());
+                if custom_url.is_some() {
+                    applied_live.push("customUpdateUrl".into());
+                }
+            }
         } else if let Some(custom_url) = patch.get("customUpdateUrl").and_then(|v| v.as_str()) {
-            let _ = self.updater.set_channel(UpdateChannelMode::Custom, Some(custom_url));
-            applied_live.push("customUpdateUrl".into());
+            let t = custom_url.trim();
+            if t.is_empty() {
+                let ok = if self.updater.current_mode() == UpdateChannelMode::Custom {
+                    self.updater.set_channel(UpdateChannelMode::Default, Some("")).is_ok()
+                } else {
+                    self.updater.set_custom_url_keep_mode("").is_ok()
+                };
+                if ok {
+                    applied_live.push("customUpdateUrl".into());
+                }
+            } else if self.updater.current_mode() == UpdateChannelMode::Disabled {
+                // 离线模式下仅保存 custom_url，不静默切回 Custom 联网态
+                if self.updater.set_custom_url_keep_mode(t).is_ok() {
+                    applied_live.push("customUpdateUrl".into());
+                }
+            } else if self
+                .updater
+                .set_channel(UpdateChannelMode::Custom, Some(t))
+                .is_ok()
+            {
+                applied_live.push("customUpdateUrl".into());
+            }
         }
 
         Ok(json!({
@@ -659,18 +703,27 @@ impl AppCore {
 
         match action {
             // ---------------- 基础信息与能力 ----------------
-            "core.info" => Ok(json!({
-                "version": CORE_VERSION,
-                "abiVersion": CORE_ABI_VERSION,
-                "target": crate::config::current_target_id(),
-                "appVersion": self.app_version,
-                "mediaBaseUrl": self.media_base_url(),
-                "dataDir": if self.isolate_sessions { String::new() } else { self.data_dir.to_string_lossy().into_owned() },
-                "capabilities": self.capabilities(),
-                "options": self.current_options(),
-                "supportedOptions": CoreOptions::SUPPORTED_OPTION_NAMES,
-                "multiAccount": true,
-            })),
+            "core.info" => {
+                let mut opts = self.current_options();
+                if self.isolate_sessions {
+                    opts.proxy_url = None;
+                    opts.download_dir = None;
+                    opts.media_server_bind = None;
+                    opts.update_base_url = None;
+                }
+                Ok(json!({
+                    "version": CORE_VERSION,
+                    "abiVersion": CORE_ABI_VERSION,
+                    "target": crate::config::current_target_id(),
+                    "appVersion": self.app_version,
+                    "mediaBaseUrl": self.media_base_url(),
+                    "dataDir": if self.isolate_sessions { String::new() } else { self.data_dir.to_string_lossy().into_owned() },
+                    "capabilities": self.capabilities(),
+                    "options": opts,
+                    "supportedOptions": CoreOptions::SUPPORTED_OPTION_NAMES,
+                    "multiAccount": true,
+                }))
+            }
             "core.set_options" | "core.options.set" => self.act_set_options(&params),
 
             // ---------------- 账号与多账号管理（无强制登录门槛） ----------------
@@ -737,7 +790,15 @@ impl AppCore {
             "download.merge" | "downloads.merge" => self.act_download_merge(&params).await,
 
             // ---------------- 单文件 Core 自更新插槽 ----------------
-            "core.update.status" => Ok(serde_json::to_value(self.updater.status()).unwrap()),
+            "core.update.status" => {
+                let mut st = self.updater.status();
+                if self.session_isolation() {
+                    st.hot_path.clear();
+                    st.custom_url.clear();
+                    st.effective_url.clear();
+                }
+                Ok(serde_json::to_value(st).unwrap())
+            }
             "core.update.check" => {
                 let auto_dl = params["autoDownload"].as_bool().unwrap_or(true);
                 let st = self.updater.check_and_download(auto_dl).await?;
@@ -778,8 +839,54 @@ impl AppCore {
                 self.updater.download_app_installer(&url, &asset_name).await
             }
 
-            _ => Err(format!("未知指令: {action}")),
+            _ => match Box::pin(self.dispatch_extended(&acct, action, &params)).await {
+                Some(res) => res,
+                None => Err(format!("未知指令: {action}")),
+            },
         }
+    }
+
+    /// 独立装箱分发红果扩展能力，避免 `dispatch_with` 异步状态机栈帧过大。
+    async fn dispatch_extended(
+        &self,
+        acct: &Arc<Account>,
+        action: &str,
+        params: &Value,
+    ) -> Option<Result<Value, String>> {
+        let res = match action {
+            "share.short_url" => self.act_share_short_url(acct, params).await,
+            "share.info" => self.act_share_info(acct, params).await,
+            "search.hot" => self.act_search_hot(acct, params).await,
+            "search.hot_tags" => self.act_search_hot_tags(acct, params).await,
+            "search.cue" => self.act_search_cue(acct, params).await,
+            "search.rank_list" => self.act_search_rank_list(acct, params).await,
+            "search.users" => self.act_search_users(acct, params).await,
+            "celebrity.list" => self.act_celebrity_list(acct, params).await,
+            "detail.rank" => self.act_detail_rank(acct, params).await,
+            "video.recommend_books" => self.act_video_recommend_books(acct, params).await,
+            "category.daily_rank" => self.act_category_daily_rank(acct, params).await,
+            "book.multi_detail" => self.act_book_multi_detail(acct, params).await,
+            "book.extra" => self.act_book_extra(acct, params).await,
+            "book.directory" => self.act_book_directory(acct, params).await,
+            "user.profile" => self.act_user_profile(acct, params).await,
+            "user.basic_info" => self.act_user_basic_info(acct, params).await,
+            "user.comments" => self.act_user_comments(acct, params).await,
+            "user.relations" => self.act_user_relations(acct, params).await,
+            "user.follow" => self.act_user_follow(acct, params).await,
+            "user.read_stat" => self.act_user_read_stat(acct, params).await,
+            "user.preferences" => self.act_user_preferences(acct, params).await,
+            "reviews.send" => self.act_review_send(acct, params).await,
+            "reviews.like" => self.act_review_like(acct, params).await,
+            "reviews.delete" => self.act_review_delete(acct, params).await,
+            "ugc.emoticons" => self.act_ugc_emoticons(acct, params).await,
+            "bookshelf.check" => self.act_bookshelf_check(acct, params).await,
+            "bookshelf.topping" => self.act_bookshelf_topping(acct).await,
+            "msg.unread" => self.act_msg_unread(acct).await,
+            "msg.notifications" => self.act_msg_notifications(acct).await,
+            "msg.interactions" => self.act_msg_interactions(acct, params).await,
+            _ => return None,
+        };
+        Some(res)
     }
 
     async fn act_me(
@@ -1746,13 +1853,301 @@ impl AppCore {
         Ok(serde_json::to_value(out).unwrap())
     }
 
+    // ---------------- 红果扩展能力 Handlers ----------------
+
+    async fn act_search_hot(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let tab = opt_i64(params, "tab").map(|v| v as i32);
+        let limit = opt_usize(params, "limit");
+        let fresh = pbool(params, "forceRefresh") || pbool(params, "fresh");
+        self.content.search_hot(acct, tab, limit, fresh).await
+    }
+
+    async fn act_search_hot_tags(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let tab = opt_i64(params, "tab").map(|v| v as i32);
+        let limit = opt_usize(params, "limit");
+        let fresh = pbool(params, "forceRefresh") || pbool(params, "fresh");
+        self.content.search_hot_tags(acct, tab, limit, fresh).await
+    }
+
+    async fn act_search_cue(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let tab = opt_i64(params, "tab").map(|v| v as i32);
+        let limit = opt_usize(params, "limit");
+        let fresh = pbool(params, "forceRefresh") || pbool(params, "fresh");
+        self.content.search_cue(acct, tab, limit, fresh).await
+    }
+
+    async fn act_search_rank_list(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let fresh = pbool(params, "forceRefresh") || pbool(params, "fresh");
+        self.content.search_rank_list(acct, fresh).await
+    }
+
+    async fn act_search_users(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let q = {
+            let s = pstr(params, "q");
+            if s.trim().is_empty() { pstr(params, "query") } else { s }
+        };
+        let page = pi64(params, "page", 0).max(0) as usize;
+        let count = opt_usize(params, "count");
+        self.content.search_users(acct, &q, page, count).await
+    }
+
+    async fn act_celebrity_list(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let list_type = {
+            let s = pstr(params, "listType");
+            if s.trim().is_empty() { pstr(params, "type") } else { s }
+        };
+        let series_id = {
+            let s = pstr(params, "seriesId");
+            if s.trim().is_empty() { pstr(params, "id") } else { s }
+        };
+        let sid_opt = if series_id.trim().is_empty() { None } else { Some(series_id.as_str()) };
+        let offset = pi64(params, "offset", 0).max(0) as usize;
+        let count = opt_usize(params, "count");
+        let fresh = pbool(params, "forceRefresh") || pbool(params, "fresh");
+        self.content.celebrity_catalog(acct, &list_type, sid_opt, offset, count, fresh).await
+    }
+
+    async fn act_detail_rank(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let id = {
+            let s = pstr(params, "bookId");
+            if s.trim().is_empty() { pstr(params, "id") } else { s }
+        };
+        let fresh = pbool(params, "forceRefresh") || pbool(params, "fresh");
+        self.content.detail_rank(acct, &id, fresh).await
+    }
+
+    async fn act_video_recommend_books(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let id = {
+            let s = pstr(params, "seriesId");
+            if s.trim().is_empty() { pstr(params, "id") } else { s }
+        };
+        let fresh = pbool(params, "forceRefresh") || pbool(params, "fresh");
+        self.content.video_recommend_books(acct, &id, fresh).await
+    }
+
+    async fn act_category_daily_rank(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let cats = {
+            let s = pstr(params, "categoryIds");
+            if s.trim().is_empty() { pstr(params, "ids") } else { s }
+        };
+        let fresh = pbool(params, "forceRefresh") || pbool(params, "fresh");
+        self.content.category_daily_rank(acct, &cats, fresh).await
+    }
+
+    async fn act_book_multi_detail(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let mut ids: Vec<String> = Vec::new();
+        if let Some(arr) = params.get("ids").and_then(Value::as_array) {
+            for v in arr {
+                if let Some(s) = v.as_str() {
+                    ids.push(s.to_string());
+                } else if let Some(n) = v.as_i64() {
+                    ids.push(n.to_string());
+                }
+            }
+        } else {
+            let raw = pstr(params, "ids");
+            for part in raw.split(',') {
+                let t = part.trim();
+                if !t.is_empty() {
+                    ids.push(t.to_string());
+                }
+            }
+        }
+        let fresh = pbool(params, "forceRefresh") || pbool(params, "fresh");
+        self.content.book_multi_detail(acct, &ids, fresh).await
+    }
+
+    async fn act_book_extra(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let id = {
+            let s = pstr(params, "bookId");
+            if s.trim().is_empty() { pstr(params, "id") } else { s }
+        };
+        let fresh = pbool(params, "forceRefresh") || pbool(params, "fresh");
+        self.content.book_extra(acct, &id, fresh).await
+    }
+
+    async fn act_book_directory(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let id = {
+            let s = pstr(params, "bookId");
+            if s.trim().is_empty() { pstr(params, "id") } else { s }
+        };
+        let fresh = pbool(params, "forceRefresh") || pbool(params, "fresh");
+        self.content.book_directory(acct, &id, fresh).await
+    }
+
+    async fn act_share_short_url(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let target = {
+            let s = pstr(params, "target");
+            if s.trim().is_empty() { pstr(params, "url") } else { s }
+        };
+        let sid = {
+            let s = pstr(params, "seriesId");
+            if s.trim().is_empty() { pstr(params, "id") } else { s }
+        };
+        self.content
+            .share_short_url(
+                acct,
+                if target.trim().is_empty() { None } else { Some(target.as_str()) },
+                if sid.trim().is_empty() { None } else { Some(sid.as_str()) },
+            )
+            .await
+    }
+
+    async fn act_share_info(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let id = {
+            let s = pstr(params, "groupId");
+            if !s.trim().is_empty() {
+                s
+            } else {
+                let s2 = pstr(params, "seriesId");
+                if s2.trim().is_empty() { pstr(params, "id") } else { s2 }
+            }
+        };
+        self.content.share_info(acct, &id).await
+    }
+
+    async fn act_user_profile(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let uid = {
+            let s = pstr(params, "userId");
+            if s.trim().is_empty() { pstr(params, "id") } else { s }
+        };
+        let fresh = pbool(params, "forceRefresh") || pbool(params, "fresh");
+        self.content.user_profile(acct, &uid, fresh).await
+    }
+
+    async fn act_user_basic_info(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let uid = {
+            let s = pstr(params, "userId");
+            if s.trim().is_empty() { pstr(params, "id") } else { s }
+        };
+        let fresh = pbool(params, "forceRefresh") || pbool(params, "fresh");
+        self.content.user_basic_info(acct, &uid, fresh).await
+    }
+
+    async fn act_user_comments(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let uid = {
+            let s = pstr(params, "userId");
+            if s.trim().is_empty() { pstr(params, "id") } else { s }
+        };
+        let offset = pi64(params, "offset", 0).max(0) as usize;
+        let count = opt_usize(params, "count");
+        self.content.user_comments(acct, &uid, offset, count).await
+    }
+
+    async fn act_user_relations(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let uid = {
+            let s = pstr(params, "userId");
+            if s.trim().is_empty() { pstr(params, "id") } else { s }
+        };
+        let rel_type = pi64(params, "relationType", 2) as i32;
+        let offset = pi64(params, "offset", 0).max(0) as usize;
+        let count = opt_usize(params, "count");
+        self.content.user_relations(acct, &uid, rel_type, offset, count).await
+    }
+
+    async fn act_user_follow(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let uid = {
+            let s = pstr(params, "userId");
+            if s.trim().is_empty() { pstr(params, "id") } else { s }
+        };
+        let follow = opt_bool(params, "follow").unwrap_or(true);
+        let rel_type = opt_i64(params, "relativeType").map(|v| v as i32);
+        self.content.user_follow(acct, &uid, follow, rel_type).await
+    }
+
+    async fn act_user_read_stat(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let bid = {
+            let s = pstr(params, "bookId");
+            if s.trim().is_empty() { pstr(params, "id") } else { s }
+        };
+        let bid_opt = if bid.trim().is_empty() { None } else { Some(bid.as_str()) };
+        self.content.user_read_stat(acct, bid_opt).await
+    }
+
+    async fn act_user_preferences(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let fresh = pbool(params, "forceRefresh") || pbool(params, "fresh");
+        self.content.user_preferences(acct, fresh).await
+    }
+
+    async fn act_review_send(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let bid = {
+            let s = pstr(params, "bookId");
+            if !s.trim().is_empty() { s } else { pstr(params, "id") }
+        };
+        let text = {
+            let s = pstr(params, "text");
+            if s.trim().is_empty() { pstr(params, "content") } else { s }
+        };
+        let score = opt_i64(params, "score").map(|v| v as i32);
+        self.content.review_send(acct, &bid, &text, score).await
+    }
+
+    async fn act_review_like(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let bid = pstr(params, "bookId");
+        let cid = {
+            let s = pstr(params, "commentId");
+            if s.trim().is_empty() { pstr(params, "id") } else { s }
+        };
+        let like = opt_bool(params, "like")
+            .or_else(|| opt_bool(params, "liked"))
+            .unwrap_or(true);
+        self.content.review_like(acct, &bid, &cid, like).await
+    }
+
+    async fn act_review_delete(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let cid = {
+            let s = pstr(params, "commentId");
+            if s.trim().is_empty() { pstr(params, "id") } else { s }
+        };
+        self.content.review_delete(acct, &cid).await
+    }
+
+    async fn act_ugc_emoticons(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let kw = pstr(params, "keyword");
+        let offset = pi64(params, "offset", 0).max(0) as usize;
+        let count = opt_usize(params, "count");
+        self.content.ugc_emoticons(acct, &kw, offset, count).await
+    }
+
+    async fn act_bookshelf_check(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let bid = {
+            let s = pstr(params, "bookId");
+            if s.trim().is_empty() { pstr(params, "id") } else { s }
+        };
+        self.content.bookshelf_check(acct, &bid).await
+    }
+
+    async fn act_bookshelf_topping(&self, acct: &Arc<Account>) -> Result<Value, String> {
+        self.content.bookshelf_topping_get(acct).await
+    }
+
+    async fn act_msg_unread(&self, acct: &Arc<Account>) -> Result<Value, String> {
+        self.content.msg_unread_count(acct).await
+    }
+
+    async fn act_msg_notifications(&self, acct: &Arc<Account>) -> Result<Value, String> {
+        self.content.msg_notifications(acct).await
+    }
+
+    async fn act_msg_interactions(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let offset = pi64(params, "offset", 0).max(0) as usize;
+        let count = opt_usize(params, "count");
+        self.content.msg_interactions(acct, offset, count).await
+    }
+
     async fn act_comments(&self, sid: &str, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
         let id = pstr(params, "id");
         let vid = pstr(params, "vid");
         let mut res = if vid.is_empty() {
             // 整剧剧评：按 seriesReviewsMode / 单次 mode 覆盖走官网公开接口或 App 签名接口。
             let (offset, count) = review_page_params(params);
-            let mode = SeriesReviewsMode::parse_str(&pstr(params, "mode"));
+            let mode_raw = pstr(params, "mode");
+            let mode_str = if mode_raw.is_empty() {
+                pstr(params, "source")
+            } else {
+                mode_raw
+            };
+            let mode = SeriesReviewsMode::parse_str(&mode_str);
             self.content
                 .series_reviews_with_mode(&cookie_of(&acct.user), &id, offset, count, mode)
                 .await?
@@ -1873,7 +2268,9 @@ impl AppCore {
             let c = pstr(params, "commentId");
             if c.is_empty() { pstr(params, "id") } else { c }
         };
-        let liked = params["liked"].as_bool().unwrap_or(true);
+        let liked = opt_bool(params, "liked")
+            .or_else(|| opt_bool(params, "like"))
+            .unwrap_or(true);
         self.content
             .comment_like(&cookie_of(&acct.user), &comment_id, liked)
             .await
@@ -1888,7 +2285,13 @@ impl AppCore {
         let mut res = if vid.is_empty() {
             // 整剧剧评回复：按 seriesReviewsMode / 单次 mode 覆盖走官网公开接口或 App 签名接口。
             let (offset, count) = review_page_params(params);
-            let mode = SeriesReviewsMode::parse_str(&pstr(params, "mode"));
+            let mode_raw = pstr(params, "mode");
+            let mode_str = if mode_raw.is_empty() {
+                pstr(params, "source")
+            } else {
+                mode_raw
+            };
+            let mode = SeriesReviewsMode::parse_str(&mode_str);
             self.content
                 .series_review_replies_with_mode(
                     &cookie_of(&acct.user),
@@ -2062,7 +2465,11 @@ impl AppCore {
                 ms.invalidate_vid(&vid).await;
             }
         }
-        let local_file = self.downloader.get_local_path(&vid);
+        let local_file = if self.isolate_sessions {
+            None
+        } else {
+            self.downloader.get_local_path(&vid)
+        };
         if !fresh {
             if let Some(ref path) = local_file {
                 return Ok(json!({
@@ -2342,19 +2749,55 @@ fn pstr(v: &Value, key: &str) -> String {
         .to_string()
 }
 
+fn pbool(v: &Value, key: &str) -> bool {
+    opt_bool(v, key).unwrap_or(false)
+}
+
+fn opt_bool(v: &Value, key: &str) -> Option<bool> {
+    match v.get(key)? {
+        Value::Bool(b) => Some(*b),
+        Value::Number(n) => n.as_i64().map(|x| x != 0),
+        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" => Some(true),
+            "0" | "false" | "no" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn opt_i64(v: &Value, key: &str) -> Option<i64> {
+    v.get(key).and_then(|x| {
+        x.as_i64()
+            .or_else(|| x.as_u64().and_then(|u| i64::try_from(u).ok()))
+            .or_else(|| x.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+    })
+}
+
+fn opt_usize(v: &Value, key: &str) -> Option<usize> {
+    opt_i64(v, key).and_then(|n| usize::try_from(n).ok())
+}
+
+fn pi64(v: &Value, key: &str, default: i64) -> i64 {
+    v.get(key)
+        .and_then(|x| {
+            x.as_i64()
+                .or_else(|| x.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+        })
+        .unwrap_or(default)
+}
+
 /// 官网整剧剧评/回复的分页参数：`offset` 优先（数字或数字字符串），
 /// 兼容旧客户端只传 `cursor`；`count` 归一化到 1..=30，默认 20。
 fn review_page_params(v: &Value) -> (i32, i32) {
-    let mut offset = v["offset"]
-        .as_i64()
-        .or_else(|| pstr(v, "offset").parse::<i64>().ok())
-        .unwrap_or(0)
-        .max(0);
-    if offset == 0 {
-        if let Ok(n) = pstr(v, "cursor").parse::<i64>() {
-            offset = n.max(0);
-        }
-    }
+    let explicit_offset = v.get("offset").and_then(|x| {
+        x.as_i64()
+            .or_else(|| x.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+    });
+    let offset = match explicit_offset {
+        Some(n) => n.max(0),
+        None => pstr(v, "cursor").parse::<i64>().unwrap_or(0).max(0),
+    };
     let count = v["count"]
         .as_i64()
         .or_else(|| pstr(v, "count").parse::<i64>().ok())
@@ -2397,6 +2840,25 @@ mod review_page_tests {
     fn offset_wins_over_cursor() {
         let p = json!({ "offset": 40, "cursor": "20", "count": 10 });
         assert_eq!(review_page_params(&p), (40, 10));
+    }
+
+    #[test]
+    fn explicit_zero_offset_wins_over_stale_cursor() {
+        let p = json!({ "offset": 0, "cursor": "20", "count": 10 });
+        assert_eq!(review_page_params(&p), (0, 10));
+        let p_str = json!({ "offset": "0", "cursor": "20" });
+        assert_eq!(review_page_params(&p_str), (0, 20));
+    }
+
+    #[test]
+    fn opt_bool_and_opt_int_handle_strings_and_false() {
+        assert_eq!(opt_bool(&json!({"follow": false}), "follow"), Some(false));
+        assert_eq!(opt_bool(&json!({"follow": "false"}), "follow"), Some(false));
+        assert_eq!(opt_bool(&json!({"follow": 0}), "follow"), Some(false));
+        assert_eq!(opt_bool(&json!({"follow": "true"}), "follow"), Some(true));
+        assert_eq!(opt_bool(&json!({}), "follow"), None);
+        assert_eq!(opt_usize(&json!({"limit": "15"}), "limit"), Some(15));
+        assert_eq!(opt_i64(&json!({"score": "9"}), "score"), Some(9));
     }
 
     #[test]

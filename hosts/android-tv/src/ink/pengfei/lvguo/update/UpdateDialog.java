@@ -25,6 +25,10 @@ final class UpdateDialog {
     private View fill, rest;
 
     UpdateDialog(Activity host, String title, String message, boolean progress, Runnable onClose, Btn... btns) {
+        this(host, title, message, progress, true, onClose, btns);
+    }
+
+    UpdateDialog(Activity host, String title, String message, boolean progress, boolean cancelable, Runnable onClose, Btn... btns) {
         dialog = new Dialog(host);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout panel = Ui.column(host);
@@ -70,7 +74,10 @@ final class UpdateDialog {
         dialog.setContentView(panel);
         Ui.popIn(panel);
         dialog.setCanceledOnTouchOutside(false);
-        Ui.closeOnBack(dialog);
+        dialog.setCancelable(cancelable);
+        if (cancelable) {
+            Ui.closeOnBack(dialog);
+        }
         dialog.setOnDismissListener(d -> { if (onClose != null) onClose.run(); });
         dialog.show();
         Window w = dialog.getWindow();

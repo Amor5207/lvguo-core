@@ -181,15 +181,13 @@ pub fn write(path: &Path, plain: &[u8]) -> bool {
     }
     let body = seal(&key_dir(path), plain);
     let tmp = PathBuf::from(format!("{}.tmp", path.to_string_lossy()));
-    if std::fs::write(&tmp, body.as_bytes()).is_ok() && std::fs::rename(&tmp, path).is_ok() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-        }
-        return true;
+    let ok = std::fs::write(&tmp, body.as_bytes()).is_ok() && std::fs::rename(&tmp, path).is_ok();
+    #[cfg(unix)]
+    if ok {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
-    false
+    ok
 }
 
 /// 生成防篡改令牌（URL-safe base64，适合放进 cookie）；sid 以密文形式隐含其中。

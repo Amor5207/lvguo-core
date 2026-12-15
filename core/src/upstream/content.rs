@@ -377,7 +377,7 @@ struct CacheItem {
 }
 
 #[derive(Clone)]
-enum CacheVal {
+pub(super) enum CacheVal {
     Page(Page),
     Channels(Vec<FeedChannel>),
     Detail(Box<Detail>),
@@ -435,9 +435,38 @@ impl Content {
     }
 
     pub fn forget_detail(&self, id: &str) {
-        let mut g = self.cache.lock().unwrap();
-        g.remove(&format!("detail:{id}"));
+        let mut g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let album_id = match g.remove(&format!("detail:{id}")) {
+            Some(CacheItem {
+                val: CacheVal::Detail(d),
+                ..
+            }) if !d.album_id.is_empty() => Some(d.album_id),
+            _ => None,
+        };
         g.remove(&format!("seasons:{id}"));
+        g.remove(&format!("seasons_quick:{id}"));
+        if let Some(aid) = album_id {
+            g.remove(&format!("seasons:{aid}"));
+            g.remove(&format!("seasons_quick:{aid}"));
+        }
+    }
+
+    pub(super) fn invalidate_cache_keys(&self, keys: &[String]) {
+        if keys.is_empty() {
+            return;
+        }
+        let mut g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        for k in keys {
+            g.remove(k);
+        }
+    }
+
+    pub(super) fn invalidate_cache_prefixes(&self, prefixes: &[&str]) {
+        if prefixes.is_empty() {
+            return;
+        }
+        let mut g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        g.retain(|k, _| !prefixes.iter().any(|p| k.starts_with(p)));
     }
 
     pub fn invalidate_danmaku(&self, ep_vid: Option<&str>) {
@@ -445,11 +474,14 @@ impl Content {
     }
 
     pub fn forget_suggest(&self) {
-        self.suggest_cache.lock().unwrap().clear();
+        self.suggest_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
-    fn get_cached(&self, key: &str) -> Option<CacheVal> {
-        let mut g = self.cache.lock().unwrap();
+    pub(super) fn get_cached(&self, key: &str) -> Option<CacheVal> {
+        let mut g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(it) = g.get(key) {
             if it.at.elapsed() <= it.ttl {
                 return Some(it.val.clone());
@@ -459,21 +491,121 @@ impl Content {
         None
     }
 
-    fn opts(&self) -> CoreOptions {
+    pub(super) fn opts(&self) -> CoreOptions {
         self.options.read().map(|g| g.clone()).unwrap_or_default()
     }
 
     pub fn update_options(&self, next: CoreOptions) {
-        if let Ok(mut g) = self.options.write() {
-            *g = next;
+        let prev = match self.options.write() {
+            Ok(mut g) => std::mem::replace(&mut *g, next.clone()),
+            Err(_) => return,
+        };
+        let evict_reviews = prev.effective_series_reviews_base_url()
+            != next.effective_series_reviews_base_url()
+            || prev.effective_series_reviews_cache_ttl_secs()
+                != next.effective_series_reviews_cache_ttl_secs();
+        let evict_related = prev.effective_related_works_cache_ttl_secs()
+            != next.effective_related_works_cache_ttl_secs();
+        let evict_detail =
+            prev.effective_detail_cache_ttl_secs() != next.effective_detail_cache_ttl_secs();
+        let evict_feed =
+            prev.effective_feed_cache_ttl_secs() != next.effective_feed_cache_ttl_secs();
+        let evict_channels =
+            prev.effective_channels_cache_ttl_secs() != next.effective_channels_cache_ttl_secs();
+        let evict_discovery =
+            prev.effective_discovery_cache_ttl_secs() != next.effective_discovery_cache_ttl_secs();
+        let evict_celebrity =
+            prev.effective_celebrity_cache_ttl_secs() != next.effective_celebrity_cache_ttl_secs();
+        let evict_book_dir = prev.effective_book_directory_cache_ttl_secs()
+            != next.effective_book_directory_cache_ttl_secs();
+        if evict_reviews
+            || evict_related
+            || evict_detail
+            || evict_feed
+            || evict_channels
+            || evict_discovery
+            || evict_celebrity
+            || evict_book_dir
+        {
+            let mut g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            g.retain(|k, _| {
+                if evict_reviews
+                    && (k.starts_with("series_reviews:")
+                        || k.starts_with("series_reviews_app:")
+                        || k.starts_with("series_review_replies:")
+                        || k.starts_with("series_reviews_web_empty:")
+                        || k.starts_with("series_review_replies_web_empty:"))
+                {
+                    return false;
+                }
+                if evict_related
+                    && (k.starts_with("related_works:") || k.starts_with("book_info:"))
+                {
+                    return false;
+                }
+                if evict_detail
+                    && (k.starts_with("detail:")
+                        || k.starts_with("celeb_list:")
+                        || k.starts_with("celeb_home:")
+                        || k.starts_with("celeb_works:")
+                        || k.starts_with("seasons:")
+                        || k.starts_with("seasons_quick:"))
+                {
+                    return false;
+                }
+                if evict_feed && k.starts_with("rank:") {
+                    return false;
+                }
+                if evict_channels && k.starts_with("feedch:") {
+                    return false;
+                }
+                if evict_discovery
+                    && (k.starts_with("ext:search_")
+                        || k.starts_with("ext:cat_daily_rank:")
+                        || k.starts_with("ext:user_preferences:"))
+                {
+                    return false;
+                }
+                if evict_celebrity
+                    && (k.starts_with("ext:celebrity_list:")
+                        || k.starts_with("ext:user_profile:")
+                        || k.starts_with("ext:user_basic_info:"))
+                {
+                    return false;
+                }
+                if evict_book_dir
+                    && (k.starts_with("ext:book_dir:")
+                        || k.starts_with("ext:book_multi_detail:")
+                        || k.starts_with("ext:book_extra:")
+                        || k.starts_with("ext:detail_rank:")
+                        || k.starts_with("ext:video_rec_books:"))
+                {
+                    return false;
+                }
+                true
+            });
+        }
+        if prev.effective_suggest_cache_ttl_secs() != next.effective_suggest_cache_ttl_secs()
+            || prev.suggest_mode != next.suggest_mode
+        {
+            self.suggest_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+        }
+        if prev.effective_danmaku_cache_ttl_secs() != next.effective_danmaku_cache_ttl_secs() {
+            self.danmaku_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
         }
     }
 
-    fn put_cached(&self, key: String, val: CacheVal, ttl: Duration) {
+    pub(super) fn put_cached(&self, key: String, val: CacheVal, ttl: Duration) {
         if ttl.is_zero() {
             return;
         }
-        let mut g = self.cache.lock().unwrap();
+        let mut g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         if g.len() > 1500 {
             g.retain(|_, v| v.at.elapsed() <= v.ttl);
             if g.len() > 1500 {
@@ -492,7 +624,7 @@ impl Content {
 
     pub fn forget_play(&self, vid: &str) {
         let suffix = format!("|{vid}");
-        let mut g = self.cache.lock().unwrap();
+        let mut g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         g.retain(|k, _| !(k.starts_with("play|") && k.ends_with(&suffix)));
     }
 
@@ -1689,13 +1821,13 @@ impl Content {
         };
         let opts = self.opts();
         let ttl_secs = opts.effective_series_reviews_cache_ttl_secs();
-        let cache_key = format!("series_reviews:{id}:{offset}:{count}");
+        let base = opts.effective_series_reviews_base_url();
+        let cache_key = format!("series_reviews:{base}:{id}:{offset}:{count}");
         if ttl_secs > 0 {
             if let Some(CacheVal::Json(v)) = self.get_cached(&cache_key) {
                 return Ok(v);
             }
         }
-        let base = opts.effective_series_reviews_base_url();
         let url = format!("{base}{WEB_REVIEWS_PATH}");
         let offset_s = offset.to_string();
         let count_s = count.to_string();
@@ -1850,24 +1982,48 @@ impl Content {
                 self.series_reviews_app(cookie, series_id, offset, count)
                     .await
             }
-            SeriesReviewsMode::Auto => match self.series_reviews(series_id, offset, count).await {
-                Ok(v) if !v["items"].as_array().map(|a| a.is_empty()).unwrap_or(true) => Ok(v),
-                Ok(web_empty) => match self
-                    .series_reviews_app(cookie, series_id, offset, count)
-                    .await
-                {
-                    Ok(app_v)
-                        if !app_v["items"].as_array().map(|a| a.is_empty()).unwrap_or(true) =>
+            SeriesReviewsMode::Auto => {
+                let sid_t = series_id.trim();
+                let sticky_key = format!(
+                    "series_reviews_web_empty:{}:{sid_t}",
+                    self.opts().effective_series_reviews_base_url()
+                );
+                if offset > 0 && self.get_cached(&sticky_key).is_some() {
+                    return self
+                        .series_reviews_app(cookie, series_id, offset, count)
+                        .await;
+                }
+                match self.series_reviews(series_id, offset, count).await {
+                    Ok(v) if !v["items"].as_array().map(|a| a.is_empty()).unwrap_or(true) => {
+                        if offset == 0 {
+                            self.invalidate_cache_keys(&[sticky_key]);
+                        }
+                        Ok(v)
+                    }
+                    Ok(web_empty) if offset == 0 => match self
+                        .series_reviews_app(cookie, series_id, offset, count)
+                        .await
                     {
                         Ok(app_v)
-                    }
-                    _ => Ok(web_empty),
-                },
-                Err(web_err) => self
-                    .series_reviews_app(cookie, series_id, offset, count)
-                    .await
-                    .map_err(|_| web_err),
-            },
+                            if !app_v["items"].as_array().map(|a| a.is_empty()).unwrap_or(true) =>
+                        {
+                            let ttl = self.opts().effective_series_reviews_cache_ttl_secs().max(60);
+                            self.put_cached(
+                                sticky_key,
+                                CacheVal::Json(Value::Bool(true)),
+                                Duration::from_secs(ttl),
+                            );
+                            Ok(app_v)
+                        }
+                        _ => Ok(web_empty),
+                    },
+                    Ok(web_empty) => Ok(web_empty),
+                    Err(web_err) => self
+                        .series_reviews_app(cookie, series_id, offset, count)
+                        .await
+                        .map_err(|_| web_err),
+                }
+            }
         }
     }
 
@@ -1893,13 +2049,13 @@ impl Content {
         };
         let opts = self.opts();
         let ttl_secs = opts.effective_series_reviews_cache_ttl_secs();
-        let cache_key = format!("series_review_replies:{id}:{offset}:{count}");
+        let base = opts.effective_series_reviews_base_url();
+        let cache_key = format!("series_review_replies:{base}:{id}:{offset}:{count}");
         if ttl_secs > 0 {
             if let Some(CacheVal::Json(v)) = self.get_cached(&cache_key) {
                 return Ok(v);
             }
         }
-        let base = opts.effective_series_reviews_base_url();
         let url = format!("{base}{WEB_REVIEW_REPLIES_PATH}");
         let offset_s = offset.to_string();
         let count_s = count.to_string();
@@ -1973,36 +2129,74 @@ impl Content {
         mode_override: Option<SeriesReviewsMode>,
     ) -> Result<Value, String> {
         let mode = mode_override.unwrap_or(self.opts().series_reviews_mode);
+        let app_cursor = if cursor.trim().is_empty() && offset > 0 {
+            offset.to_string()
+        } else {
+            cursor.to_string()
+        };
         match mode {
             SeriesReviewsMode::Web => {
                 self.series_review_replies(comment_id, offset, count).await
             }
             SeriesReviewsMode::App => {
                 let mut res = self
-                    .comment_replies(cookie, series_id, "", comment_id, cursor)
+                    .comment_replies(cookie, series_id, "", comment_id, &app_cursor)
                     .await?;
                 res["source"] = Value::String("app".into());
                 Ok(res)
             }
             SeriesReviewsMode::Auto => {
+                let cursor_t = cursor.trim();
+                // 非纯数字的不透明游标来自 App 分支，直接路由回 App 避免翻页回跳到 Web 第 0 页。
+                if !cursor_t.is_empty() && !is_digits(cursor_t) {
+                    let mut res = self
+                        .comment_replies(cookie, series_id, "", comment_id, &app_cursor)
+                        .await?;
+                    res["source"] = Value::String("app".into());
+                    return Ok(res);
+                }
+                let cid_t = comment_id.trim();
+                let sticky_key = format!(
+                    "series_review_replies_web_empty:{}:{cid_t}",
+                    self.opts().effective_series_reviews_base_url()
+                );
+                if offset > 0 && self.get_cached(&sticky_key).is_some() {
+                    let mut res = self
+                        .comment_replies(cookie, series_id, "", comment_id, &app_cursor)
+                        .await?;
+                    res["source"] = Value::String("app".into());
+                    return Ok(res);
+                }
                 match self.series_review_replies(comment_id, offset, count).await {
-                    Ok(v) if !v["items"].as_array().map(|a| a.is_empty()).unwrap_or(true) => Ok(v),
-                    Ok(web_empty) => {
+                    Ok(v) if !v["items"].as_array().map(|a| a.is_empty()).unwrap_or(true) => {
+                        if offset == 0 && cursor_t.is_empty() {
+                            self.invalidate_cache_keys(&[sticky_key]);
+                        }
+                        Ok(v)
+                    }
+                    Ok(web_empty) if offset == 0 && cursor_t.is_empty() => {
                         match self
-                            .comment_replies(cookie, series_id, "", comment_id, cursor)
+                            .comment_replies(cookie, series_id, "", comment_id, &app_cursor)
                             .await
                         {
                             Ok(mut app_v)
                                 if !app_v["items"].as_array().map(|a| a.is_empty()).unwrap_or(true) =>
                             {
+                                let ttl = self.opts().effective_series_reviews_cache_ttl_secs().max(60);
+                                self.put_cached(
+                                    sticky_key,
+                                    CacheVal::Json(Value::Bool(true)),
+                                    Duration::from_secs(ttl),
+                                );
                                 app_v["source"] = Value::String("app".into());
                                 Ok(app_v)
                             }
                             _ => Ok(web_empty),
                         }
                     }
+                    Ok(web_empty) => Ok(web_empty),
                     Err(web_err) => match self
-                        .comment_replies(cookie, series_id, "", comment_id, cursor)
+                        .comment_replies(cookie, series_id, "", comment_id, &app_cursor)
                         .await
                     {
                         Ok(mut app_v) => {
@@ -6353,6 +6547,62 @@ mod series_reviews_tests {
     fn render_web_review_reply_skips_empty_id_or_text() {
         assert!(render_web_review_reply(&serde_json::json!({ "id": "1", "content": " " })).is_none());
         assert!(render_web_review_reply(&serde_json::json!({ "id": "", "content": "hi" })).is_none());
+    }
+
+    #[test]
+    fn update_options_evicts_affected_caches() {
+        let dir = std::env::temp_dir().join(format!("lvguo-opt-cache-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let http = build_http_client(5);
+        let config = default_playback_config();
+        let devices = Arc::new(DeviceStore::new_with_profile(
+            &dir,
+            http.clone(),
+            config.device_profile.clone(),
+        ));
+        let content = Content::new_with_config(http, devices, config);
+        let ttl = Duration::from_secs(600);
+        content.put_cached(
+            "series_reviews:https://a.example:1:0:20".into(),
+            CacheVal::Json(serde_json::json!({ "ok": 1 })),
+            ttl,
+        );
+        content.put_cached(
+            "series_review_replies:https://a.example:2:0:20".into(),
+            CacheVal::Json(serde_json::json!({ "ok": 2 })),
+            ttl,
+        );
+        content.put_cached(
+            "related_works:123".into(),
+            CacheVal::Json(serde_json::json!({ "ok": 3 })),
+            ttl,
+        );
+        content.put_cached(
+            "book_info:123".into(),
+            CacheVal::Json(serde_json::json!({ "ok": 4 })),
+            ttl,
+        );
+
+        // Changing seriesReviewsBaseUrl evicts review caches but leaves related/book_info intact.
+        let mut opts = CoreOptions {
+            series_reviews_base_url: Some("https://b.example".into()),
+            ..Default::default()
+        };
+        content.update_options(opts.clone());
+        assert!(content.get_cached("series_reviews:https://a.example:1:0:20").is_none());
+        assert!(content.get_cached("series_review_replies:https://a.example:2:0:20").is_none());
+        assert!(content.get_cached("related_works:123").is_some());
+        assert!(content.get_cached("book_info:123").is_some());
+
+        // Setting relatedWorksCacheTtlSecs to 0 evicts related_works and book_info; re-enabling does not resurrect them.
+        opts.related_works_cache_ttl_secs = Some(0);
+        content.update_options(opts.clone());
+        assert!(content.get_cached("related_works:123").is_none());
+        assert!(content.get_cached("book_info:123").is_none());
+        opts.related_works_cache_ttl_secs = Some(600);
+        content.update_options(opts);
+        assert!(content.get_cached("related_works:123").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

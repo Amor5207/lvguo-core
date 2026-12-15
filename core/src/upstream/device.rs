@@ -75,6 +75,30 @@ pub fn build_http_client_with_proxy(timeout_secs: u64, proxy_url: Option<&str>) 
     builder.build().expect("upstream reqwest client")
 }
 
+/// 专用于更新检查与安装包下载的 HTTP 客户端：继承代理与 FastDNS 配置，并对每一跳 3xx 重定向做公网地址 SSRF 校验。
+pub fn build_safe_update_http_client(timeout_secs: u64, proxy_url: Option<&str>) -> Client {
+    let mut builder = Client::builder()
+        .dns_resolver(crate::fast_dns::resolver())
+        .timeout(Duration::from_secs(timeout_secs))
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 {
+                return attempt.error("重定向次数过多");
+            }
+            if !crate::config::is_safe_public_http_url(attempt.url().as_str()) {
+                return attempt.error("重定向目标不是合法的公网 http/https 地址");
+            }
+            attempt.follow()
+        }))
+        .pool_max_idle_per_host(8);
+    if let Some(raw) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(proxy) = reqwest::Proxy::all(raw) {
+            builder = builder.proxy(proxy);
+        }
+    }
+    builder.build().expect("updater reqwest client")
+}
+
 pub async fn do_request(
     client: &Client,
     method: &str,

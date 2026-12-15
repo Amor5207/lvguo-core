@@ -16,8 +16,10 @@ final class UpdateDownloader {
     interface Progress { void on(long done, long total); }
 
     private volatile boolean cancelled;
+    private volatile String lastError;
     void cancel() { cancelled = true; }
     boolean isCancelled() { return cancelled; }
+    String lastError() { return lastError; }
 
     static File dir(Context c) {
         File d = new File(c.getCacheDir(), "updates");
@@ -37,15 +39,30 @@ final class UpdateDownloader {
                 try {
                     fetch(info, part, p);
                     if (cancelled) return null;
-                    if (part.length() == info.size && verify(part, info) && part.renameTo(out)) return out;
+                    if (part.length() == info.size && verify(part, info) && part.renameTo(out)) {
+                        lastError = null;
+                        return out;
+                    }
+                    lastError = "安装包校验失败";
                     //noinspection ResultOfMethodCallIgnored
                     part.delete();   // 大小或校验不对：丢弃重来
                 } catch (Exception e) {
+                    lastError = summarizeError(e);
                     sleep(1500L * (attempt + 1));
                 }
             }
-        } catch (Throwable ignored) { }
+        } catch (Throwable e) {
+            lastError = summarizeError(e);
+        }
         return null;
+    }
+
+    private static String summarizeError(Throwable e) {
+        if (e instanceof java.net.SocketTimeoutException) return "网络超时";
+        if (e instanceof java.net.UnknownHostException) return "域名解析失败";
+        if (e instanceof javax.net.ssl.SSLException) return "证书校验失败";
+        String m = e == null ? null : e.getMessage();
+        return (m != null && !m.trim().isEmpty()) ? m.trim() : "网络异常";
     }
 
     private void fetch(UpdateInfo info, File part, Progress p) throws Exception {
@@ -53,18 +70,44 @@ final class UpdateDownloader {
         if (have == info.size && info.size > 0) return;
         if (have > info.size) { //noinspection ResultOfMethodCallIgnored
             part.delete(); have = 0; }
-        HttpURLConnection h = (HttpURLConnection) new URL(info.url).openConnection();
-        try {
+        String targetUrl = info.url;
+        HttpURLConnection h = null;
+        int code = 0;
+        for (int hops = 0; hops < 4; hops++) {
+            h = (HttpURLConnection) new URL(targetUrl).openConnection();
             UpdateTls.apply(h);
+            h.setInstanceFollowRedirects(true);
             h.setConnectTimeout(UpdateConfig.CONNECT_TIMEOUT_MS);
             h.setReadTimeout(UpdateConfig.READ_TIMEOUT_MS);
             h.setRequestProperty("User-Agent", UpdateChecker.userAgent());
             if (have > 0) h.setRequestProperty("Range", "bytes=" + have + "-");
-            int code = h.getResponseCode();
+            code = h.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = h.getHeaderField("Location");
+                h.disconnect();
+                h = null;
+                if (loc == null || loc.trim().isEmpty()) throw new java.io.IOException("HTTP " + code);
+                targetUrl = new URL(new URL(targetUrl), loc.trim()).toString();
+                continue;
+            }
+            break;
+        }
+        if (h == null) throw new java.io.IOException("重定向次数过多");
+        try {
             if (code == 416) { //noinspection ResultOfMethodCallIgnored
                 part.delete(); throw new java.io.IOException("HTTP 416"); }
-            if (code == 200) have = 0;                       // 服务器不支持续传：从头来
-            else if (code != 206) throw new java.io.IOException("HTTP " + code);
+            if (code == 206 && have > 0) {
+                String cr = h.getHeaderField("Content-Range");
+                if (cr == null || !cr.startsWith("bytes " + have + "-")) {
+                    //noinspection ResultOfMethodCallIgnored
+                    part.delete();
+                    throw new java.io.IOException("Content-Range 不匹配");
+                }
+            } else if (code == 200) {
+                have = 0;                                    // 服务器不支持续传：从头来
+            } else if (code != 206) {
+                throw new java.io.IOException("HTTP " + code);
+            }
             try (InputStream in = h.getInputStream(); RandomAccessFile f = new RandomAccessFile(part, "rw")) {
                 f.setLength(have);
                 f.seek(have);

@@ -43,8 +43,17 @@ public final class UpdateFileProvider extends ContentProvider {
     @Override public Cursor query(Uri uri, String[] projection, String sel, String[] args, String sort) {
         try {
             File f = resolve(uri);
-            MatrixCursor c = new MatrixCursor(new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE});
-            c.addRow(new Object[]{f.getName(), f.length()});
+            String[] cols = (projection != null && projection.length > 0)
+                    ? projection
+                    : new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE};
+            Object[] vals = new Object[cols.length];
+            for (int i = 0; i < cols.length; i++) {
+                if (OpenableColumns.DISPLAY_NAME.equals(cols[i])) vals[i] = f.getName();
+                else if (OpenableColumns.SIZE.equals(cols[i])) vals[i] = f.length();
+                else vals[i] = null;
+            }
+            MatrixCursor c = new MatrixCursor(cols, 1);
+            c.addRow(vals);
             return c;
         } catch (FileNotFoundException e) { return null; }
     }
