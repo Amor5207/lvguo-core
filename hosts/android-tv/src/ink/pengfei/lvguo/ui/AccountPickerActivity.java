@@ -123,7 +123,7 @@ public class AccountPickerActivity extends Activity {
         title.setGravity(Gravity.CENTER);
         stage.addView(title, Ui.lp(-2, -2));
 
-        subtitleView = Ui.text(this, "选择已保存的红果账号即可免密进入，观看历史与收藏按账号独立", 13.5f, Ui.TEXT_3, false);
+        subtitleView = Ui.text(this, "选择已保存账号免密进入，或选择游客模式；观看历史与收藏按账号独立", 13.5f, Ui.TEXT_3, false);
         subtitleView.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams subLp = Ui.lp(-2, -2);
         subLp.topMargin = Ui.dp(this, 10);
@@ -222,14 +222,20 @@ public class AccountPickerActivity extends Activity {
 
         String activeId = Session.activeAccountId();
         boolean loggedIn = Session.loggedIn();
+        boolean guestActive = !loggedIn;
         View initialFocus = null;
+
+        View guestTile = buildGuestTile(guestActive);
+        cardsRow.addView(guestTile, Ui.lp(Ui.dp(this, 164), Ui.dp(this, 210)));
+        tileViews.add(guestTile);
+        if (guestActive) initialFocus = guestTile;
 
         for (int i = 0; i < accounts.size(); i++) {
             Session.SavedAccount acct = accounts.get(i);
             boolean isActive = loggedIn && (acct.active || (!activeId.isEmpty() && activeId.equals(acct.id)));
             View tile = buildAccountTile(acct, isActive, i);
             LinearLayout.LayoutParams lp = Ui.lp(Ui.dp(this, 164), Ui.dp(this, 210));
-            if (i > 0) lp.leftMargin = Ui.dp(this, 18);
+            lp.leftMargin = Ui.dp(this, 18);
             cardsRow.addView(tile, lp);
             tileViews.add(tile);
             if (isActive || initialFocus == null) initialFocus = tile;
@@ -237,7 +243,7 @@ public class AccountPickerActivity extends Activity {
 
         View addTile = buildAddTile();
         LinearLayout.LayoutParams addLp = Ui.lp(Ui.dp(this, 164), Ui.dp(this, 210));
-        if (!tileViews.isEmpty()) addLp.leftMargin = Ui.dp(this, 18);
+        addLp.leftMargin = Ui.dp(this, 18);
         cardsRow.addView(addTile, addLp);
         tileViews.add(addTile);
         if (initialFocus == null) initialFocus = addTile;
@@ -248,6 +254,53 @@ public class AccountPickerActivity extends Activity {
         cardsRow.post(() -> {
             if (targetFocus != null) targetFocus.requestFocus();
         });
+    }
+
+    private View buildGuestTile(boolean isActive) {
+        LinearLayout card = Ui.column(this);
+        card.setId(View.generateViewId());
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setFocusable(true);
+        card.setClickable(true);
+        if (Build.VERSION.SDK_INT >= 26) card.setDefaultFocusHighlightEnabled(false);
+        Ui.padding(card, 14, 24, 14, 18);
+
+        RoundFrame avatarBox = new RoundFrame(this, 44);
+        avatarBox.setBackground(Ui.round(this, Ui.FILL_2, 44));
+        IconView guestIcon = new IconView(this, IconView.USER, 36);
+        guestIcon.setColor(Ui.TEXT_2);
+        avatarBox.addView(guestIcon, new FrameLayout.LayoutParams(Ui.dp(this, 36), Ui.dp(this, 36), Gravity.CENTER));
+        card.addView(avatarBox, Ui.lp(Ui.dp(this, 88), Ui.dp(this, 88)));
+
+        TextView nameTv = Ui.text(this, "游客", 16.5f, Ui.TEXT, true);
+        nameTv.setSingleLine(true);
+        nameTv.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams nlp = Ui.lp(-1, -2);
+        nlp.topMargin = Ui.dp(this, 16);
+        card.addView(nameTv, nlp);
+
+        String statusStr = isActive ? "● 当前使用" : "数据仅保存在本机";
+        TextView statusTv = Ui.text(this, statusStr, 12, isActive ? Ui.ACCENT_TEXT : Ui.TEXT_3, isActive);
+        statusTv.setSingleLine(true);
+        statusTv.setEllipsize(TextUtils.TruncateAt.END);
+        statusTv.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams slp = Ui.lp(-1, -2);
+        slp.topMargin = Ui.dp(this, 6);
+        card.addView(statusTv, slp);
+
+        paintCard(card, false, isActive);
+        card.setOnFocusChangeListener((v, has) -> {
+            paintCard(card, has, isActive);
+            animateTileFocus(card, has);
+            if (has) {
+                focusedAccount = null;
+                lastFocusedCard = card;
+                removeBtn.setVisibility(View.INVISIBLE);
+                scrollCardIntoView(card);
+            }
+        });
+        card.setOnClickListener(v -> onSelectGuest());
+        return card;
     }
 
     private View buildAccountTile(Session.SavedAccount acct, boolean isActive, int index) {
@@ -404,7 +457,7 @@ public class AccountPickerActivity extends Activity {
             cur.setNextFocusLeftId(i > 0 ? tileViews.get(i - 1).getId() : cur.getId());
             cur.setNextFocusRightId(i + 1 < n ? tileViews.get(i + 1).getId() : cur.getId());
             cur.setNextFocusUpId(backBtn.getId());
-            boolean isAccountCard = i < accounts.size();
+            boolean isAccountCard = i >= 1 && i <= accounts.size();
             cur.setNextFocusDownId(isAccountCard ? removeBtn.getId() : cur.getId());
         }
         if (initialFocus != null) {
@@ -413,6 +466,31 @@ public class AccountPickerActivity extends Activity {
         backBtn.setNextFocusLeftId(backBtn.getId());
         backBtn.setNextFocusRightId(backBtn.getId());
         backBtn.setNextFocusUpId(backBtn.getId());
+    }
+
+    private void onSelectGuest() {
+        if (switching) return;
+        // 只有真正处在 Core 的 guest 槽位才算已在游客；未登录的 default 仍需切到 guest
+        if (Session.isGuest()) {
+            finish();
+            return;
+        }
+        switching = true;
+        Toast.makeText(this, "正在切换至游客…", Toast.LENGTH_SHORT).show();
+        App.io().execute(() -> {
+            boolean ok = Session.switchAccount(Session.GUEST_ACCOUNT_ID);
+            runOnUiThread(() -> {
+                switching = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (!ok) {
+                    Toast.makeText(this, "切换游客失败，请重试", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                Toast.makeText(this, "已切换至游客", Toast.LENGTH_SHORT).show();
+                setResult(RESULT_OK);
+                finish();
+            });
+        });
     }
 
     private void onSelectAccount(Session.SavedAccount target, boolean isActive) {
