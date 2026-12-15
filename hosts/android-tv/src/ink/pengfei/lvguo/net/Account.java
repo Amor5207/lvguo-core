@@ -139,6 +139,56 @@ public final class Account {
                 .put("add", add));
     }
 
+    /** 在待上线预约列表里按剧集编号查条目；未预约或未登录返回 null。 */
+    public static Entry upcomingReservation(String seriesId) throws Exception {
+        if (seriesId == null || seriesId.isEmpty()) return null;
+        for (Entry e : reservations(false).items) {
+            if (seriesId.equals(e.seriesId)) return e;
+        }
+        return null;
+    }
+
+    /** 预约条目的上线日期文案（如「1月18日上线」）；没有明确日期返回空串。 */
+    public static String publishDateLabel(Entry entry) {
+        if (entry == null) return "";
+        String pub = entry.publishText == null ? "" : entry.publishText.trim().replaceAll("\\s+", " ");
+        if (pub.matches(".*\\d.*")) return spaceDateText(pub.replace(" 上线", "上线"));
+        if (entry.time > 0) {
+            long ms = entry.time > 10_000_000_000L ? entry.time : entry.time * 1000L;
+            java.util.Calendar c = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("GMT+8"));
+            c.setTimeInMillis(ms);
+            java.util.Calendar now = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("GMT+8"));
+            String md = (c.get(java.util.Calendar.MONTH) + 1) + "月" + c.get(java.util.Calendar.DAY_OF_MONTH) + "日";
+            String label = c.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR) ? md : c.get(java.util.Calendar.YEAR) + "年" + md;
+            return spaceDateText(label + "上线");
+        }
+        return "";
+    }
+
+    /** 日期里的数字与中文之间加空格（如「1 月 18 日上线」「10:00 上线」）。 */
+    private static String spaceDateText(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().replaceAll("\\s+", " ");
+        s = s.replaceAll("([0-9])([\\u4e00-\\u9fff])", "$1 $2");
+        s = s.replaceAll("([\\u4e00-\\u9fff])([0-9])", "$1 $2");
+        return s;
+    }
+
+    /** 预约成功后回读上线日期文案；列表刷新略有延迟时重试一次，拿不到返回空串。 */
+    public static String upcomingDateLabel(String seriesId) {
+        if (seriesId == null || seriesId.isEmpty()) return "";
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                String label = publishDateLabel(upcomingReservation(seriesId));
+                if (!label.isEmpty()) return label;
+            } catch (Exception ignored) {}
+            if (attempt == 0) {
+                try { Thread.sleep(350); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+            }
+        }
+        return "";
+    }
+
     private static List<Entry> parseEntries(JSONArray arr) {
         List<Entry> out = new ArrayList<>();
         if (arr == null) return out;
