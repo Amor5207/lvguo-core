@@ -566,6 +566,27 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         }
     }
 
+    /**
+     * 焦点已在页面/覆盖层最顶部、上方没有可聚焦控件时，按上键把所在纵向滚动区滚回顶部，
+     * 避免「全部历史/全部收藏/全部预约」等列表页头部标题被滚出屏幕后回不来。
+     */
+    private boolean scrollEnclosingScrollToTop(View focused, int direction) {
+        if (focused == null || direction != View.FOCUS_UP) return false;
+        View cur = focused;
+        while (cur != null && cur != mRoot) {
+            if (cur instanceof android.widget.ScrollView) {
+                android.widget.ScrollView sv = (android.widget.ScrollView) cur;
+                if (sv.getScrollY() > 0) {
+                    sv.smoothScrollTo(0, 0);
+                    return true;
+                }
+                return false;
+            }
+            cur = cur.getParent() instanceof View ? (View) cur.getParent() : null;
+        }
+        return false;
+    }
+
     private static boolean isDescendant(View parent, View child) {
         if (parent == null || child == null) return false;
         View cur = child;
@@ -847,7 +868,10 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         if (isOverlayOpen()) {
             View next = focused == null ? null : android.view.FocusFinder.getInstance()
                     .findNextFocus(mOverlay, focused, direction);
-            if (next == null || !isDescendant(mOverlay, next)) return true;
+            if (next == null || !isDescendant(mOverlay, next)) {
+                scrollEnclosingScrollToTop(focused, direction);
+                return true;
+            }
             next.requestFocus(direction); return true;
         }
         if (isDescendant(mRail, focused)) {
@@ -889,6 +913,7 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
                 next.requestFocus(direction); return true;
             }
             if (direction == View.FOCUS_LEFT) focusNav(mCur);
+            else scrollEnclosingScrollToTop(focused, direction);
             return true;
         }
         return super.dispatchKeyEvent(event);
