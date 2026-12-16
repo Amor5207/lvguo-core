@@ -793,6 +793,17 @@ public class DetailPage extends Page {
                 ? shelfProgress : history;
     }
 
+    private static String formatCollect(long n) {
+        if (n <= 0) return "";
+        if (n >= 100_000_000L) return Math.max(1, Math.round(n / 100_000_000.0)) + " 亿";
+        if (n >= 10_000L) {
+            long wan = Math.round(n / 10_000.0);
+            if (wan >= 10_000L) return "1 亿";
+            return wan + " 万";
+        }
+        return String.valueOf(n);
+    }
+
     // ------------------------------------------------------------ 渲染：完整模式
 
     private void render() {
@@ -886,6 +897,11 @@ public class DetailPage extends Page {
         if (mDetail.heatText != null && !mDetail.heatText.isEmpty()) {
             if (meta.length() > 0) meta.append("   ·   ");
             meta.append("热度 ").append(mDetail.heatText);
+        }
+        String collect = formatCollect(mDetail.collectCount);
+        if (!collect.isEmpty()) {
+            if (meta.length() > 0) meta.append("   ·   ");
+            meta.append("收藏 ").append(collect);
         }
         if (mDetail.payType == 0) {
             if (meta.length() > 0) meta.append("   ·   ");
