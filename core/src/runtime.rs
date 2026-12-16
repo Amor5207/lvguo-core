@@ -5,7 +5,7 @@
 //!   避免多套独立线程池叠加导致额外线程栈内存消耗与调度上下文切换；
 //! - 所有业务动作均通过统一 `dispatch(action, params)` 异步并发执行，C-ABI、JNI 与内嵌 HTTP 共用同一条代码路径。
 
-use crate::accounts::AccountVault;
+use crate::accounts::{AccountVault, GUEST_ACCOUNT_ID};
 use crate::config::{
     default_playback_config, CoreInitConfig, CoreOptions, SeriesReviewsMode, SuggestMode,
     UpdateChannelMode,
@@ -898,7 +898,7 @@ impl AppCore {
         if !acct.user.logged_in() {
             return Ok(json!({
                 "loggedIn": false,
-                "accountId": "",
+                "accountId": if slot_id == GUEST_ACCOUNT_ID { GUEST_ACCOUNT_ID } else { "" },
                 "accountsCount": vault.list_json()["accounts"].as_array().map(|a| a.len()).unwrap_or(0),
             }));
         }
@@ -1160,6 +1160,9 @@ impl AppCore {
         slot_id: &str,
         acct: &Arc<Account>,
     ) -> Result<Value, String> {
+        if slot_id == GUEST_ACCOUNT_ID {
+            return Ok(json!({ "ok": true, "accounts": vault.list_json()["accounts"] }));
+        }
         if acct.user.logged_in() {
             acct.flush_dirty_progress().await;
             acct.logout_remote().await;
