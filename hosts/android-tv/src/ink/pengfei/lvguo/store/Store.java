@@ -17,9 +17,40 @@ public final class Store {
     // 收藏 / 历史都与云端同步，不再做本地条数上限（旧的 200 / 300 条限制只在纯本地存储时需要）
     public static final int HISTORY_LIMIT=100000, FAVORITE_LIMIT=100000;
     private static void trim(JSONArray rows,int limit){while(rows.length()>limit)rows.remove(0);}
+    private static boolean isKnownStatus(String s) {
+        return "ongoing".equals(s) || "finished".equals(s) || "upcoming".equals(s);
+    }
+    private static boolean neverCompletedStatus(String status) {
+        return "ongoing".equals(status) || "upcoming".equals(status);
+    }
+    /** 读取本地记录/详情缓存里的已知连载状态，取不到返回 "unknown"。 */
+    public static synchronized String knownSerialStatus(String id, JSONObject row) {
+        if (id == null || id.isEmpty()) return "unknown";
+        if (row != null) {
+            String s = row.optString("serial_status", "");
+            if (isKnownStatus(s)) return s;
+        }
+        ink.pengfei.lvguo.net.Repo.Detail detail = ink.pengfei.lvguo.net.Repo.cachedDetail(id);
+        if (detail != null && isKnownStatus(detail.serialStatus)) return detail.serialStatus;
+        return "unknown";
+    }
+    private static String itemSerialStatus(Item item) {
+        if (item == null) return "unknown";
+        if (isKnownStatus(item.serialStatus)) return item.serialStatus;
+        return knownSerialStatus(item.seriesId, null);
+    }
+    /** 云端整表合并时保留本地记录里的连载状态。 */
+    private static void carrySerialStatus(JSONObject target, JSONObject before) throws Exception {
+        if (before == null || !before.has("serial_status")) return;
+        String st = before.optString("serial_status", "");
+        if (!isKnownStatus(st)) return;
+        target.put("serial_status", st);
+        if (neverCompletedStatus(st)) target.remove("completed_total");
+    }
     public static synchronized boolean completed(String id){
         for(String key:new String[]{"fav","history"}){JSONArray rows=arr(key);for(int i=0;i<rows.length();i++){
             JSONObject row=rows.optJSONObject(i);if(row!=null && id.equals(row.optString("id")) && row.optInt("completed_total")>0){
+                if(neverCompletedStatus(knownSerialStatus(id,row)))continue;
                 ink.pengfei.lvguo.net.Repo.Detail detail=ink.pengfei.lvguo.net.Repo.cachedDetail(id);
                 if(detail==null || detail.episodes.size()<=row.optInt("completed_total"))return true;
             }
@@ -31,6 +62,7 @@ public final class Store {
         for(String key:new String[]{"fav","history"}){JSONArray rows=arr(key);for(int i=0;i<rows.length();i++){
             JSONObject row=rows.optJSONObject(i);if(row==null || row.optInt("completed_total")<=0)continue;
             String id=row.optString("id");if(out.contains(id))continue;
+            if(neverCompletedStatus(knownSerialStatus(id,row)))continue;
             ink.pengfei.lvguo.net.Repo.Detail detail=ink.pengfei.lvguo.net.Repo.cachedDetail(id);
             if(detail==null || detail.episodes.size()<=row.optInt("completed_total"))out.add(id);
         }}return out;
@@ -39,6 +71,7 @@ public final class Store {
 
     public static synchronized boolean isCompleted(Item item) {
         if (item == null || item.seriesId == null || item.seriesId.isEmpty()) return false;
+        if (neverCompletedStatus(itemSerialStatus(item))) return false;
         if (completed(item.seriesId)) return true;
         int total = item.episodeCount;
         if (total <= 0) {
@@ -54,6 +87,7 @@ public final class Store {
         java.util.Set<String> completedIds = completedIds();
         for (Item item : history()) {
             if (completedIds.contains(item.seriesId)) { out.add(item); continue; }
+            if (neverCompletedStatus(itemSerialStatus(item))) continue;
             int total = item.episodeCount;
             if (total <= 0) {
                 ink.pengfei.lvguo.net.Repo.Detail d = ink.pengfei.lvguo.net.Repo.cachedDetail(item.seriesId);
@@ -65,6 +99,41 @@ public final class Store {
             }
         }
         return out;
+    }
+
+    /** 记录详情元信息（集数/连载状态，详情加载、播放、首页后台刷新时调用）。 */
+    public static synchronized void noteSeriesDetail(String seriesId, int total, String status) {
+        if (seriesId == null || seriesId.isEmpty()) return;
+        boolean validStatus = isKnownStatus(status);
+        boolean changed = false;
+        for (String key : new String[]{"fav", "history"}) {
+            JSONArray rows = arr(key);
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject row = rows.optJSONObject(i);
+                if (row == null || !seriesId.equals(row.optString("id"))) continue;
+                try {
+                    final int oldCount = row.optInt("count", 0);
+                    if (total > 0 && oldCount != total) {
+                        row.put("count", total);
+                        changed = true;
+                    }
+                    // 集数变多说明有新集：旧的「已看完」标记作废
+                    if (total > oldCount && row.has("completed_total")) {
+                        row.remove("completed_total");
+                        changed = true;
+                    }
+                    if (validStatus && !status.equals(row.optString("serial_status", ""))) {
+                        row.put("serial_status", status);
+                        changed = true;
+                    }
+                    if (validStatus && neverCompletedStatus(status) && row.has("completed_total")) {
+                        row.remove("completed_total");
+                        changed = true;
+                    }
+                } catch (Exception ignored) { }
+            }
+        }
+        if (changed) { flush(); notifyChanged(); }
     }
 
     public static synchronized int clearCompletedHistory() {
@@ -80,6 +149,7 @@ public final class Store {
         if(id==null || total<=0)return;
         for(String key:new String[]{"fav","history"}){JSONArray rows=arr(key);for(int i=0;i<rows.length();i++){
             JSONObject row=rows.optJSONObject(i);if(row!=null && id.equals(row.optString("id")))try{
+                if(neverCompletedStatus(knownSerialStatus(id,row)))continue;
                 row.put("completed_total",total);
                 if(row.optInt("count",0)<total)row.put("count",total);
             }catch(Exception ignored){}
@@ -101,6 +171,8 @@ public final class Store {
         public int positionMs,durationMs,episodeCount;
         /** App field player_accumulate_total_time; never substitute the current position. */
         public long watchedMs;
+        /** 已知连载状态：ongoing / finished / upcoming / unknown（空串按 unknown 处理） */
+        public String serialStatus;
     }
 
     private static final Object LOCK = new Object();
@@ -161,6 +233,7 @@ public final class Store {
                 o.put("ts", e.time > 0 ? e.time : System.currentTimeMillis());
                 if (e.episodeCount > 0) o.put("count", e.episodeCount);
                 if (before != null && before.optInt("completed_total") > 0) o.put("completed_total", before.optInt("completed_total"));
+                carrySerialStatus(o, before);
                 rows.put(o);
             } catch (Exception ignored) { }
         }
@@ -199,6 +272,7 @@ public final class Store {
                     row.put("progress_ts", before.optLong("progress_ts", 0));
                 }
                 if (before != null && before.optInt("completed_total") > 0) row.put("completed_total", before.optInt("completed_total"));
+                carrySerialStatus(row, before);
                 merged.put(e.seriesId, row);
             } catch (Exception ignored) { }
         }
@@ -367,6 +441,7 @@ public final class Store {
                 o.put("ts", e.time > 0 ? e.time : System.currentTimeMillis());
                 if (e.episodeCount > 0) o.put("count", e.episodeCount); else if (before != null && before.optInt("count") > 0) o.put("count", before.optInt("count"));
                 if (before != null && before.optInt("completed_total") > 0) o.put("completed_total", before.optInt("completed_total"));
+                carrySerialStatus(o, before);
                 merged.put(e.seriesId, o);
             } catch (Exception ignored) { }
         }
@@ -437,6 +512,7 @@ public final class Store {
             o.put("ts", System.currentTimeMillis());
             if("fav".equals(key)){
                 Item watched=watched(seriesId);
+                if(watched!=null && isKnownStatus(watched.serialStatus)) o.put("serial_status", watched.serialStatus);
                 if(watched!=null && completed(seriesId)){
                     ink.pengfei.lvguo.net.Repo.Detail detail=ink.pengfei.lvguo.net.Repo.cachedDetail(seriesId);
                     if(detail!=null)o.put("completed_total",detail.episodes.size());
@@ -639,6 +715,11 @@ public final class Store {
             keep.put("epIdx", episodeIndex);
             if (episodeCount > 0) keep.put("count", episodeCount);
             if (episodeCount > 0 && episode < episodeCount) keep.remove("completed_total");
+            String serialStatus = knownSerialStatus(seriesId, keep);
+            if (!"unknown".equals(serialStatus)) {
+                keep.put("serial_status", serialStatus);
+                if (neverCompletedStatus(serialStatus)) keep.remove("completed_total");
+            }
             if (vid != null) {
                 keep.remove("vid");
                 keep.put("vid", vid);
@@ -673,6 +754,7 @@ public final class Store {
             it.progressTime = o.optLong("progress_ts", 0);
             it.positionMs=o.optInt("pos");it.durationMs=o.optInt("dur");it.episodeCount=o.optInt("count");
             it.watchedMs=o.optLong("watched_ms", 0);
+            it.serialStatus=o.optString("serial_status", "");
             out.add(it);
         }
         return out;
@@ -737,7 +819,8 @@ public final class Store {
                     row.put("ts",System.currentTimeMillis());
                     row.put("pending_sync",true);
                     int total = row.optInt("count", 0);
-                    if (total > 0 && row.optInt("ep", 0) >= total && duration > 0 && position >= duration - 15000) {
+                    String status = knownSerialStatus(id, row);
+                    if (total > 0 && !neverCompletedStatus(status) && row.optInt("ep", 0) >= total && duration > 0 && position >= duration - 15000) {
                         row.put("completed_total", total);
                     }
                 }catch(Exception ignored){}

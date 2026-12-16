@@ -792,6 +792,8 @@ public class DetailPage extends Page {
 
     private void render() {
         if (mDetail == null) return;
+        int detailTotal = mDetail.episodes.isEmpty() ? mDetail.episodeCount : mDetail.episodes.size();
+        Store.noteSeriesDetail(mSeriesId, detailTotal, mDetail.serialStatus);
         String cover = usableCover();
         if (cover != null) {
             host.setCoverBackground(cover);detailBackdrop.showCover(cover,true);
@@ -864,7 +866,7 @@ public class DetailPage extends Page {
 
         StringBuilder meta = new StringBuilder();
         int cnt = mDetail.episodes.size();
-        if (!seasonsLoading && cnt > 0) meta.append("全 ").append(cnt).append(" 集");
+        if (!seasonsLoading && cnt > 0) meta.append(mDetail.isOngoing() ? "更新至 " : "全 ").append(cnt).append(" 集");
         if (!seasonsLoading && mDetail.seasonIndex > 0) {
             if (meta.length() > 0) meta.append("   ·   ");
             meta.append("第 ").append(mDetail.seasonIndex).append(" 季");
@@ -943,7 +945,7 @@ public class DetailPage extends Page {
         StringBuilder meta = new StringBuilder();
         int cnt = mDetail != null ? mDetail.episodes.size() : 0;
         if (cnt <= 0 && mSeries != null) cnt = mSeries.episodeCount;
-        if (cnt > 0) meta.append("全 ").append(cnt).append(" 集");
+        if (cnt > 0) meta.append(mDetail != null && mDetail.isOngoing() ? "更新至 " : "全 ").append(cnt).append(" 集");
         if (mSeries != null && mSeries.durationSec > 0) {
             int min = Math.round(mSeries.durationSec / 60f);
             if (min > 0) {
