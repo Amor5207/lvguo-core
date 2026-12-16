@@ -322,12 +322,12 @@ public class MePage extends Page {
 
     private void renderProfile() {
         boolean in = Session.loggedIn();
-        // 右上角那枚按钮：已登录=退出账号，匿名=登录
-        relabelAccountTile(in ? "退出账号" : "登录", in ? IconView.LOGOUT : IconView.USER);
+        // 右上角那枚按钮：已登录=管理账号，游客态=登录（有保存账号时进入选号页）
+        relabelAccountTile(in ? "管理账号" : "登录", IconView.USER);
         if (!in) {
-            name.setText("未登录");
+            name.setText("游客");
             letter.setText("游");
-            signature.setText("登录后同步手机红果的进度与收藏");
+            signature.setText("本机游客模式，登录后可同步红果的进度与收藏");
             meta.setVisibility(View.GONE);
             avatar.setImageDrawable(null);
             renderStats();
@@ -344,7 +344,7 @@ public class MePage extends Page {
         if (p.avatar != null && p.avatar.startsWith("http")) ImageLoader.load(p.avatar, avatar, Ui.dp(ctx, 160), Ui.dp(ctx, 160));
     }
 
-    /** 更新右上角账号按钮的图标与文字（已登录=退出账号 / 匿名=登录）。 */
+    /** 更新右上角账号按钮的图标与文字（已登录=管理账号 / 游客=登录）。 */
     private void relabelAccountTile(String label, int icon) {
         if (!(phoneButton instanceof android.view.ViewGroup)) return;
         android.view.ViewGroup g = (android.view.ViewGroup) phoneButton;
@@ -521,7 +521,7 @@ public class MePage extends Page {
             reserveRow.clear();
             reserveRow.setVisibility(View.GONE);
             if (reserveAll != null) reserveAll.setVisibility(View.GONE);
-            reserveEmpty.setText("暂无预约");
+            reserveEmpty.setText("登录后可查看预约");
             reserveEmpty.setVisibility(View.VISIBLE);
             return;
         }
@@ -628,7 +628,7 @@ public class MePage extends Page {
         host.startActivity(intent);
     }
 
-    /** 点「退出账号」后弹出的主选项：切换其他账号（进大屏选号页） vs 退出当前账号。 */
+    /** 点「管理账号」后弹出的主选项：切换账号/游客（进大屏选号页） vs 退出当前账号。 */
     private void showAccountExitDialog(List<Session.SavedAccount> saved) {
         Session.Profile p = Session.profile();
         String nick = (p.name == null || p.name.isEmpty()) ? "红果用户" : p.name;
@@ -636,10 +636,10 @@ public class MePage extends Page {
                 ? ("当前账号：" + nick + " · 已保存 " + saved.size() + " 个账号")
                 : ("当前账号：" + nick);
         String switchLabel = saved.size() > 1
-                ? ("切换其他账号（已保存 " + saved.size() + " 个）")
-                : "切换其他账号";
+                ? ("切换账号 / 游客（已保存 " + saved.size() + " 个）")
+                : "切换账号 / 游客";
         String[] opts = new String[]{ switchLabel, "退出当前账号" };
-        TvDialog.choose(host, "账号选项", hint, opts, 0, phoneButton, idx -> {
+        TvDialog.choose(host, "管理账号", hint, opts, 0, phoneButton, idx -> {
             if (idx == 0) {
                 openAccountPicker();
             } else {
@@ -659,8 +659,6 @@ public class MePage extends Page {
                 : "退出后需重新登录。";
         TvDialog.confirm(host, "退出当前账号？", msg, "退出当前账号", () -> {
             scrollPageToTop();
-            String cookie = Session.cookieHeader();
-            App.io().execute(() -> ink.pengfei.lvguo.net.Account.logoutRemote(cookie));
             Session.logout();
             clearReservations();
             lastSessionGen = Session.generation();
@@ -670,16 +668,16 @@ public class MePage extends Page {
         });
     }
 
-    /** 退出：只放在资料卡最右边，图标在上、「退出账号」在下；聚焦时红底白字。 */
+    /** 账号入口：只放在资料卡最右边，图标在上、「管理账号 / 登录」在下；聚焦时高亮。 */
     private View exitButton(View.OnClickListener click, Runnable onFocused) {
         LinearLayout t = Ui.column(ctx);
         t.setGravity(Gravity.CENTER);
         t.setFocusable(true);
         if (android.os.Build.VERSION.SDK_INT >= 26) t.setDefaultFocusHighlightEnabled(false);
-        t.setContentDescription("退出账号");
-        IconView ic = new IconView(ctx, IconView.LOGOUT, 24);
+        t.setContentDescription("管理账号");
+        IconView ic = new IconView(ctx, IconView.USER, 24);
         t.addView(ic, Ui.lp(Ui.dp(ctx, 24), Ui.dp(ctx, 24)));
-        TextView tt = Ui.text(ctx, "退出账号", 13, Ui.TEXT_2, false);
+        TextView tt = Ui.text(ctx, "管理账号", 13, Ui.TEXT_2, false);
         LinearLayout.LayoutParams tl = Ui.lp(-2, -2); tl.topMargin = Ui.dp(ctx, 6);
         t.addView(tt, tl);
         Runnable paint = () -> {

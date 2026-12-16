@@ -330,7 +330,19 @@ public class SettingsPage extends Page {
         sections.add(storage);
 
         Section account = new Section("account", "账号", IconView.USER, null);
-        account.items.add(new Item("account", "账号信息", () -> { String n = Session.profile().name; return n == null || n.isEmpty() ? "已登录" : n; }, row -> {
+        account.items.add(new Item("account", "账号信息", () -> {
+            if (!Session.loggedIn()) return "游客";
+            String n = Session.profile().name;
+            return n == null || n.isEmpty() ? "已登录" : n;
+        }, row -> {
+            if (!Session.loggedIn()) {
+                ink.pengfei.lvguo.ui.widget.DetailPanel.Spec spec = new ink.pengfei.lvguo.ui.widget.DetailPanel.Spec()
+                        .icon(IconView.USER).title("游客").subtitle("本机游客模式，登录后可同步红果的收藏与进度");
+                spec.action("管理账号", false, () -> host.startActivity(
+                        new android.content.Intent(host, ink.pengfei.lvguo.ui.AccountPickerActivity.class)));
+                ink.pengfei.lvguo.ui.widget.DetailPanel.show(host, spec, row);
+                return;
+            }
             Session.Profile pf = Session.profile();
             String nick = pf.name == null || pf.name.isEmpty() ? "红果用户" : pf.name;
             ink.pengfei.lvguo.ui.widget.DetailPanel.Spec spec = new ink.pengfei.lvguo.ui.widget.DetailPanel.Spec()
@@ -343,8 +355,6 @@ public class SettingsPage extends Page {
             spec.fact("看过 / 追剧", Store.history().size() + " / " + Store.favorites().size());
             ink.pengfei.lvguo.ui.widget.DetailPanel.show(host, spec.action("退出登录", true, () ->
                         TvDialog.confirm(host, "退出登录？", "退出后需重新登录。", "退出登录", () -> {
-                            String cookie = Session.cookieHeader();
-            App.io().execute(() -> ink.pengfei.lvguo.net.Account.logoutRemote(cookie));
                             Session.logout();
                             host.toast("已退出登录");
                             refreshRows();

@@ -15,6 +15,9 @@ import java.util.Map;
 public final class Session {
     private Session() {}
 
+    /** Core 的固定游客槽位：本机未登录态，独立本地库，不保存登录凭据。 */
+    public static final String GUEST_ACCOUNT_ID = "guest";
+
     private static final String KEY_PROFILE = "acct_profile";
     private static final String KEY_LOGGED_IN = "acct_logged_in";
     private static final String KEY_EXPIRED = "acct_expired";
@@ -111,6 +114,11 @@ public final class Session {
 
     public static synchronized boolean loggedIn() { return loggedIn; }
 
+    /** 当前是否停留在本机游客槽位。 */
+    public static synchronized boolean isGuest() {
+        return !loggedIn && GUEST_ACCOUNT_ID.equals(activeAccountId);
+    }
+
     public static synchronized String cookieHeader() { return loggedIn ? "managed-by-core=1" : ""; }
 
     public static synchronized boolean wasExpired() {
@@ -204,7 +212,7 @@ public final class Session {
         return out;
     }
 
-    /** 切换到指定已保存账号。 */
+    /** 切换到指定已保存账号，或传 "guest" 切到本机游客态（不清除任何已保存账号）。 */
     public static boolean switchAccount(String accountId) {
         if (accountId == null || accountId.isEmpty()) return false;
         try {
@@ -212,6 +220,7 @@ public final class Session {
             if (data == null) return false;
             JSONObject me = data.optJSONObject("me");
             applyCoreState(me != null ? me : data, false);
+            App.prefs().edit().putBoolean(KEY_EXPIRED, false).apply();
             notifyListeners();
             return true;
         } catch (Exception e) {
@@ -227,6 +236,14 @@ public final class Session {
             JSONObject data = CoreBridge.callQuiet("accounts.remove", new JSONObject().put("accountId", accountId));
             if (data == null || !(data.optBoolean("ok", false) || data.optBoolean("removed", false))) return false;
             if (wasActive) {
+                ink.pengfei.lvguo.store.Store.clearAccountData();
+            } else {
+                ink.pengfei.lvguo.store.Store.deleteAccountData(accountId);
+            }
+            JSONObject me = data.optJSONObject("me");
+            if (me != null) {
+                applyCoreState(me, false);
+            } else if (wasActive) {
                 synchronized (Session.class) {
                     loggedIn = false;
                     activeAccountId = "";
@@ -239,11 +256,8 @@ public final class Session {
                         .putString(KEY_ACCOUNT_ID, "")
                         .remove(KEY_PROFILE)
                         .apply();
-                ink.pengfei.lvguo.store.Store.clearAccountData();
-                notifyListeners();
-            } else {
-                ink.pengfei.lvguo.store.Store.deleteAccountData(accountId);
             }
+            notifyListeners();
             return true;
         } catch (Exception e) {
             return false;
@@ -264,6 +278,7 @@ public final class Session {
     }
 
     public static void logout() {
+        if (!loggedIn) return;
         CoreBridge.callQuiet("logout", null);
         synchronized (Session.class) {
             loggedIn = false;
@@ -278,6 +293,8 @@ public final class Session {
                 .remove(KEY_PROFILE)
                 .apply();
         ink.pengfei.lvguo.store.Store.clearAccountData();
+        JSONObject me = CoreBridge.callQuiet("me", null);
+        if (me != null) applyCoreState(me, false);
         notifyListeners();
     }
 
