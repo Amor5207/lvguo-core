@@ -31,7 +31,7 @@ import java.util.List;
 /**
  * 详情页（全屏覆盖层）：海报 + 简介 + 收藏/喜欢 + 选集网格。
  *
- * 选集是短剧的核心操作，所以直接铺成网格（每行 8 个），
+ * 选集是短剧的核心操作，所以直接铺成网格（每行 10 个），
  * 焦点上下移动即可，不需要额外的"换页"动作。
  *
  * 数据来源：album_detail 旁路（2026-10-21 实测免签可用）——
@@ -41,7 +41,8 @@ import java.util.List;
  */
 public class DetailPage extends Page {
 
-    private static final int COLS = 8;
+    private static final int COLS = 10;
+    private static final int INTRO_COLLAPSED_LINES = 2;
 
     private String mSeriesId;
     private String mFallbackTitle;
@@ -54,7 +55,7 @@ public class DetailPage extends Page {
     /** true = 详情接口失败，当前是降级渲染 */
     private boolean mDegraded;
 
-    private ScrollView mScroll;
+    private FocusScrollView mScroll;
     private LinearLayout mRangeHost;
     private boolean compactHeader;
     private ImageView mPoster;
@@ -91,6 +92,8 @@ public class DetailPage extends Page {
     private boolean mSeasonRequestPending, mSeasonRequestResolved;
 
     private int mContinueIndex = 0;
+    private boolean mIntroExpanded;
+    private boolean mIntroExpandable;
     private int mPendingScrollY = -1;
     private ink.pengfei.lvguo.ui.widget.CoverBackdrop detailBackdrop;
     private int mNavId;
@@ -164,9 +167,21 @@ public class DetailPage extends Page {
         mMeta.setMaxLines(1);mMeta.setEllipsize(android.text.TextUtils.TruncateAt.END);
         info.addView(mMeta, metaLp);
 
-        mIntro = Ui.ellipsis(ctx, "", 14, Ui.TEXT_2, 2);
+        mIntro = Ui.ellipsis(ctx, "", 14, Ui.TEXT_2, INTRO_COLLAPSED_LINES);
+        int introPadH = Ui.dp(ctx, 10), introPadV = Ui.dp(ctx, 6);
+        mIntro.setPadding(introPadH, introPadV, introPadH, introPadV);
+        mIntro.setId(View.generateViewId());
+        mIntro.setVisibility(View.GONE);
+        mIntro.setOnClickListener(v -> toggleIntroExpanded());
+        mIntro.setOnFocusChangeListener((v, has) -> paintIntroFocus(has));
+        mIntro.setFocusable(false);
+        mIntro.setClickable(false);
+        mIntro.setNextFocusLeftId(mIntro.getId());
+        mIntro.setNextFocusRightId(mIntro.getId());
         LinearLayout.LayoutParams introLp = Ui.lp(-1, -2);
-        introLp.topMargin = Ui.dp(ctx, compactHeader?6:8);
+        introLp.leftMargin = -introPadH;
+        introLp.rightMargin = -introPadH;
+        introLp.topMargin = Ui.dp(ctx, compactHeader ? 0 : 2);
         info.addView(mIntro, introLp);
 
         mActors = Ui.text(ctx, "", 13, Ui.TEXT_3, false);
@@ -183,6 +198,8 @@ public class DetailPage extends Page {
         actLp.topMargin = Ui.dp(ctx, compactHeader?6:10);
 
         mPlayBtn = Ui.action(ctx, "开始播放", IconView.PLAY, false);
+        mPlayBtn.setId(View.generateViewId());
+        mPlayBtn.setMinWidth(Ui.dp(ctx, 136));
         mPlayBtn.setTextSize(15);
         mPlayBtn.setGravity(Gravity.CENTER);
         mPlayBtn.setFocusable(true);
@@ -191,7 +208,8 @@ public class DetailPage extends Page {
         mPlayBtn.setTextColor(Ui.TEXT);
         Ui.buttonState(mPlayBtn,false,false);
         mPlayBtn.setOnClickListener(v -> play(mContinueIndex,true));
-        mActions.addView(mPlayBtn, Ui.lp(Ui.dp(ctx, 136), Ui.dp(ctx, compactHeader?40:46)));
+        mIntro.setNextFocusDownId(mPlayBtn.getId());
+        mActions.addView(mPlayBtn, Ui.lp(-2, Ui.dp(ctx, compactHeader?40:46)));
 
         // 预约按钮：仅未上线的剧/季出现（替代「开始播放」），主动预约追更入口
         mReserveBtn = Ui.action(ctx, "预约", IconView.STAR, false);
@@ -376,13 +394,19 @@ public class DetailPage extends Page {
         mSeasonRequestPending = false;
         mSeasonRequestResolved = false;
         mContinueIndex = 0;
+        mIntroExpanded = false;
+        mIntroExpandable = false;
         mTitle.setText(mFallbackTitle == null ? "" : mFallbackTitle);
         mPlayBtn.setText("开始播放");
         mPlayBtn.setVisibility(View.VISIBLE);
         if (mReserveBtn != null) mReserveBtn.setVisibility(View.GONE);
         if (mRelatedBtn != null) mRelatedBtn.setVisibility(View.GONE);
+        mIntro.setBackground(null);
         mIntro.setText("");
-        mIntro.setVisibility(View.VISIBLE);
+        mIntro.setMaxLines(INTRO_COLLAPSED_LINES);
+        mIntro.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        mIntro.setVisibility(View.GONE);
+        updateIntroFocusability(false);
         mActors.setText("");
         mActors.setVisibility(View.GONE);
         mMeta.setText("");
@@ -883,9 +907,10 @@ public class DetailPage extends Page {
             if (meta.length() > 0) meta.append("   ·   ");
             meta.append(mDetail.rating);
         }
-        if (mDetail.heatText != null && !mDetail.heatText.isEmpty()) {
+        String heat = formatHeat(mDetail.heatText);
+        if (!heat.isEmpty()) {
             if (meta.length() > 0) meta.append("   ·   ");
-            meta.append("热度 ").append(mDetail.heatText);
+            meta.append("热度 ").append(heat);
         }
         if (mDetail.payType == 0) {
             if (meta.length() > 0) meta.append("   ·   ");
@@ -901,9 +926,7 @@ public class DetailPage extends Page {
         Store.Item progress = historyItem();
         if (progress != null) mContinueIndex = Math.max(0, Math.min(cnt - 1, progress.episodeIndex));
         Episode cur = cnt > 0 ? mDetail.episodes.get(Math.min(mContinueIndex, cnt - 1)) : null;
-        mPlayBtn.setText(mContinueIndex > 0
-                ? "继续播放"
-                : "开始播放");
+        updatePlayButtonLabel(progress, cnt);
 
         boolean done = progress != null && Store.isCompleted(progress);
         mEpHint.setText(seasonsLoading ? "" : cnt>0?(done?"已看完 · 共 "+cnt+" 集":mContinueIndex>0?"已看 "+(cur==null?mContinueIndex+1:cur.index)+"/"+cnt+" 集":"共 "+cnt+" 集"):"");
@@ -925,7 +948,7 @@ public class DetailPage extends Page {
         boolean done = progress != null && Store.isCompleted(progress);
         mContinueIndex = nextIdx;
         Episode cur = mDetail.episodes.get(Math.min(mContinueIndex, cnt - 1));
-        if (mPlayBtn != null) mPlayBtn.setText(mContinueIndex > 0 ? "继续播放" : "开始播放");
+        updatePlayButtonLabel(progress, cnt);
         if (mEpHint != null && !mSeasonRequestPending) {
             mEpHint.setText(done ? "已看完 · 共 " + cnt + " 集" : (mContinueIndex > 0 ? "已看 " + (cur == null ? mContinueIndex + 1 : cur.index) + "/" + cnt + " 集" : "共 " + cnt + " 集"));
         }
@@ -935,11 +958,109 @@ public class DetailPage extends Page {
 
     // ------------------------------------------------------------ 渲染：降级模式
 
+    private void updatePlayButtonLabel(Store.Item progress, int count) {
+        if (mPlayBtn == null) return;
+        int target = resumeTargetIndex(progress, count);
+        if (progress == null || target <= 0 || mDetail == null || count <= 0) {
+            mPlayBtn.setText("开始播放");
+            return;
+        }
+        Episode ep = mDetail.episodes.get(Math.min(target, count - 1));
+        int number = ep.index > 0 ? ep.index : target + 1;
+        mPlayBtn.setText("继续播放 · 第 " + number + " 集");
+    }
+
+    /** 与 play(index, true) 的结尾跳下一集规则保持一致。 */
+    private int resumeTargetIndex(Store.Item progress, int count) {
+        if (progress == null || count <= 0) return 0;
+        int idx = Math.max(0, Math.min(count - 1, progress.episodeIndex));
+        if (progress.episodeIndex == idx
+                && progress.durationMs > 0
+                && progress.positionMs >= progress.durationMs - 1000
+                && idx + 1 < count) idx++;
+        return idx;
+    }
+
+    private static String formatHeat(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty()) return "";
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("([0-9]+(?:\\.[0-9]+)?)\\s*(万|亿)?").matcher(s);
+        if (!m.find()) return s;
+        try {
+            long n = Math.round(Double.parseDouble(m.group(1)));
+            String unit = m.group(2);
+            return unit == null ? String.valueOf(n) : n + " " + unit;
+        } catch (Exception ignored) {
+            return s;
+        }
+    }
+
     private void renderIntro() {
-        String intro=mDetail==null?null:mDetail.intro;
-        boolean available=intro!=null&&!intro.trim().isEmpty();
-        mIntro.setText(available?intro.replace("\n", " "):"");
-        mIntro.setVisibility(available?View.VISIBLE:View.GONE);
+        String intro = mDetail == null ? null : mDetail.intro;
+        boolean available = intro != null && !intro.trim().isEmpty();
+        mIntroExpanded = false;
+        mIntroExpandable = false;
+        mIntro.setBackground(null);
+        mIntro.setText(available ? intro.replace("\n", " ") : "");
+        mIntro.setVisibility(available ? View.VISIBLE : View.GONE);
+        applyIntroExpansion();
+        updateIntroFocusability(false);
+        if (available) mIntro.post(this::detectIntroExpandable);
+    }
+
+    private void detectIntroExpandable() {
+        if (mIntro == null || mIntro.getVisibility() != View.VISIBLE || mIntroExpanded) return;
+        if (mIntro.getWidth() <= 0 || mIntro.getLayout() == null) {
+            mIntro.post(this::detectIntroExpandable);
+            return;
+        }
+        android.text.Layout layout = mIntro.getLayout();
+        int lines = mIntro.getLineCount();
+        boolean more = lines > 0
+                && (layout.getEllipsisCount(lines - 1) > 0
+                    || layout.getLineEnd(lines - 1) < mIntro.getText().length());
+        mIntroExpandable = more;
+        updateIntroFocusability(more);
+    }
+
+    private void toggleIntroExpanded() {
+        if (!mIntroExpandable && !mIntroExpanded) return;
+        mIntroExpanded = !mIntroExpanded;
+        applyIntroExpansion();
+        mIntro.post(() -> {
+            if (mIntro.hasFocus()) mScroll.scrollFocusedChildIntoView(mIntro);
+        });
+    }
+
+    private void applyIntroExpansion() {
+        if (mIntroExpanded) {
+            mIntro.setMaxLines(Integer.MAX_VALUE);
+            mIntro.setEllipsize(null);
+        } else {
+            mIntro.setMaxLines(INTRO_COLLAPSED_LINES);
+            mIntro.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        }
+        mIntro.requestLayout();
+    }
+
+    private void updateIntroFocusability(boolean enabled) {
+        if (mIntro != null) {
+            mIntro.setFocusable(enabled);
+            mIntro.setFocusableInTouchMode(enabled);
+            mIntro.setClickable(enabled);
+            if (!enabled && mIntro.hasFocus() && mPlayBtn != null) mPlayBtn.requestFocus();
+        }
+        int upId = enabled && mIntro != null ? mIntro.getId() : View.NO_ID;
+        if (mPlayBtn != null) mPlayBtn.setNextFocusUpId(upId);
+        for (View action : new View[]{mFavBtn, mCommentBtn, mRelatedBtn, mReserveBtn}) {
+            if (action != null) action.setNextFocusUpId(upId);
+        }
+    }
+
+    private void paintIntroFocus(boolean focused) {
+        mIntro.setBackground(focused ? Ui.roundStroke(ctx, 0x00000000, 10, Ui.PRIMARY, 2) : null);
     }
 
     private void renderDegraded(String err) {
@@ -963,11 +1084,11 @@ public class DetailPage extends Page {
         mBaseMeta = meta.toString();
         applyMetaText();
 
-        // 播放按钮文案：有历史且带 vid（第 2 集起）→ 继续播放第 N 集；否则从第 1 集
+        // 播放按钮文案：有历史且带 vid（第 2 集起）→ 继续播放 · 第 N 集；否则从第 1 集
         Store.Item his = historyItem();
         boolean canResume = his != null && his.vid != null && !his.vid.isEmpty()
                 && his.lastEpisode > 1;
-        mPlayBtn.setText(canResume ? "继续播放" : "开始播放");
+        mPlayBtn.setText(canResume ? "继续播放 · 第 " + his.lastEpisode + " 集" : "开始播放");
 
         mEpHint.setText("暂不可用");
         mEpisodeHost.removeAllViews();
@@ -1109,6 +1230,7 @@ public class DetailPage extends Page {
         int gap = Ui.dp(ctx, 10);
 
         LinearLayout row = null;
+        List<TextView> cells = new ArrayList<>();
         int start=page*100,end=Math.min(start+100,mDetail.episodes.size());
         for (int i = start; i < end; i++) {
             if ((i-start) % COLS == 0) {
@@ -1133,12 +1255,25 @@ public class DetailPage extends Page {
             });
             b.setOnClickListener(v -> play(idx));
             b.setId(View.generateViewId());
-            if ((i - start) % COLS == COLS - 1 || i == end - 1) b.setNextFocusRightId(b.getId());   // 行尾右键停住
+            cells.add(b);
             // 从上方按钮往下：落在「继续看的那一集」（不在本页就落在本页第一集），而不是正下方随便一集
             if (isContinue || (i == start && (mContinueIndex < start || mContinueIndex >= end))) episodeEntry = b;
             LinearLayout.LayoutParams blp = Ui.lp(0, btnH, 1);
             if ((i-start) % COLS != 0) blp.leftMargin = gap;
             row.addView(b, blp);
+        }
+        // 每行最左按左跳到上一行最右；最右按右跳到下一行最左；首尾停住。
+        for (int n = 0; n < cells.size(); n++) {
+            TextView b = cells.get(n);
+            int col = n % COLS;
+            if (col == 0) {
+                b.setNextFocusLeftId(n > 0 ? cells.get(n - 1).getId() : b.getId());
+            }
+            if (n == cells.size() - 1) {
+                b.setNextFocusRightId(b.getId());
+            } else if (col == COLS - 1) {
+                b.setNextFocusRightId(cells.get(n + 1).getId());
+            }
         }
         if (episodeEntry != null && (mRangeHost == null || mRangeHost.getVisibility() != View.VISIBLE))
             for (View act : new View[]{mPlayBtn, mFavBtn, mCommentBtn}) if (act != null) act.setNextFocusDownId(episodeEntry.getId());
