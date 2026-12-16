@@ -1651,15 +1651,60 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         if(reserved){readyHint.setText(prefix+" · "+label+"已预约");return;}
         if(!ink.pengfei.lvguo.net.Session.loggedIn()){readyHint.setText(prefix+" · "+label+"尚未上线");return;}
         readyHint.setText(prefix+" · "+label+"尚未上线");
-        ink.pengfei.lvguo.ui.widget.TvDialog.confirm(this,label+"尚未上线","上线后可在「我的 · 预约」查看。","预约",()->
+        showUpcomingReserveDialog(season,label,prefix);
+    }
+    /** 播完提示弹窗：点预约后不关闭，预约成功就地把日期显示在弹窗里；进度条下方提示不加日期。 */
+    private void showUpcomingReserveDialog(final Repo.Season season,final String label,final String prefix){
+        final android.app.Dialog dialog=new android.app.Dialog(this);
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        LinearLayout panel=Ui.column(this);
+        Ui.padding(panel,28,24,28,24);
+        panel.setBackground(Ui.roundStroke(this,Ui.SURFACE,16,Ui.SEPARATOR,1));
+        final TextView title=Ui.text(this,label+"尚未上线",22,Ui.TEXT,true);
+        panel.addView(title,Ui.lp(-1,-2));
+        final TextView body=Ui.text(this,"上线后可在「我的 · 预约」查看。",15,Ui.TEXT_2,false);
+        LinearLayout.LayoutParams blp=Ui.lp(-1,-2);blp.topMargin=Ui.dp(this,14);panel.addView(body,blp);
+        LinearLayout actions=Ui.row(this);actions.setGravity(Gravity.RIGHT);
+        LinearLayout.LayoutParams aps=Ui.lp(-1,-2);aps.topMargin=Ui.dp(this,24);panel.addView(actions,aps);
+        final TextView cancel=Ui.action(this,"取消",-1,false);
+        final TextView ok=Ui.action(this,"预约",-1,false);
+        actions.addView(cancel,Ui.lp(-2,Ui.dp(this,46)));
+        LinearLayout.LayoutParams okl=Ui.lp(-2,Ui.dp(this,46));okl.leftMargin=Ui.dp(this,18);actions.addView(ok,okl);
+        dialog.setContentView(panel);Ui.popIn(panel);dialog.setCanceledOnTouchOutside(false);Ui.closeOnBack(dialog);
+        dialog.show();
+        android.view.Window w=dialog.getWindow();
+        if(w!=null){w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));w.setLayout(Math.min(Ui.dp(this,520),getResources().getDisplayMetrics().widthPixels-Ui.dp(this,40)),-2);w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);w.setDimAmount(.55f);}
+        cancel.requestFocus();
+        cancel.setOnClickListener(v->dialog.dismiss());
+        ok.setOnClickListener(v->{
+            ok.setEnabled(false);cancel.setEnabled(false);
+            ok.setText("预约中…");
             App.io().execute(()->{
-                String err=null;
-                try{ink.pengfei.lvguo.net.Account.setReservation(season.id,true);}catch(Exception e){err=e.getMessage();}
-                final String error=err;
-                ui.post(()->{if(destroyed)return;
-                    if(error!=null){notice("预约失败："+error,4000);return;}
-                    readyHint.setText(prefix+" · "+label+"已预约");notice("已预约"+label,3000);});
-            }));
+                String err=null,date="";
+                try{
+                    ink.pengfei.lvguo.net.Account.setReservation(season.id,true);
+                    date=ink.pengfei.lvguo.net.Account.upcomingDateLabel(season.id);
+                }catch(Exception e){err=e.getMessage();}
+                final String error=err,dateLabel=date;
+                ui.post(()->{
+                    if(destroyed)return;
+                    if(error!=null){
+                        notice("预约失败："+error,4000);
+                        if(dialog.isShowing()){ok.setEnabled(true);cancel.setEnabled(true);ok.setText("预约");ok.requestFocus();}
+                        return;
+                    }
+                    readyHint.setText(prefix+" · "+label+"已预约");
+                    notice("已预约"+label,3000);
+                    if(!dialog.isShowing())return;
+                    title.setText(dateLabel.isEmpty()?label+"已预约":label+"已预约 · "+dateLabel);
+                    body.setText("上线后可在「我的 · 预约」查看。");
+                    cancel.setVisibility(View.GONE);
+                    ok.setEnabled(true);ok.setText("关闭");
+                    ok.setOnClickListener(x->dialog.dismiss());
+                    ok.requestFocus();
+                });
+            });
+        });
     }
     /** 已公布但未上线（0 集）的下一季：季号比当前大、最近的那一个。 */
     private Repo.Season upcomingSeason(String id,Repo.Detail detail)throws Exception{
