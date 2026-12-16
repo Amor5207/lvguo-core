@@ -1252,6 +1252,14 @@ async fn handle_extended_api(
                 "fresh": qfresh(),
             }),
         ),
+        ("GET", "/api/user/works") => (
+            "user.works",
+            json!({
+                "userId": qstr("userId"),
+                "id": qstr("id"),
+                "cursor": qstr("cursor"),
+            }),
+        ),
         ("GET", "/api/user/basic-info") => (
             "user.basic_info",
             json!({
