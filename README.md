@@ -16,7 +16,7 @@
 [![Arch](https://img.shields.io/badge/arch-ARMv7%20%7C%20ARM64%20%7C%20x86%20%7C%20x86__64-0d9488?style=flat-square)](#下载与安装)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
 
-[下载 v3.3.5](https://github.com/Amor5207/lvguo-core/releases/tag/v3.3.5) · [Core 与 SDK 发布](https://github.com/Amor5207/lvguo-core/releases) · [功能特性](#功能特性) · [绿果移动版](#衍生作品绿果移动版-lvguo-mobile) · [界面预览](#界面预览) · [架构设计](#架构设计) · [SDK 接入与 AI 构建](#sdk-接入与-ai-协同开发) · [构建项目](#构建项目) · [致谢](#致谢)
+[下载 v3.3.5](https://github.com/Amor5207/lvguo-core/releases/tag/v3.3.5) · [Core 与 SDK 发布](https://github.com/Amor5207/lvguo-core/releases) · [本地部署实机演示](#本地部署实机演示) · [功能特性](#功能特性) · [绿果移动版](#衍生作品绿果移动版-lvguo-mobile) · [界面预览](#界面预览) · [架构设计](#架构设计) · [SDK 接入与 AI 构建](#sdk-接入与-ai-协同开发) · [构建项目](#构建项目) · [致谢](#致谢)
 
 <br>
 
@@ -38,6 +38,18 @@
 > **维护范围声明（请务必知悉）**
 > - **长期持续维护：`lvguo-core`（v1.4.1 核心引擎）** —— 持续跟进协议适配、请求签名、流媒体解密、下载器优化与稳定性修复，各端通过替换**单个核心动态库文件**即可热升级。
 > - **维护节奏：官方上层 UI（v3.3.5）** —— Android TV、PC 客户端及 Web 前端自 `3.0` 起已稳定定型，**以稳定性与兼容性修复为主，界面仅做必要的易用性补充**。
+
+---
+
+## 本地部署实机演示
+
+> **建议优先本地部署**
+> 公共演示服务器由于访问人数较多，容易出现延迟偏高、加载慢等情况。强烈建议直接下载客户端或在本机 / 局域网部署 **`lvguo-web`**（解压即用、无外部依赖），本地启动响应快，页面加载、起播与选集拖拽都更流畅。
+
+<p align="center">
+  <img src="docs/assets/local-demo.webp" width="880" alt="lvguo-web 本地部署实机演示（全程无加速）"><br>
+  <sub>本地部署 <code>lvguo-web</code>（<code>127.0.0.1:8780</code>）实机演示 · 全程无加速</sub>
+</p>
 
 ---
 
