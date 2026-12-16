@@ -140,7 +140,7 @@
 | `category.list` | `{"type":"all","board":"...","selected":{},"offset":0,"session":"","maxRounds":4}` | 多维组合筛选列表（可选 `maxRounds` 覆盖单次最大翻页轮次） |
 | `search` | `{"q":"关键词","page":1}` | 在线搜索（支持剧名/演员） |
 | `suggest` | `{"q":"关键词","mode":"fused","limit":10,"forceRefresh":false}` | 搜索联想词与直达剧卡（支持按次覆盖 `mode` / `limit` / `forceRefresh`） |
-| `detail` | `{"id":"seriesId","lite":false,"fresh":false}` | 剧集详情、全集列表、演职员、分季标记及本地/云端进度（`fresh`/`forceRefresh` 强制回源）；返回 `serialStatus`（`finished`=已完结 / `ongoing`=连载中 / `upcoming`=待上线 / `unknown`=未知）与可选 `statusText`（上游状态原文案，如「全215集」「更新至350集」） |
+| `detail` | `{"id":"seriesId","lite":false,"fresh":false}` | 剧集详情、全集列表、演职员、分季标记及本地/云端进度（`fresh`/`forceRefresh` 强制回源）；返回 `serialStatus`（`finished`=已完结 / `ongoing`=连载中 / `upcoming`=待上线 / `unknown`=未知）与可选 `statusText`（上游状态原文案，如「全215集」「更新至350集」）；返回 `collectCount`（收藏/追剧人数，缺失时为 0） |
 | `seasons` | `{"id":"seriesId","quick":false,"fresh":false}` | 同专辑多季列表（`fresh`/`forceRefresh` 强制回源） |
 | `book.info` | `{"series":"seriesId"}` | 以剧集为锚点返回原著资料：`id`（原著书籍 ID）、书名/短名、作者、封面、简介、标签、阅读量、字数、章节数、评分、`creationStatus`（0=已完结，1=连载中）与 `statusText` |
 | `related.works` | `{"id":"seriesId"}` | 官方相关作品扁平列表：`series[]`，含 `albumId`（官方系列/专辑 ID，单季为空）、`tag`（第N季/同IP）、`seasonIndex`、`seasonLabel`、`upcoming`、`firstVid`；前端按 `albumId || seriesId` 分组去重 |
