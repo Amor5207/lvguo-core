@@ -413,7 +413,7 @@
             '<span class="acct-info"><b>' + esc(a.name || '红果用户') + '</b><small>' + (a.active ? '当前使用中' : '点击一键切换') + '</small></span>' +
             (a.active
               ? '<span class="acct-tag">当前</span>'
-              : '<button type="button" class="acct-rm" data-remove="' + esc(a.id) + '" title="移除该账号">移除</button>') +
+              : (a.guest || a.id === 'guest') ? '' : '<button type="button" class="acct-rm" data-remove="' + esc(a.id) + '" title="移除该账号">移除</button>') +
           '</div>';
         }).join('') + '</div>';
       }
@@ -742,9 +742,11 @@
   function metaHtml(s) {
     var m = [];
     if (s.rating) m.push('<span class="star">★ ' + esc(s.rating) + '</span>');
+    if (s.serialStatus === 'ongoing') m.push('<span class="pill">连载中</span>');
     if (s.tag) m.push('<span class="pill">' + esc(s.tag) + '</span>');
     var n = s.episodes || s.count;
-    return m.concat([n ? '全 ' + n + ' 集' : '', s.plays ? playsShort(s.plays) + ' 次播放' : ''].concat(cats(s, 3)).filter(Boolean).map(esc)).join('<span class="dot"></span>');
+    var epTxt = n ? (s.serialStatus === 'ongoing' ? '更新至 ' + n + ' 集' : '全 ' + n + ' 集') : '';
+    return m.concat([epTxt, s.plays ? playsShort(s.plays) + ' 次播放' : ''].concat(cats(s, 3)).filter(Boolean).map(esc)).join('<span class="dot"></span>');
   }
   function slide(s, on, kick, eager, acts) {
     return '<div class="hs' + (on ? ' on' : '') + '"><div class="bg" style="background-image:url(\'' + esc(LV.sized(s.cover, 24)) + '\')"></div><div class="art" data-info="' + s.id + '">' + LV.img(s.cover, s.title, 900, eager) + '</div><div class="scrim"></div>' +
@@ -1664,7 +1666,7 @@
     if (n === 0) { if (hops > 0) window.history.back(); else go('/'); setTimeout(function () { soonPopup(id); }, 60); return; }   // 未上线：弹窗预约，不进详情
     remember([{ id: id, title: d.title, cover: d.cover, episodes: d.count || n, intro: d.intro, plays: d.plays, category: d.category }]);
     title(d.title);
-    var info = { id: id, title: d.title, cover: d.cover, rating: d.rating, tag: d.tag, count: d.count || n, plays: d.plays, category: d.category };
+    var info = { id: id, title: d.title, cover: d.cover, rating: d.rating, tag: d.tag, count: d.count || n, plays: d.plays, category: d.category, serialStatus: d.serialStatus };
     if (!$('.dposter .im', root)) { $('.dposter', root).innerHTML = LV.img(d.cover, d.title, 600, true); }
     var long = (d.intro || '').length > 120;
     var rv = r.reservation || null, reserved = !!r.reserved;
@@ -3526,13 +3528,21 @@
     S.seasonDetails[d.id] = d;
     PL = S;
     syncFavUI();
+    function clampRate(val) {
+      var r = Math.round((+val || 1) * 20) / 20;
+      return Math.max(0.25, Math.min(3, r));
+    }
+    function fmtRate(val) {
+      var r = clampRate(val);
+      return (r === Math.floor(r) ? r.toFixed(1) : String(r)) + '×';
+    }
     function syncRateUI() {
-      var r = +LV.get('rate') || 1, rb = $('[data-a=rate]', el);
+      var r = clampRate(LV.get('rate') || 1), rb = $('[data-a=rate]', el);
       if (rb) {
-        rb.classList.toggle('on', r !== 1);
-        rb.textContent = r === 1 ? '倍速' : r + 'x';
-        rb.title = '倍速 · ' + r + 'x';
-        rb.setAttribute('aria-label', '倍速 ' + r + 'x');
+        rb.classList.toggle('on', Math.abs(r - 1) > 0.001);
+        rb.textContent = Math.abs(r - 1) < 0.001 ? '倍速' : fmtRate(r);
+        rb.title = '倍速 · ' + fmtRate(r) + '（[ / ] 微调）';
+        rb.setAttribute('aria-label', '倍速 ' + fmtRate(r));
       }
     }
     syncRateUI();
@@ -4180,7 +4190,7 @@
     // 倍速必须同时写 defaultPlaybackRate：浏览器给 <video> 指定 src 时会执行加载算法，
     // 把 playbackRate 复位成 defaultPlaybackRate，只写 playbackRate 会被静默拉回 1x。
     function applyRate(x) {
-      var r = +LV.get('rate') || 1;
+      var r = clampRate(LV.get('rate') || 1);
       if (x) { x.defaultPlaybackRate = r; x.playbackRate = r; }
       return r;
     }
@@ -4964,7 +4974,9 @@
       var tk = S.token,origin=d.id;
       warmNextSeason().then(function (warm) {
         if (PL!==S || S.token!==tk || d.id!==origin) return;
-        if(!warm||!warm.next){if(fromFeed)return feedStep(1);if(manual)LV.toast('已经是最后一集');return}
+        var ongoing = d.serialStatus === 'ongoing';
+        var donePrefix = ongoing ? '当前已播至最新集' : '本季已播完';
+        if(!warm||!warm.next){if(fromFeed)return feedStep(1);if(manual)LV.toast(ongoing ? '已看到最新更新的一集' : '已经是最后一集');return}
         var nxt=warm.next;
         var label = '第 ' + nxt.number + ' 季';
         if (nxt.episodes > 0) {   // 下一季已上线：自动续播
@@ -4973,7 +4985,7 @@
             var saved=Object.assign({},progressOf(d.id)||{},{seriesId:d.id,title:d.title,cover:d.cover,vid:d.episodes[S.i].vid,episodeIndex:S.i,positionMs:Math.max(0,Math.round((v.currentTime||0)*1000)),episodeCount:d.episodes.length,time:Date.now()});
             recentPlayback.set(d.id,saved);hist=[saved].concat(hist.filter(function(x){return x.seriesId!==d.id}));saveCachedHist();window.dispatchEvent(new CustomEvent('lv:progress',{detail:saved}));
           }
-          LV.toast('本季已播完，继续播放' + label);
+          LV.toast(donePrefix + '，继续播放' + label);
           dropPre();S.nextSeasonWarm=null;S.pre=warm;d=warm.detail;S.d=d;S.browseDetail=d;S.browseSeasonID=d.id;S.gi=null;
           S.fav = !!(d.favorite || favIds.has(String(d.id))); syncFavUI();
           if (feed) S.feedHistoryEligible = true;
@@ -4981,14 +4993,14 @@
           return load(0,0,1);
         }
         if (fromFeed) {
-          LV.toast('本季已播完 · ' + label + '尚未上线，已切换下一部');
+          LV.toast(donePrefix + ' · ' + label + '尚未上线，已切换下一部');
           return feedStep(1);
         }
         // 下一季已公布但未上线：已预约就提示；没预约就问要不要预约（这里就能直接预约）
         api('/api/detail', { query: { id: nxt.id } }).then(function (r3) {
           if (!PL || S.token !== tk) return;
-          if (r3.reserved) return LV.toast('本季已播完 · ' + label + '已预约');
-          if (!LV.loggedIn) return LV.toast('本季已播完 · ' + label + '尚未上线');
+          if (r3.reserved) return LV.toast(donePrefix + ' · ' + label + '已预约');
+          if (!LV.loggedIn) return LV.toast(donePrefix + ' · ' + label + '尚未上线');
           confirmBox(label + '尚未上线', '预约后，上线时会出现在「我的 · 预约」。', '预约', false).then(function (ok) {
             if (!ok) return;
             api('/api/reservation', { body: { id: nxt.id, add: true } }).then(function () { LV.toast('已预约' + label); }, function (er) { LV.toast(er.message); });
@@ -5266,19 +5278,60 @@
       });
       popAt(m, 'tools');
     }
+    function setRate(val, notify) {
+      var r = clampRate(val);
+      LV.set('rate', r);
+      applyRate(v);
+      syncRateUI();
+      if (notify) LV.toast('播放倍速 ' + fmtRate(r));
+      return r;
+    }
     function ratePanel() {
       var had = $('.pmenu[data-k=rate]', el); closePm(); if (had) return;
-      var m = document.createElement('div'); m.className = 'pmenu'; m.dataset.k = 'rate';
-      var cur = +LV.get('rate') || 1, locked = !!LV.get('keepRate');
-      var rates = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
-      m.innerHTML = rates.map(function (r) {
-        var on = (v ? v.playbackRate : cur) === r;
-        return '<button type="button" data-rate="' + r + '" class="' + (on ? 'on' : '') + '">' + r + 'x' + (on ? ic('check') : '') + '</button>';
-      }).join('') + '<div class="pm-sep"></div><div class="pm-opt" data-keep-rate><span>换集保持倍速</span><button type="button" class="sw' + (locked ? ' on' : '') + '" aria-label="换集保持倍速"></button></div>';
+      var m = document.createElement('div'); m.className = 'pmenu rate-p'; m.dataset.k = 'rate';
+      var cur = clampRate(v ? v.playbackRate : (LV.get('rate') || 1)), locked = !!LV.get('keepRate');
+      var presets = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
+      m.innerHTML =
+        '<div class="rate-hd"><span>播放倍速</span><div class="rate-val-wrap"><b class="rate-val">' + fmtRate(cur) + '</b><button type="button" class="rate-rst" data-rate="1"' + (Math.abs(cur - 1) < 0.001 ? ' hidden' : '') + '>重置</button></div></div>' +
+        '<div class="rate-slider-row">' +
+          '<button type="button" class="rate-step" data-rstep="-0.05" aria-label="减速">−</button>' +
+          '<input type="range" class="rate-range" min="0.25" max="3" step="0.05" value="' + cur + '" aria-label="无极调节倍速">' +
+          '<button type="button" class="rate-step" data-rstep="0.05" aria-label="加速">+</button>' +
+        '</div>' +
+        '<div class="rate-presets">' + presets.map(function (r) {
+          var on = Math.abs(cur - r) < 0.001;
+          return '<button type="button" class="rate-chip' + (on ? ' on' : '') + '" data-rate="' + r + '">' + fmtRate(r) + '</button>';
+        }).join('') + '</div>' +
+        '<div class="pm-sep"></div><div class="pm-opt" data-keep-rate><span>换集保持倍速</span><button type="button" class="sw' + (locked ? ' on' : '') + '" aria-label="换集保持倍速"></button></div>';
+      var range = $('.rate-range', m), valEl = $('.rate-val', m), rstBtn = $('.rate-rst', m);
+      function paintPanel(r) {
+        if (valEl) valEl.textContent = fmtRate(r);
+        if (range) {
+          range.value = r;
+          range.style.setProperty('--pct', (((r - 0.25) / 2.75) * 100).toFixed(1) + '%');
+        }
+        if (rstBtn) rstBtn.hidden = Math.abs(r - 1) < 0.001;
+        m.querySelectorAll('.rate-chip').forEach(function (b) {
+          b.classList.toggle('on', Math.abs((+b.dataset.rate) - r) < 0.001);
+        });
+      }
+      paintPanel(cur);
+      if (range) {
+        range.addEventListener('input', function (e) {
+          e.stopPropagation();
+          paintPanel(setRate(range.value, false));
+        });
+      }
       m.addEventListener('click', function (e) {
         e.stopPropagation();
+        var st = e.target.closest('[data-rstep]');
+        if (st) {
+          var nextR = clampRate((+LV.get('rate') || 1) + (+st.dataset.rstep));
+          paintPanel(setRate(nextR, false));
+          return;
+        }
         var rb = e.target.closest('[data-rate]');
-        if (rb) { LV.set('rate', +rb.dataset.rate); applyRate(v); syncRateUI(); closePm(); return; }
+        if (rb) { paintPanel(setRate(+rb.dataset.rate, false)); return; }
         if (e.target.closest('[data-keep-rate]')) {
           var next = !LV.get('keepRate'); LV.set('keepRate', next); syncRateUI();
           var sw = $('.pm-opt .sw', m); if (sw) sw.classList.toggle('on', next);
@@ -5540,6 +5593,8 @@
       else if (k === 'ArrowDown') { e.preventDefault(); if (!e.repeat) { if (feed) feedStep(1); else step(1); } }
       else if (k === 'n' || k === 'N') step(1); else if (k === 'p' || k === 'P') step(-1);
       else if (k === 'f' || k === 'F') act('full'); else if (k === 'm' || k === 'M') act('mute'); else if (k === 'd' || k === 'D') act('dm'); else if (k === 't' || k === 'T') act('dock'); else if (feed && (k === 'r' || k === 'R') && !e.repeat) act('frefresh');
+      else if (k === '[') { e.preventDefault(); setRate((+LV.get('rate') || 1) - 0.25, true); }
+      else if (k === ']') { e.preventDefault(); setRate((+LV.get('rate') || 1) + 0.25, true); }
     }
     document.addEventListener('keydown', key, sig);
     function onFs() {

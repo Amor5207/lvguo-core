@@ -640,12 +640,18 @@ jobs:
 
           ### 本次更新
 
-          - **Core 扩展能力大升级（新增 30 个上游接口，RPC + HTTP REST 全同步）**：新增分享（\`share.short_url\` / \`share.info\`）、搜索与发现（\`search.hot\` / \`search.hot_tags\` / \`search.cue\` / \`search.rank_list\` / \`search.users\`）、榜单与演职员（\`celebrity.list\` / \`detail.rank\` / \`video.recommend_books\` / \`category.daily_rank\`）、剧集扩展元数据（\`book.multi_detail\` / \`book.extra\` / \`book.directory\`）、用户主页与社交关系（\`user.profile\` / \`user.basic_info\` / \`user.comments\` / \`user.relations\` / \`user.follow\` / \`user.read_stat\` / \`user.preferences\`）、剧评互动与表情（\`reviews.send\` / \`reviews.like\` / \`reviews.delete\` / \`ugc.emoticons\`）以及书架与消息通知（\`bookshelf.check\` / \`bookshelf.topping\` / \`msg.unread\` / \`msg.notifications\` / \`msg.interactions\`），同步新增 \`discoveryCacheTtlSecs\`、\`celebrityCacheTtlSecs\`、\`bookDirectoryCacheTtlSecs\` 3 项缓存 TTL 配置（完整文档见 \`sdk/API_SPEC.md\`）。
-          - **Android TV 在线更新与「未知来源」安装彻底修复（#44）**：
-            - 下载链路重构：新增 \`206 Content-Range\` 异常与 \`416\` 自动清理 \`.part\` 重试、64 位十六进制 SHA-256 校验、原子重命名及 \`notes: null\` 防护；
-            - 修复 Android 11+ 未授权时跳过「安装未知来源」设置页导致提示一闪而过并在后台误走 \`PackageInstaller\` 的问题：移除 \`resolveActivity()\` 误判，直接跳转未知来源设置页并在未授权时禁止偷跑后台安装会话；
-            - 修复授权开启后系统杀进程导致回来重新下载的问题：改用同步 \`commit()\` 落盘待安装 APK 路径（10 分钟 TTL），开启未知来源返回应用后直接拉起安装器，不再重复下载；同步完善 Android 6（\`file://\`）与 Android 7+（\`FileProvider\` + \`ClipData\` + 动态 \`projection\`）适配及强制更新弹窗防取消控制。
-          - **Core 多用户隔离与安全稳定性加固**：Web 多用户模式下封堵宿主机配置、下载、DNS 探测与更新等受保护接口（统一返回 \`403 Forbidden\`）并对 \`core.info\` / \`/api/core/update\` / \`/api/diagnostics\` 脱敏（单用户 PC/TV/Mobile 行为不变）；补全私有/回环/CGNAT/IPv6 SSRF 拦截与 3xx 重定向逐跳校验；为 HTTP 请求读取增加 30 秒超时与渐进式请求体上限；修复锁中毒恢复、离线 \`Disabled\` 模式保护、旧版 PC 自定义源空值兼容及双源剧评分页/缓存边界问题。
+          - **Web / PC 播放与状态体验同步升级**：
+            - 播放器倍速面板升级为**无极调节滑块**（\`0.25× – 3.0×\`，步进 \`0.05×\`，附带 \`− / +\` 微调、一键重置、8 档常用快捷预设与 \`[ / ]\` 键盘快捷键）；
+            - 详情页与连播提示同步接入 Core \`1.4.1\` 连载状态（展示「连载中 / 更新至 N 集」与最新集提示），账号切换弹窗适配游客槽位保护。
+          - **Android TV 播放体验升级（#45）**：
+            - 播放倍速扩展至 **11 档**（\`0.5× / 0.75× / 1.0× / 1.25× / 1.5× / 1.75× / 2.0× / 2.25× / 2.5× / 2.75× / 3.0×\`），TV 播放页、遥控校验与局域网手机遥控页同步支持；
+            - 倍速与清晰度选择器重构为**底部横向滚动胶囊条**，打开时不遮挡画面中心，支持方向键左右平滑切换、当前档位自动居中高亮，并在倍速条右侧保留「换集保持」快捷切换。
+          - **Android TV 设置精简与焦点体验优化**：
+            - 合并「提醒 + 休息」为「护眼」分类，整合「播放页时间 / 整点报时」为单一四选一、「竖屏视频增强」预设项及「详情同 IP 推荐」三态项，清理废弃代码块；
+            - 修复选择/确认弹窗在触摸/鼠标模式下打开不显示默认焦点高亮的问题，确保默认项即刻高亮且其他项单击即生效。
+          - **社区贡献整合（#46 / #47 / #48 / #49 / #50 / #52 / #53 / #54）**：
+            - 新增连载剧集状态展示、播完待上线下一季预约弹窗、游客模式与「管理账号」多槽位切换，以及退出登录清理会话备份文件修复；
+            - 修复列表返回顶部与详情页「同 IP」入口展示等细节体验；感谢 [@heyvye](https://github.com/heyvye) 贡献。
 
           ### 附件说明
 
@@ -701,17 +707,9 @@ jobs:
 
           ### 本次更新
 
-          - **新增 30 个上游扩展能力接口（RPC Action + HTTP REST 同步上线，详见 \`sdk/API_SPEC.md\`）**：
-            - **分享**：\`share.short_url\`（\`GET /api/share/short-url\`）、\`share.info\`（\`GET /api/share/info\`）；
-            - **搜索与发现**：\`search.hot\`、\`search.hot_tags\`、\`search.cue\`、\`search.rank_list\`、\`search.users\`；
-            - **榜单、推荐与演职员**：\`celebrity.list\`、\`detail.rank\`、\`video.recommend_books\`、\`category.daily_rank\`；
-            - **剧集扩展元数据**：\`book.multi_detail\`、\`book.extra\`、\`book.directory\`；
-            - **用户主页与社交关系**：\`user.profile\`、\`user.basic_info\`、\`user.comments\`、\`user.relations\`、\`user.follow\`、\`user.read_stat\`、\`user.preferences\`；
-            - **剧评互动与表情**：\`reviews.send\`、\`reviews.like\`、\`reviews.delete\`、\`ugc.emoticons\`；
-            - **书架状态与消息通知**：\`bookshelf.check\`、\`bookshelf.topping\`、\`msg.unread\`、\`msg.notifications\`、\`msg.interactions\`。
-          - **新增 3 项热更新缓存参数（\`CoreOptions\` / \`core.set_options\`）**：\`discoveryCacheTtlSecs\`、\`celebrityCacheTtlSecs\`、\`bookDirectoryCacheTtlSecs\`。
-          - **多用户 Web 隔离与安全加固**：Web 隔离模式下对宿主机配置、下载、DNS 探测与更新等受保护接口统一返回 \`403 Forbidden\`，并对 \`core.info\`、\`/api/core/update\`、\`/api/diagnostics\` 敏感路径与配置自动脱敏（单用户 PC/TV/Mobile 行为完全兼容）。
-          - **稳定性与边界修复**：补全私有/回环/CGNAT/IPv6 特殊网段 SSRF 拦截与 3xx 重定向逐跳校验；为内嵌 HTTP 服务请求读取增加 30 秒超时与渐进式请求体上限保护；修复锁中毒恢复、离线 \`Disabled\` 模式保护、旧版 PC 自定义更新源空值兼容及双源剧评分页/缓存驱逐问题。
+          - **连载状态识别与元数据补全（#46）**：\`detail\` / 内容模型新增连载状态（连载中 / 已完结）与更新进度解析，支撑各端连载标识与续集预约判断；感谢 [@heyvye](https://github.com/heyvye) 贡献。
+          - **游客模式槽位切换与多账号完善（#53）**：支持游客槽位切换并保留退出后的游客本地数据，登录态与游客态互不串扰；感谢 [@heyvye](https://github.com/heyvye) 贡献。
+          - **退出登录会话备份清理修复（#52）**：退出账号时同步删除会话备份文件，避免冷启动时误从备份恢复已退出账号；感谢 [@heyvye](https://github.com/heyvye) 贡献。
 
           ### 附件说明
 

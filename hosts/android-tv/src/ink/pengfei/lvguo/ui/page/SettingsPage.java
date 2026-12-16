@@ -58,6 +58,11 @@ public class SettingsPage extends Page {
     }
 
     private static final String[] ZOOM_LABELS = {"完整画幅", "2:3", "3:4"};
+    private static final String[] PORTRAIT_MODE_LABELS = {
+            "关闭（省电）", "完整画幅 + 氛围背景", "放大 2:3", "放大 2:3 + 氛围背景", "放大 3:4", "放大 3:4 + 氛围背景"
+    };
+    private static final String[] CLOCK_MODE_LABELS = {"关闭", "每 30 分钟报时", "每 60 分钟报时", "右上角常驻显示"};
+    private static final String[] RELATED_MODE_LABELS = {"默认折叠", "自动展开", "隐藏入口"};
     private static final String[] QUALITIES = {"1080p", "720p", "540p", "480p", "360p"};
     private static final String[] QUALITY_LABEL = {"1080P 超清", "720P 高清", "540P 标清", "480P 流畅", "360P 省流"};
     private static final String[] THEME_LABEL = {"跟随系统", "浅色", "深色", "按时间段"};
@@ -199,27 +204,16 @@ public class SettingsPage extends Page {
         play.items.add(new Item("speedlock", "保持倍速", () -> App.prefs().getBoolean("speed_lock", false) ? "开启" : "关闭", row ->
                 choiceOnOff(row, "保持倍速", "换集后沿用倍速", App.prefs().getBoolean("speed_lock", false),
                         on -> App.prefs().edit().putBoolean("speed_lock", on).apply())));
-        play.items.add(new Item("player_clock", "播放页时间", () -> App.prefs().getBoolean("player_clock", false) ? "开启" : "关闭", row ->
-                choiceOnOff(row, "播放页时间", "在正式播放页右上角显示实时时间", App.prefs().getBoolean("player_clock", false),
-                        on -> App.prefs().edit().putBoolean("player_clock", on).apply())));
         play.items.add(new Item("player_mini_progress", "底部迷你进度条", () -> App.prefs().getBoolean("player_mini_progress", false) ? "开启" : "关闭", row ->
                 choiceOnOff(row, "底部迷你进度条", "在正式播放页隐藏控制栏时底部常驻细进度条", App.prefs().getBoolean("player_mini_progress", false),
                         on -> App.prefs().edit().putBoolean("player_mini_progress", on).apply())));
-        // 竖屏视频体验进阶：关闭时用 SurfaceView（更省 GPU）；开启后启用下方两项，并改用 TextureView 渲染。
-        play.items.add(new Item("portrait_advanced", "竖屏视频体验进阶",
-                () -> advanced() ? "开启" : "关闭", row ->
-                choiceOnOff(row, "竖屏视频体验进阶", "开启放大画幅及氛围背景，会稍加性能负载", advanced(), on -> {
-                    App.prefs().edit().putBoolean("portrait_advanced", on).apply();
-                    if (on) seedAdvancedIfUnset();
-                })));
-        play.items.add(new Item("portrait_zoom", "竖屏视频放大裁切",
-                () -> ZOOM_LABELS[zoomIndex()], row ->
-                TvDialog.choose(host, "竖屏视频放大裁切", null, ZOOM_LABELS, zoomIndex(), row, i -> {
-                    App.prefs().edit().putInt("portrait_zoom", i).apply(); refreshRows(); }), () -> advanced()));
-        play.items.add(new Item("ambient_bg", "竖屏视频氛围背景",
-                () -> App.prefs().getBoolean("ambient_bg", false) ? "开启" : "关闭", row ->
-                choiceOnOff(row, "竖屏视频氛围背景", null, App.prefs().getBoolean("ambient_bg", false),
-                        on -> App.prefs().edit().putBoolean("ambient_bg", on).apply()), () -> advanced()));
+        // 竖屏视频增强：合并「体验进阶 / 放大裁切 / 氛围背景」为单一预设项，保留原 prefs 键兼容。
+        play.items.add(new Item("portrait_mode", "竖屏视频增强", SettingsPage::portraitModeSummary, row ->
+                TvDialog.choose(host, "竖屏视频增强", "开启放大画幅或氛围背景会改用 TextureView，略增性能开销",
+                        PORTRAIT_MODE_LABELS, portraitModeIndex(), row, i -> {
+                            applyPortraitMode(i);
+                            refreshRows();
+                        })));
         sections.add(play);
 
         Section danmaku = new Section("danmaku", "弹幕", IconView.DANMAKU, null);
@@ -264,20 +258,18 @@ public class SettingsPage extends Page {
                     host.applyRailLabels();
                     refreshRows();
                 })));
-
         look.items.add(new Item("playback_focus_style", "选中样式", () -> ink.pengfei.lvguo.PlaybackHostActivity.playbackFocusOutline() ? "描边" : "填充", row ->
                 TvDialog.choose(host, "选中样式", "仅在播放页面生效，描边模式可减少焦点对画面的遮挡", new String[]{"填充", "描边"},
                         ink.pengfei.lvguo.PlaybackHostActivity.playbackFocusOutline() ? 1 : 0, row, i -> {
                             App.prefs().edit().putInt("playback_focus_style", i).apply();
                             refreshRows();
                         })));
-
         final String[] cardLines = {"1 行", "2 行", "3 行"};
         look.items.add(new Item("card_lines", "剧名行数", () -> cardLines[Ui.cardTitleLines - 1], row ->
                 TvDialog.choose(host, "剧名行数", "卡片标题最多显示几行", cardLines, Ui.cardTitleLines - 1, row, i -> {
                     App.prefs().edit().putInt("card_title_lines", i + 1).apply();
                     Ui.loadCardTitleLines(host);
-                    host.invalidateCardPages();   // 其他页下次进入时按新行数重建；设置页只刷新这一行
+                    host.invalidateCardPages();
                     refreshRows();
                 })));
         look.items.add(new Item("search_page", "搜索页键盘", () ->
@@ -288,20 +280,13 @@ public class SettingsPage extends Page {
                             host.invalidateSearchPage();
                             refreshRows();
                         })));
-        look.items.add(new Item("detail_related_show", "详情同 IP 入口", () ->
-                App.prefs().getBoolean("detail_related_show", true) ? "显示" : "隐藏", row ->
-                TvDialog.choose(host, "详情同 IP 入口", "控制详情页是否显示「同 IP」按钮及原著/同系列内容",
-                        new String[]{"显示", "隐藏"},
-                        App.prefs().getBoolean("detail_related_show", true) ? 0 : 1, row, i -> {
-                            App.prefs().edit().putBoolean("detail_related_show", i == 0).apply();
-                            refreshRows();
-                        })));
-        look.items.add(new Item("detail_related_auto_expand", "同 IP 默认展开", () ->
-                App.prefs().getBoolean("detail_related_auto_expand", false) ? "开启" : "关闭", row ->
-                TvDialog.choose(host, "同 IP 默认展开", "开启后进入详情页自动展开原著与同 IP 剧集（仅入口显示时生效）",
-                        new String[]{"关闭", "开启"},
-                        App.prefs().getBoolean("detail_related_auto_expand", false) ? 1 : 0, row, i -> {
-                            App.prefs().edit().putBoolean("detail_related_auto_expand", i == 1).apply();
+        look.items.add(new Item("detail_related", "详情同 IP 推荐", () -> RELATED_MODE_LABELS[relatedModeIndex()], row ->
+                TvDialog.choose(host, "详情同 IP 推荐", "控制详情页原著与同系列内容的显示方式",
+                        RELATED_MODE_LABELS, relatedModeIndex(), row, i -> {
+                            App.prefs().edit()
+                                    .putBoolean("detail_related_show", i != 2)
+                                    .putBoolean("detail_related_auto_expand", i == 1)
+                                    .apply();
                             refreshRows();
                         })));
         sections.add(look);
@@ -328,39 +313,6 @@ public class SettingsPage extends Page {
                     TvDialog.confirm(host, "清空观看记录？", "将同步清空红果 App 的观看历史。", "清空", () -> { Store.clearHistory(); host.toast("正在同步删除记录"); refreshRows(); })), row);
         }));
         sections.add(storage);
-
-        Section account = new Section("account", "账号", IconView.USER, null);
-        account.items.add(new Item("account", "账号信息", () -> {
-            if (!Session.loggedIn()) return "游客";
-            String n = Session.profile().name;
-            return n == null || n.isEmpty() ? "已登录" : n;
-        }, row -> {
-            if (!Session.loggedIn()) {
-                ink.pengfei.lvguo.ui.widget.DetailPanel.Spec spec = new ink.pengfei.lvguo.ui.widget.DetailPanel.Spec()
-                        .icon(IconView.USER).title("游客").subtitle("本机游客模式，登录后可同步红果的收藏与进度");
-                spec.action("管理账号", false, () -> host.startActivity(
-                        new android.content.Intent(host, ink.pengfei.lvguo.ui.AccountPickerActivity.class)));
-                ink.pengfei.lvguo.ui.widget.DetailPanel.show(host, spec, row);
-                return;
-            }
-            Session.Profile pf = Session.profile();
-            String nick = pf.name == null || pf.name.isEmpty() ? "红果用户" : pf.name;
-            ink.pengfei.lvguo.ui.widget.DetailPanel.Spec spec = new ink.pengfei.lvguo.ui.widget.DetailPanel.Spec()
-                    .avatar(ink.pengfei.lvguo.img.ImageUrls.compatible(pf.avatar), nick.substring(0, nick.offsetByCodePoints(0, 1)))
-                    .title(nick).subtitle(pf.signature == null || pf.signature.isEmpty() ? "红果账号 · 收藏与进度实时同步" : pf.signature);
-            if (pf.vip) spec.fact("会员", "VIP");
-            long hours = pf.watchMs / 3_600_000L;
-            if (hours > 0) spec.fact("累计观看", hours + " 小时");
-            if (pf.activeDays > 0) spec.fact("活跃", pf.activeDays + " 天");
-            spec.fact("看过 / 追剧", Store.history().size() + " / " + Store.favorites().size());
-            ink.pengfei.lvguo.ui.widget.DetailPanel.show(host, spec.action("退出登录", true, () ->
-                        TvDialog.confirm(host, "退出登录？", "退出后需重新登录。", "退出登录", () -> {
-                            Session.logout();
-                            host.toast("已退出登录");
-                            refreshRows();
-                        })), row);
-        }));
-        // 账号不放在设置里：退出在「我的」页右上角
 
         Section about = new Section("about", "关于", IconView.INFO, "管理应用与 Core 更新");
         String v = ""; try { v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName; } catch (Exception ignored) {}
@@ -460,29 +412,18 @@ public class SettingsPage extends Page {
     private void afterRestChange() { refreshRows(); RestMode.enforce(host); }
 
     private void buildCareSections() {
-        Section care = new Section("care", "提醒", IconView.HISTORY,
-                "仅在播放时提示。");
+        Section care = new Section("care", "护眼", IconView.MOON,
+                "久看提醒仅在播放时提示；休息时段内无法使用应用与手机遥控。");
+        care.items.add(new Item("care_clock", "播放页时间", () -> CLOCK_MODE_LABELS[clockModeIndex()], row ->
+                TvDialog.choose(host, "播放页时间", "控制正式播放页右上角的时间报时或常驻显示",
+                        CLOCK_MODE_LABELS, clockModeIndex(), row, i -> {
+                            applyClockMode(i);
+                            refreshRows();
+                        })));
         care.items.add(new Item("care_remind", "久看提醒", () -> WatchCare.remindOn() ? "开启" : "关闭", row ->
                 choiceOnOff(row, "久看提醒", "连续观看每满 1 小时提示一次",
                         WatchCare.remindOn(), on -> WatchCare.setRemindOn(on))));
-        care.items.add(new Item("care_clock", "整点报时",
-                () -> App.prefs().getBoolean("player_clock", false) ? "已停用（已开常驻时间）" : WatchCare.clockLabel(WatchCare.clockStep()),
-                row -> {
-            if (App.prefs().getBoolean("player_clock", false)) {
-                android.widget.Toast.makeText(host, "已开启「播放页时间」常驻显示，整点报时自动失效", android.widget.Toast.LENGTH_SHORT).show();
-                return;
-            }
-            String[] labels = new String[WatchCare.CLOCK_OPTIONS.length];
-            for (int i = 0; i < labels.length; i++) labels[i] = WatchCare.clockLabel(WatchCare.CLOCK_OPTIONS[i]);
-            TvDialog.choose(host, "整点报时", "在画面右上角显示当前时间",
-                    labels, indexOf(WatchCare.CLOCK_OPTIONS, WatchCare.clockStep(), 0), row, i -> {
-                        WatchCare.setClock(WatchCare.CLOCK_OPTIONS[i]); refreshRows(); });
-        }));
-        sections.add(care);
-
-        Section rest = new Section("rest", "休息", IconView.MOON,
-                "休息时段内无法使用应用与手机遥控。");
-        rest.items.add(new Item("rest_on", "强制休息", () -> RestMode.enabled() ? "开启" : "关闭", row -> {
+        care.items.add(new Item("rest_on", "强制休息", () -> RestMode.enabled() ? "开启" : "关闭", row -> {
             if (restLocked()) return;
             TvDialog.choose(host, "强制休息", null, new String[]{"开启", "关闭"}, RestMode.enabled() ? 0 : 1, row, i -> {
                 boolean on = i == 0;
@@ -496,12 +437,12 @@ public class SettingsPage extends Page {
                 afterRestChange();
             });
         }));
-        rest.items.add(new Item("rest_range", "休息时段", () -> RestMode.rangeLabel(), row -> {
+        care.items.add(new Item("rest_range", "休息时段", () -> RestMode.rangeLabel(), row -> {
             if (restLocked()) return;
             ink.pengfei.lvguo.ui.widget.TimeRangeDialog.show(host, "休息时段", "结束早于开始则为次日", RestMode.startMinute(), RestMode.endMinute(), row,
                     (start, end) -> { RestMode.setStart(start); RestMode.setEnd(end); afterRestChange(); });
         }));
-        rest.items.add(new Item("rest_warn", "提前预告", () -> RestMode.warnLabel(RestMode.warnSeconds()), row -> {
+        care.items.add(new Item("rest_warn", "提前预告", () -> RestMode.warnLabel(RestMode.warnSeconds()), row -> {
             if (restLocked()) return;
             String[] labels = new String[RestMode.WARN_OPTIONS.length];
             for (int i = 0; i < labels.length; i++) labels[i] = RestMode.warnLabel(RestMode.WARN_OPTIONS[i]);
@@ -509,7 +450,7 @@ public class SettingsPage extends Page {
                     indexOf(RestMode.WARN_OPTIONS, RestMode.warnSeconds(), -1), row, i -> {
                         RestMode.setWarn(RestMode.WARN_OPTIONS[i]); refreshRows(); });
         }));
-        sections.add(rest);
+        sections.add(care);
 
         Section remote = new Section("remote", "遥控", IconView.LOCK, REMOTE_NOTE);
         remote.items.add(new Item("remote_on", "手机遥控", () -> RemoteAuth.remoteOn() ? "开启" : "关闭", row ->
@@ -562,12 +503,53 @@ public class SettingsPage extends Page {
 
     private static boolean advanced() { return App.prefs().getBoolean("portrait_advanced", false); }
     private static int zoomIndex() { return Math.max(0, Math.min(2, App.prefs().getInt("portrait_zoom", 0))); }
-    /** 首次开启进阶时给两个子项默认值（3:4 + 氛围开）；用户调过的值不覆盖。 */
-    private static void seedAdvancedIfUnset() {
+    private static int portraitModeIndex() {
+        if (!advanced()) return 0;
+        int z = zoomIndex();
+        boolean bg = App.prefs().getBoolean("ambient_bg", false);
+        if (z == 0) return bg ? 1 : 0;
+        if (z == 1) return bg ? 3 : 2;
+        return bg ? 5 : 4;
+    }
+    private static String portraitModeSummary() {
+        if (!advanced()) return "关闭";
+        int z = zoomIndex();
+        boolean bg = App.prefs().getBoolean("ambient_bg", false);
+        return ZOOM_LABELS[z] + (bg ? " · 氛围背景" : "");
+    }
+    private static void applyPortraitMode(int mode) {
         android.content.SharedPreferences.Editor e = App.prefs().edit();
-        if (!App.prefs().contains("portrait_zoom")) e.putInt("portrait_zoom", 2);
-        if (!App.prefs().contains("ambient_bg")) e.putBoolean("ambient_bg", true);
+        if (mode == 0) {
+            e.putBoolean("portrait_advanced", false).apply();
+            return;
+        }
+        e.putBoolean("portrait_advanced", true);
+        if (mode == 1) e.putInt("portrait_zoom", 0).putBoolean("ambient_bg", true);
+        else if (mode == 2) e.putInt("portrait_zoom", 1).putBoolean("ambient_bg", false);
+        else if (mode == 3) e.putInt("portrait_zoom", 1).putBoolean("ambient_bg", true);
+        else if (mode == 4) e.putInt("portrait_zoom", 2).putBoolean("ambient_bg", false);
+        else e.putInt("portrait_zoom", 2).putBoolean("ambient_bg", true);
         e.apply();
+    }
+    private static int clockModeIndex() {
+        if (App.prefs().getBoolean("player_clock", false)) return 3;
+        int step = WatchCare.clockStep();
+        if (step == 30) return 1;
+        if (step == 60) return 2;
+        return 0;
+    }
+    private static void applyClockMode(int mode) {
+        if (mode == 3) {
+            App.prefs().edit().putBoolean("player_clock", true).apply();
+            WatchCare.setClock(0);
+        } else {
+            App.prefs().edit().putBoolean("player_clock", false).apply();
+            WatchCare.setClock(mode == 1 ? 30 : mode == 2 ? 60 : 0);
+        }
+    }
+    private static int relatedModeIndex() {
+        if (!App.prefs().getBoolean("detail_related_show", true)) return 2;
+        return App.prefs().getBoolean("detail_related_auto_expand", false) ? 1 : 0;
     }
     private static int resumeMode() { return Math.max(0, Math.min(2, App.prefs().getInt("resume_on_launch", 0))); }
     private static int qualityIndex() {
@@ -684,11 +666,18 @@ public class SettingsPage extends Page {
         return -1;
     }
 
-    private void focusRow(String key) {
+    private View rowByKey(String key) {
+        if (rows == null || key == null) return null;
         for (int i = 0; i < rows.getChildCount(); i++) {
             View r = rows.getChildAt(i);
-            if (key.equals(r.getTag())) { r.requestFocus(); return; }
+            if (key.equals(r.getTag())) return r;
         }
+        return null;
+    }
+
+    private void focusRow(String key) {
+        View r = rowByKey(key);
+        if (r != null) r.requestFocus();
     }
 
     private void focusFirstRow() {

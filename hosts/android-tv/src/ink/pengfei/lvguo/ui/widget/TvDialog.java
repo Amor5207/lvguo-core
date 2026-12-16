@@ -12,7 +12,9 @@ public final class TvDialog {
   TextView cancel=Ui.action(host,"取消",-1,false);cancel.setOnClickListener(v->d.dismiss());actions.addView(cancel,Ui.lp(-2,Ui.dp(host,46)));
   TextView ok=Ui.action(host,action,-1,false);ok.setOnClickListener(v->{d.dismiss();accept.run();});LinearLayout.LayoutParams op=Ui.lp(-2,Ui.dp(host,46));op.leftMargin=Ui.dp(host,18);actions.addView(ok,op);
   d.setContentView(panel);Ui.popIn(panel);d.setCanceledOnTouchOutside(false);Ui.closeOnBack(d);d.show();
-  Window w=d.getWindow();if(w!=null){w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));w.setLayout(Math.min(Ui.dp(host,520),host.getResources().getDisplayMetrics().widthPixels-Ui.dp(host,40)),-2);w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);w.setDimAmount(.55f);}cancel.requestFocus();return d;
+  Window w=d.getWindow();if(w!=null){w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));w.setLayout(Math.min(Ui.dp(host,520),host.getResources().getDisplayMetrics().widthPixels-Ui.dp(host,40)),-2);w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);w.setDimAmount(.55f);}
+  cancel.setFocusableInTouchMode(true);cancel.requestFocus();cancel.post(cancel::requestFocus);
+  return d;
  }
  /**
   * 二级选择弹窗：列出所有选项，当前值打勾、焦点落在当前值上；选完回调 pick(index)。
@@ -30,11 +32,12 @@ public final class TvDialog {
   for(int n=0;n<options.length;n++){
    final int idx=n;final boolean on=n==selected;
    LinearLayout row=Ui.row(host);row.setGravity(Gravity.CENTER_VERTICAL);row.setFocusable(true);Ui.padding(row,18,0,14,0);
+   if(android.os.Build.VERSION.SDK_INT>=26)row.setDefaultFocusHighlightEnabled(false);
    TextView label=Ui.text(host,options[n],17,Ui.TEXT,on);row.addView(label,Ui.lp(0,-2,1));
    ink.pengfei.lvguo.ui.IconView check=new ink.pengfei.lvguo.ui.IconView(host,ink.pengfei.lvguo.ui.IconView.CHECK,18);check.setVisibility(on?View.VISIBLE:View.INVISIBLE);
    row.addView(check,Ui.lp(Ui.dp(host,18),Ui.dp(host,18)));
    Runnable paint=()->{boolean f=row.hasFocus();row.setBackground(f?Ui.round(host,Ui.FOCUS_FILL,12):null);int fg=f?Ui.ON_FOCUS:on?Ui.ACCENT_TEXT:Ui.TEXT;label.setTextColor(fg);check.setColor(fg);};
-   paint.run();row.setOnFocusChangeListener((v,f)->paint.run());
+   paint.run();row.setOnFocusChangeListener((v,f)->{if(!f)row.setFocusableInTouchMode(false);paint.run();});
    row.setOnClickListener(v->{selectedOption[0]=true;d.dismiss();pick.pick(idx);});
    LinearLayout.LayoutParams lp=Ui.lp(-1,Ui.dp(host,50));lp.bottomMargin=Ui.dp(host,4);list.addView(row,lp);
    if(on||focus==null&&n==0)focus=row;
@@ -45,7 +48,7 @@ public final class TvDialog {
   d.setOnDismissListener(x->{if(!selectedOption[0]&&returnFocus!=null)returnFocus.post(returnFocus::requestFocus);});
   d.show();
   Window w=d.getWindow();if(w!=null){w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));w.setLayout(Math.min(Ui.dp(host,460),host.getResources().getDisplayMetrics().widthPixels-Ui.dp(host,40)),-2);w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);w.setDimAmount(.55f);}
-  if(focus!=null)focus.requestFocus();
+  if(focus!=null){final View initialFocus=focus;initialFocus.setFocusableInTouchMode(true);initialFocus.requestFocus();initialFocus.post(initialFocus::requestFocus);}
   return d;
  }
 }

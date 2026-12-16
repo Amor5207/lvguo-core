@@ -61,8 +61,13 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private int lastMetricsFrames=-1,lastMetricsDropped=-1;
     private Runnable startMonitor;
     private volatile int sequence;
+    private static final float[] PLAYBACK_SPEEDS = {0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.25f, 2.5f, 2.75f, 3.0f};
     private FrameLayout root, loading, episodeOverlay;
-    private LinearLayout top, deck, episodeSheet;
+    private LinearLayout top, deck, episodeSheet, quickBar, quickStripRow;
+    private HorizontalScrollView quickStripScroll;
+    private TextView quickBarTitle, quickBarHint;
+    private View quickBarRestoreFocus;
+    private boolean quickBarRestoreChrome;
     private TextView title, subtitle, time, readyHint, loadingText, episodeButton;
     private FrameLayout centerToggle;
     private IconView centerToggleIcon;
@@ -232,7 +237,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             view.getHolder().addCallback(this);
             surface=view;
         }
-        surface.setOnClickListener(v->{ if(feedMode){showFeedInfo();return;} if(chromeVisible) hideChrome(); else revealControls(); });
+        surface.setOnClickListener(v->{ if(isQuickBarOpen()){closeQuickBar(true);return;} if(feedMode){showFeedInfo();return;} if(chromeVisible) hideChrome(); else revealControls(); });
         root.addView(surface,new FrameLayout.LayoutParams(-1,-1));
         danmaku=new ink.pengfei.lvguo.ui.widget.DanmakuView(this);
         root.addView(danmaku,new FrameLayout.LayoutParams(-1,-1));
@@ -342,6 +347,30 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         loading.setOnClickListener(v->{ if(failed) playAt(index); });
         root.addView(loading,new FrameLayout.LayoutParams(-1,-1));
         centerToggle.bringToFront();
+
+        quickBar=Ui.column(this);
+        quickBar.setPadding(dp(feedMode?32:48),dp(36),dp(feedMode?32:48),dp(feedMode?18:26));
+        quickBar.setBackground(scrim(false));
+        quickBar.setClipChildren(false);quickBar.setClipToPadding(false);
+        quickBar.setVisibility(View.GONE);
+        LinearLayout quickHeader=Ui.row(this);quickHeader.setGravity(Gravity.CENTER_VERTICAL);
+        quickBarTitle=text("",16,0xFFFFFFFF,true);
+        quickHeader.addView(quickBarTitle,Ui.lp(-2,-2));
+        quickBarHint=text("左右选择 · 确定生效 · 返回关闭",12,0x99FFFFFF,false);
+        LinearLayout.LayoutParams qhLp=Ui.lp(-2,-2);qhLp.leftMargin=dp(14);
+        quickHeader.addView(quickBarHint,qhLp);
+        quickBar.addView(quickHeader,Ui.lp(-1,-2));
+        quickStripScroll=new HorizontalScrollView(this);
+        quickStripScroll.setHorizontalScrollBarEnabled(false);
+        quickStripScroll.setFocusable(false);
+        quickStripScroll.setClipChildren(false);quickStripScroll.setClipToPadding(false);
+        quickStripRow=Ui.row(this);
+        quickStripRow.setGravity(Gravity.CENTER_VERTICAL);
+        quickStripRow.setClipChildren(false);quickStripRow.setClipToPadding(false);
+        quickStripScroll.addView(quickStripRow,new FrameLayout.LayoutParams(-2,-2));
+        LinearLayout.LayoutParams qsLp=Ui.lp(-1,-2);qsLp.topMargin=dp(14);
+        quickBar.addView(quickStripScroll,qsLp);
+        root.addView(quickBar,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
 
         episodeOverlay=new FrameLayout(this);
         episodeOverlay.setBackgroundColor(0x99000000);
@@ -1735,12 +1764,24 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         forcedAboveCeiling=chosen==null;
         return chosen!=null?chosen:highestAvailable;
     }
-    private boolean overlayOpen(){return isEpisodeOpen() || commentsOpen || (settingsDialog!=null && settingsDialog.isShowing());}
+    private boolean isQuickBarOpen(){return quickBar!=null && quickBar.getVisibility()==View.VISIBLE;}
+    private boolean overlayOpen(){return isEpisodeOpen() || commentsOpen || isQuickBarOpen() || (settingsDialog!=null && settingsDialog.isShowing());}
 
+    private static String formatSpeed(float rate){
+        if(rate==(int)rate)return String.format(Locale.US,"%.1f×",rate);
+        return String.format(Locale.US,"%.2f",rate).replaceAll("0$","")+"×";
+    }
+    private static String qualityChipLabel(int shortSide){
+        if(shortSide>=1080)return shortSide+"P 超清";
+        if(shortSide>=720)return shortSide+"P 高清";
+        if(shortSide>=540)return shortSide+"P 标清";
+        if(shortSide>=480)return shortSide+"P 流畅";
+        return shortSide+"P 省流";
+    }
     private void updateSettingsLabels(){
         String quality=prepared && activeGear!=null?activeGear.shortSide()+"P":prefer==null?"720P":prefer.toUpperCase(Locale.US);
         ink.pengfei.lvguo.remote.PlaybackControl.settings(playbackSpeed,quality);
-        if(speedButton!=null)speedButton.setText(String.format(Locale.US,"%.2f",playbackSpeed).replaceAll("0$","")+"×"+(speedLocked?" · 锁定":""));
+        if(speedButton!=null)speedButton.setText(formatSpeed(playbackSpeed)+(speedLocked?" · 锁定":""));
         if(qualityButton!=null)qualityButton.setText(quality);
     }
     private void applyPlaybackSpeed(boolean feedback){
@@ -1751,8 +1792,8 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 appliedSpeed=playbackSpeed;
             }
             if((paused || !foreground) && player.isPlaying())player.pause();
-            if(feedback)toast("播放速度 "+playbackSpeed+"×");
-        }catch(RuntimeException error){playbackSpeed=1f;if(feedback)toast("设备不支持该倍速，已恢复 1x");}
+            if(feedback)toast("播放速度 "+formatSpeed(playbackSpeed));
+        }catch(RuntimeException error){playbackSpeed=1f;if(feedback)toast("设备不支持该倍速，已恢复 1.0×");}
         updateSettingsLabels();
     }
     private interface ChoiceAction { void accept(int index); }
@@ -1807,41 +1848,151 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             if(value!=null){LinearLayout.LayoutParams vl=Ui.lp(-2,-2);vl.rightMargin=dp(8);row.addView(value,vl);}
             IconView check=new IconView(this,IconView.CHECK,18);check.setVisibility(on?View.VISIBLE:value!=null?View.GONE:View.INVISIBLE);row.addView(check,Ui.lp(dp(18),dp(18)));
             Runnable paint=()->{boolean f=row.hasFocus();row.setBackground(f?Ui.round(this,Ui.FOCUS_FILL,12):null);int fg=f?Ui.ON_FOCUS:on?Ui.ACCENT_TEXT:Ui.TEXT;label.setTextColor(fg);check.setColor(fg);if(value!=null)value.setTextColor(f?Ui.ON_FOCUS:Ui.TEXT_3);};
-            paint.run();row.setOnFocusChangeListener((v,f)->paint.run());
+            paint.run();row.setOnFocusChangeListener((v,f)->{if(!f)row.setFocusableInTouchMode(false);paint.run();});
             row.setOnClickListener(v->{dialog.dismiss();chosen.accept(choice);});
             LinearLayout.LayoutParams lp=Ui.lp(-1,dp(50));lp.bottomMargin=dp(4);list.addView(row,lp);buttons.add(row);
         }
         dialog.setOnDismissListener(d->{if(settingsDialog==dialog)settingsDialog=null;if(!destroyed)restoreChrome(visibleBefore,focusedBefore);});
         dialog.setContentView(panel);ink.pengfei.lvguo.ui.Ui.popIn(panel);dialog.show();Window w=dialog.getWindow();
         if(w!=null){w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);w.getDecorView().setSystemUiVisibility(getWindow().getDecorView().getSystemUiVisibility());w.setBackgroundDrawableResource(android.R.color.transparent);w.setLayout(Math.min(dp(440),root.getWidth()-dp(48)),Math.min(root.getHeight()-dp(48),dp(80+(hint==null||hint.isEmpty()?0:44)+items.size()*56)));}
-        if(!buttons.isEmpty())buttons.get(Math.max(0,Math.min(focus,buttons.size()-1))).requestFocus();
+        if(!buttons.isEmpty()){final View init=buttons.get(Math.max(0,Math.min(focus,buttons.size()-1)));init.setFocusableInTouchMode(true);init.requestFocus();init.post(init::requestFocus);}
     }
-    private void openSpeed(){
-        final float[] rates={.75f,1f,1.25f,1.5f,1.75f,2f};List<String> labels=new ArrayList<>();int selected=1;
-        for(int n=0;n<rates.length;n++){labels.add(rates[n]+"×"+(rates[n]==1?"  正常速度":""));if(rates[n]==playbackSpeed)selected=n;}
-        labels.add("换集保持倍速\t"+(speedLocked?"开启":"关闭"));
-        options("倍速",labels,selected,n->{
-            if(n==rates.length){speedLocked=!speedLocked;App.prefs().edit().putBoolean("speed_lock",speedLocked).putFloat("play_speed",playbackSpeed).apply();updateSettingsLabels();openSpeed();}
-            else{playbackSpeed=rates[n];if(speedLocked)App.prefs().edit().putFloat("play_speed",playbackSpeed).apply();applyPlaybackSpeed(true);}
+    private static final class QuickChip {
+        final String label;
+        final boolean selected;
+        final boolean dividerBefore;
+        final Runnable onClick;
+        QuickChip(String label,boolean selected,boolean dividerBefore,Runnable onClick){
+            this.label=label;this.selected=selected;this.dividerBefore=dividerBefore;this.onClick=onClick;
+        }
+    }
+    private void openQuickStrip(String heading,List<QuickChip> chips,int focusIndex){
+        if(quickBar==null || chips.isEmpty())return;
+        boolean alreadyOpen=isQuickBarOpen();
+        if(!alreadyOpen){
+            quickBarRestoreChrome=chromeVisible;
+            quickBarRestoreFocus=focusedView();
+        }
+        ui.removeCallbacks(hideTask);
+        if(deck!=null){deck.animate().cancel();deck.setVisibility(View.INVISIBLE);deck.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);}
+        if(centerToggle!=null){centerToggle.animate().cancel();centerToggle.setVisibility(View.INVISIBLE);}
+        quickBarTitle.setText(heading);
+        quickStripRow.removeAllViews();
+        final List<TextView> views=new ArrayList<>();
+        for(int i=0;i<chips.size();i++){
+            final QuickChip item=chips.get(i);
+            if(item.dividerBefore){
+                View div=new View(this);
+                div.setBackgroundColor(0x40FFFFFF);
+                LinearLayout.LayoutParams dlp=Ui.lp(dp(1),dp(22));
+                dlp.leftMargin=dp(6);dlp.rightMargin=dp(16);
+                quickStripRow.addView(div,dlp);
+            }
+            final TextView chip=text(item.label,15,0xFFFFFFFF,item.selected);
+            chip.setId(View.generateViewId());
+            chip.setSingleLine(true);
+            chip.setGravity(Gravity.CENTER);
+            chip.setFocusable(true);
+            chip.setClickable(true);
+            if(android.os.Build.VERSION.SDK_INT>=26)chip.setDefaultFocusHighlightEnabled(false);
+            chip.setMinWidth(dp(74));
+            Ui.padding(chip,18,0,18,0);
+            playbackTile(chip,false,item.selected,22);
+            chip.setOnFocusChangeListener((v,has)->{
+                if(!has)chip.setFocusableInTouchMode(false);
+                playbackTile(chip,has,item.selected,22);
+                if(has && quickStripScroll!=null){
+                    int target=chip.getLeft()-Math.max(0,(quickStripScroll.getWidth()-chip.getWidth())/2);
+                    quickStripScroll.smoothScrollTo(Math.max(0,target),0);
+                }
+            });
+            chip.setOnClickListener(v->item.onClick.run());
+            LinearLayout.LayoutParams clp=Ui.lp(-2,dp(44));
+            if(i<chips.size()-1)clp.rightMargin=dp(10);
+            quickStripRow.addView(chip,clp);
+            views.add(chip);
+        }
+        for(int i=0;i<views.size();i++){
+            View v=views.get(i);
+            v.setNextFocusLeftId(views.get(i==0?0:i-1).getId());
+            v.setNextFocusRightId(views.get(i==views.size()-1?i:i+1).getId());
+            v.setNextFocusUpId(v.getId());
+            v.setNextFocusDownId(v.getId());
+        }
+        quickBar.animate().cancel();
+        if(!alreadyOpen){
+            quickBar.setVisibility(View.VISIBLE);
+            quickBar.setAlpha(0f);
+            quickBar.setTranslationY(dp(20));
+            quickBar.animate().alpha(1f).translationY(0f).setDuration(150).start();
+        }else{
+            quickBar.setAlpha(1f);
+            quickBar.setTranslationY(0f);
+        }
+        final int targetIdx=Math.max(0,Math.min(focusIndex,views.size()-1));
+        quickStripScroll.post(()->{
+            if(!isQuickBarOpen() || targetIdx>=views.size())return;
+            TextView target=views.get(targetIdx);
+            target.setFocusableInTouchMode(true);
+            target.requestFocus();
+            int scrollX=target.getLeft()-Math.max(0,(quickStripScroll.getWidth()-target.getWidth())/2);
+            quickStripScroll.scrollTo(Math.max(0,scrollX),0);
         });
     }
+    private void closeQuickBar(boolean restore){
+        if(!isQuickBarOpen())return;
+        quickBar.animate().cancel();
+        quickBar.setVisibility(View.GONE);
+        if(restore && !destroyed)restoreChrome(quickBarRestoreChrome,quickBarRestoreFocus);
+    }
+    private void openSpeed(){openSpeed(-1);}
+    private void openSpeed(int focusOverride){
+        List<QuickChip> chips=new ArrayList<>();
+        int selected=2;
+        for(int n=0;n<PLAYBACK_SPEEDS.length;n++){
+            final float rate=PLAYBACK_SPEEDS[n];
+            boolean cur=Math.abs(rate-playbackSpeed)<0.001f;
+            if(cur)selected=n;
+            chips.add(new QuickChip(formatSpeed(rate),cur,false,()->{
+                playbackSpeed=rate;
+                if(speedLocked)App.prefs().edit().putFloat("play_speed",playbackSpeed).apply();
+                applyPlaybackSpeed(true);
+                closeQuickBar(true);
+            }));
+        }
+        final int lockIndex=chips.size();
+        chips.add(new QuickChip("换集保持 · "+(speedLocked?"开":"关"),speedLocked,true,()->{
+            speedLocked=!speedLocked;
+            App.prefs().edit().putBoolean("speed_lock",speedLocked).putFloat("play_speed",playbackSpeed).apply();
+            updateSettingsLabels();
+            openSpeed(lockIndex);
+        }));
+        openQuickStrip("播放倍速",chips,focusOverride>=0?focusOverride:selected);
+    }
     private void openQuality(){
-        if(episodes==null)return;final int request=sequence;Episode episode=episodes.get(index);String vid=episode.vid;
+        if(episodes==null)return;final int request=sequence;Episode episode=episodes.get(index);
         ui.removeCallbacks(hideTask);toast("正在读取可用清晰度");
         App.io().execute(()->{try{
             List<Gear> all=gearsFor(episode);TreeMap<Integer,Gear> choices=new TreeMap<>(Collections.reverseOrder());
             for(Gear gear:VideoDecoderSupport.compatible(all))if(gear.shortSide()>0 && gear.shortSide()<=effectiveCeiling() && !choices.containsKey(gear.shortSide()))choices.put(gear.shortSide(),gear);
             List<Gear> gears=new ArrayList<>(choices.values());
             ui.post(()->{if(destroyed || request!=sequence)return;
-                List<String> labels=new ArrayList<>();int selected=0;
-                for(int n=0;n<gears.size();n++){Gear gear=gears.get(n);labels.add(gear.shortSide()+"P");if(Objects.equals(gear.definition,prefer))selected=n;}
                 if(gears.isEmpty()){toast("本集清晰度暂未返回，请重试");return;}
-                options("清晰度",labels,selected,n->{
-                    String next=gears.get(n).definition;if(Objects.equals(next,prefer))return;
-                    restorePosition=0;restorePaused=paused;
-                    if(prepared && player!=null)try{restorePosition=player.getCurrentPosition();}catch(IllegalStateException ignored){}
-                    prefer=next;App.prefs().edit().putString("quality",prefer).apply();keepRate=true;playAt(index);
-                });
+                List<QuickChip> chips=new ArrayList<>();int selected=0;
+                for(int n=0;n<gears.size();n++){
+                    final Gear gear=gears.get(n);
+                    boolean cur=Objects.equals(gear.definition,prefer) || (activeGear!=null && Objects.equals(gear.definition,activeGear.definition));
+                    if(cur)selected=n;
+                    chips.add(new QuickChip(qualityChipLabel(gear.shortSide()),cur,false,()->{
+                        String next=gear.definition;
+                        if(Objects.equals(next,prefer)){closeQuickBar(true);return;}
+                        closeQuickBar(false);
+                        restorePosition=0;restorePaused=paused;
+                        if(prepared && player!=null)try{restorePosition=player.getCurrentPosition();}catch(IllegalStateException ignored){}
+                        prefer=next;App.prefs().edit().putString("quality",prefer).apply();keepRate=true;playAt(index);
+                    }));
+                }
+                openQuickStrip("清晰度",chips,selected);
             });
         }catch(Exception error){ui.post(()->toast("清晰度读取失败，请重试"));}});
     }
@@ -2494,6 +2645,10 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         }
         if(chromeVisible)scheduleHide();
         if(key!=KeyEvent.KEYCODE_DPAD_UP && key!=KeyEvent.KEYCODE_DPAD_DOWN)lastEpisodeTapKey=KeyEvent.KEYCODE_UNKNOWN;
+        if(isQuickBarOpen()){
+            if(key==KeyEvent.KEYCODE_MENU || key==KeyEvent.KEYCODE_DPAD_UP || key==KeyEvent.KEYCODE_DPAD_DOWN){closeQuickBar(true);return true;}
+            return false;
+        }
         if(isEpisodeOpen()){
             if(key==KeyEvent.KEYCODE_BACK || key==KeyEvent.KEYCODE_MENU){closeEpisodes();return true;}
             int digit=key>=KeyEvent.KEYCODE_0&&key<=KeyEvent.KEYCODE_9?key-KeyEvent.KEYCODE_0:key>=KeyEvent.KEYCODE_NUMPAD_0&&key<=KeyEvent.KEYCODE_NUMPAD_9?key-KeyEvent.KEYCODE_NUMPAD_0:-1;
@@ -2579,6 +2734,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         if(upNextVisible() && !chromeVisible){upNextCancelled=true;hideUpNext();discardQueuedEpisode();notice("本集播完后不再自动连播");return;}
         if(commentsDialog!=null && commentsDialog.isShowing()){ink.pengfei.lvguo.ui.widget.CommentsDialog.back(commentsDialog);return;}
         if(settingsDialog!=null && settingsDialog.isShowing()){settingsDialog.dismiss();return;}
+        if(isQuickBarOpen()){closeQuickBar(true);return;}
         if(isEpisodeOpen()){if(keypad!=null){closeKeypad();return;}if(!jumpBuffer.isEmpty()){clearJump();return;}closeEpisodes();return;}
         if(chromeVisible){hideChrome();lastBackExitAt=0;return;}
         long now=android.os.SystemClock.elapsedRealtime();
@@ -3973,8 +4129,9 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         if(action.equals("autoplay")){setAutoNext(body.optBoolean("enabled"));return;}
         if(action.equals("speedLock")){speedLocked=body.optBoolean("enabled");App.prefs().edit().putBoolean("speed_lock",speedLocked).putFloat("play_speed",playbackSpeed).apply();updateSettingsLabels();return;}
         if(action.equals("speed")){
-            float speed=(float)body.optDouble("speed",1);boolean valid=false;for(float rate:new float[]{.75f,1f,1.25f,1.5f,1.75f,2f})if(speed==rate)valid=true;
-            if(!valid)throw new IllegalArgumentException("不支持的倍速");playbackSpeed=speed;if(speedLocked)App.prefs().edit().putFloat("play_speed",speed).apply();applyPlaybackSpeed(false);return;
+            float speed=(float)body.optDouble("speed",1);float matched=-1f;
+            for(float rate:PLAYBACK_SPEEDS)if(Math.abs(speed-rate)<0.001f){matched=rate;break;}
+            if(matched<0f)throw new IllegalArgumentException("不支持的倍速");playbackSpeed=matched;if(speedLocked)App.prefs().edit().putFloat("play_speed",matched).apply();applyPlaybackSpeed(false);return;
         }
         String quality=body.optString("quality");org.json.JSONArray choices=remoteQualities();boolean valid=false;for(int n=0;n<choices.length();n++)if(quality.equals(choices.optJSONObject(n).optString("id")))valid=true;
         if(!valid)throw new IllegalArgumentException("此清晰度暂不可用");if(Objects.equals(quality,prefer))return;

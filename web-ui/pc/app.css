@@ -388,6 +388,23 @@ mark{background:none;color:var(--primary-text);font-weight:600}
 .pmenu .pm-opt .sw::after{width:16px;height:16px;left:3px;top:3px;background:#fff}
 #player .pmenu .pm-opt .sw.on{background:var(--primary)}
 #player .pmenu .pm-opt .sw.on::after{transform:translateX(16px);background:#fff}
+.pmenu.rate-p{width:276px;padding:12px 14px 10px}
+.pmenu.rate-p .rate-hd{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;font-size:13px;font-weight:600;color:rgba(255,255,255,.72)}
+.pmenu.rate-p .rate-val-wrap{display:flex;align-items:center;gap:8px}
+.pmenu.rate-p .rate-val{font-size:16px;font-weight:700;color:var(--primary,#10b981);font-variant-numeric:tabular-nums}
+.pmenu.rate-p .rate-rst{width:auto;height:24px;padding:0 8px;border-radius:6px;font-size:11.5px;font-weight:600;background:rgba(255,255,255,.10);color:rgba(255,255,255,.85)}
+.pmenu.rate-p .rate-rst:hover{background:rgba(255,255,255,.20);color:#fff}
+.pmenu.rate-p .rate-slider-row{display:flex;align-items:center;gap:8px;margin-bottom:12px}
+.pmenu.rate-p .rate-step{flex:none;width:28px;height:28px;padding:0;justify-content:center;border-radius:8px;background:rgba(255,255,255,.10);color:#fff;font-size:16px;font-weight:700;line-height:1}
+.pmenu.rate-p .rate-step:hover{background:rgba(255,255,255,.22)}
+.pmenu.rate-p .rate-range{flex:1;min-width:0;height:6px;border-radius:99px;-webkit-appearance:none;appearance:none;background:linear-gradient(90deg,var(--primary,#10b981) var(--pct,27.3%),rgba(255,255,255,.18) var(--pct,27.3%));outline:none;cursor:pointer}
+.pmenu.rate-p .rate-range::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.45);cursor:pointer;transition:transform .15s}
+.pmenu.rate-p .rate-range::-webkit-slider-thumb:hover{transform:scale(1.15)}
+.pmenu.rate-p .rate-range::-moz-range-thumb{width:16px;height:16px;border:none;border-radius:50%;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.45);cursor:pointer}
+.pmenu.rate-p .rate-presets{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:4px}
+.pmenu.rate-p .rate-chip{height:30px;padding:0;justify-content:center;border-radius:8px;font-size:12.5px;font-weight:600;background:rgba(255,255,255,.07);color:rgba(255,255,255,.86);font-variant-numeric:tabular-nums}
+.pmenu.rate-p .rate-chip:hover{background:rgba(255,255,255,.16);color:#fff}
+.pmenu.rate-p .rate-chip.on{background:var(--primary,#10b981);color:#fff}
 .flash{position:absolute;left:50%;top:50%;z-index:5;width:96px;height:96px;margin:-48px;border-radius:50%;background:rgba(20,20,20,.35);backdrop-filter:blur(18px);display:grid;place-items:center;font-size:40px;pointer-events:none;opacity:0}
 .flash.go{animation:flash .6s var(--ease) both}
 @keyframes flash{0%{opacity:0;transform:scale(.7)}30%{opacity:1;transform:scale(1)}100%{opacity:0;transform:scale(1.3)}}
