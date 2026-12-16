@@ -155,7 +155,26 @@ public class PosterCard extends LinearLayout implements HScrollRow.Visible {
         } else {
             mBadge.setVisibility(GONE);
         }
-        mTitle.setText(s.title == null ? "" : s.title);
+        setTitleText(s.title == null ? "" : s.title);
+    }
+
+    private void setTitleText(String title) {
+        if (mTitle == null) return;
+        String text = title == null ? "" : title;
+        if (mTitleLineHeightPx <= 0 || text.isEmpty()) {
+            mTitle.setText(text);
+            return;
+        }
+        final int target = mTitleLineHeightPx;
+        android.text.SpannableString span = new android.text.SpannableString(text);
+        span.setSpan(new android.text.style.LineHeightSpan() {
+            @Override public void chooseHeight(CharSequence s, int start, int end, int spanstartv,
+                                               int lineHeight, android.graphics.Paint.FontMetricsInt fm) {
+                int extra = target - (fm.descent - fm.ascent);
+                if (extra > 0) fm.descent += extra;
+            }
+        }, 0, text.length(), android.text.Spanned.SPAN_INCLUSIVE_EXCLUSIVE);
+        mTitle.setText(span);
     }
 
     private void ensureLoaded() {
@@ -290,20 +309,24 @@ public class PosterCard extends LinearLayout implements HScrollRow.Visible {
     }
 
     private int mTitleHeightPx = -1;
+    private int mTitleLineHeightPx = -1;
 
-    /** 标题最多显示几行；多行时顶对齐，高度按实际行高计算，避免最后一行被裁。 */
+    /** 标题最多显示几行；统一首行基线，避免单行/多行因行距布局产生垂直偏移。 */
     public void setTitleLines(int lines) {
         if (lines <= 1 || mTitle == null) return;
+        if (mTitleLineHeightPx <= 0) mTitleLineHeightPx = mTitle.getLineHeight();
         mTitle.setSingleLine(false);
         mTitle.setMaxLines(lines);
         mTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         mTitle.setGravity(Gravity.TOP | Gravity.START);
+        mTitle.setLineSpacing(0, 1f);
         android.view.ViewGroup.LayoutParams lp = mTitle.getLayoutParams();
         if (lp != null) {
-            mTitleHeightPx = mTitle.getLineHeight() * lines + Ui.dp(getContext(), 6);
+            mTitleHeightPx = mTitleLineHeightPx * lines + Ui.dp(getContext(), 6);
             lp.height = mTitleHeightPx;
             mTitle.setLayoutParams(lp);
         }
+        setTitleText(mTitle.getText() == null ? "" : mTitle.getText().toString());
     }
 
 }
