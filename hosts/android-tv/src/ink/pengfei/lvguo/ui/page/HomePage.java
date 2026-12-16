@@ -233,7 +233,7 @@ public class HomePage extends Page {
             if (n == 1) card.setNextFocusLeftId(navId);
             row.add(card);
         }
-        if (row.size() > 0 && (items.size() > SHELF_MAX || moreKnown)) addMoreTile(row, title, all, items, moreKnown ? 0 : items.size() - SHELF_MAX);
+        if (row.size() > 0 && (items.size() > SHELF_MAX || moreKnown)) addMoreTile(row, title, all, items, moreKnown ? 0 : items.size() - SHELF_MAX, null);
         ((View) row.getParent()).setVisibility(row.size() > 0 ? View.VISIBLE : View.GONE);
         if (hadFocus && row.size() > 0 && !row.focusRemembered()) row.focusFirst();
     }
@@ -246,9 +246,9 @@ public class HomePage extends Page {
         return out;
     }
 
-    private void addMoreTile(HScrollRow row, String title, ink.pengfei.lvguo.ui.page.ListPage.Source all, List<Series> items, int remaining) {
+    private void addMoreTile(HScrollRow row, String title, ink.pengfei.lvguo.ui.page.ListPage.Source all, List<Series> items, int remaining, ink.pengfei.lvguo.ui.page.ListPage.Binder binder) {
         ink.pengfei.lvguo.ui.widget.MoreTile tile = new ink.pengfei.lvguo.ui.widget.MoreTile(ctx, Ui.CARD_W, Ui.CARD_H, coversAfter(items, SHELF_MAX), remaining,
-                () -> host.openList(new ink.pengfei.lvguo.ui.page.ListPage(title, all, null)));
+                () -> host.openList(new ink.pengfei.lvguo.ui.page.ListPage(title, all, binder)));
         tile.setOnFocusChangeListener(chain(tile.getOnFocusChangeListener(), (v, has) -> { if (has) snapTo(v); }));
         row.add(tile);
     }
@@ -453,12 +453,14 @@ public class HomePage extends Page {
         if (cached != null) for (Series s : cached) catalog.put(s.seriesId, s);
         final List<Store.Item> visibleItems = new ArrayList<>();
         final List<Series> unfinished = new ArrayList<>();
+        final Map<String, Store.Item> unfinishedById = new HashMap<>();
         final java.util.Set<String> completedIds = Store.completedIds();
         StringBuilder sig = new StringBuilder();
         for (final Store.Item item : history) {
             // 已经整部看完的不再出现在「继续观看」（看到最后一集，或标记过已看完）
             if (completedIds.contains(item.seriesId) || Store.isCompleted(item)) continue;
             unfinished.add(seriesOf(item));
+            unfinishedById.put(item.seriesId, item);
             if (visibleItems.size() < SHELF_MAX) {
                 visibleItems.add(item);
                 String prog = MePage.progress(item);
@@ -505,7 +507,15 @@ public class HomePage extends Page {
             if (n == 1) card.setNextFocusLeftId(navId);
             resumeRow.add(card);
         }
-        if (unfinished.size() > SHELF_MAX) addMoreTile(resumeRow, "继续观看", c -> new ink.pengfei.lvguo.ui.page.ListPage.Chunk(unfinished, unfinished.size(), false), unfinished, unfinished.size() - SHELF_MAX);
+        if (unfinished.size() > SHELF_MAX) addMoreTile(resumeRow, "继续观看",
+                c -> new ink.pengfei.lvguo.ui.page.ListPage.Chunk(unfinished, unfinished.size(), false),
+                unfinished, unfinished.size() - SHELF_MAX, (card, s) -> {
+                    Store.Item item = unfinishedById.get(s.seriesId);
+                    if (item != null) {
+                        String badge = MePage.progress(item);
+                        if (badge != null) card.setBadge(badge);
+                    }
+                });
         boolean show = resumeRow.size() > 0;
         resumeSection.setVisibility(show ? View.VISIBLE : View.GONE);
         if (show && topChanged) {
