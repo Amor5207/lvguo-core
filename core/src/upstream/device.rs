@@ -732,6 +732,8 @@ impl UserJar {
         let mut g = self.jar.lock().unwrap();
         g.clear();
         let _ = std::fs::remove_file(&self.path);
+        // 保存时会同时写 .json.bak 兜底；清除登录态必须一并删除，否则冷启动会从备份恢复旧 Cookie
+        let _ = std::fs::remove_file(self.path.with_extension("json.bak"));
     }
 
     pub fn days_left(&self) -> i32 {
