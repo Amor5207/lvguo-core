@@ -32,6 +32,11 @@ public final class ResumePrompt {
     private ResumePrompt() {}
     private static boolean shownThisLaunch;
 
+    /** 退出或清理任务后，下次启动允许重新检查续播。 */
+    public static void reset() {
+        shownThisLaunch = false;
+    }
+
     public interface CanShow { boolean allowed(); }
     /** Wait for cloud history to be merged; never automatically resume an unverified old row. */
     public static void afterHistoryReady(Activity host,CanShow canShow){
@@ -54,12 +59,29 @@ public final class ResumePrompt {
         int mode = App.prefs().getInt("resume_on_launch", 0);
         if (mode == 2) return false;
         List<Store.Item> history = Store.history();
-        if (history.isEmpty()) return false;
-        Store.Item last = history.get(0);
-        if (last.seriesId == null || Store.completed(last.seriesId)) return false;
+        Store.Item last = null;
+        for (Store.Item it : history) {
+            if (it.seriesId == null || it.seriesId.isEmpty()) continue;
+            if (Store.isCompleted(it) || caughtUpToLatest(it)) continue;
+            last = it;
+            break;
+        }
+        if (last == null) return false;
         if (mode == 1) { play(host, last); return true; }
         show(host, last);
         return true;
+    }
+
+    /** 已播到当前最后一集结尾：连载中虽不算「已看完」，但也没有可续播的内容。 */
+    private static boolean caughtUpToLatest(Store.Item it) {
+        if (it == null || it.lastEpisode <= 0) return false;
+        if (it.durationMs <= 0 || it.positionMs < it.durationMs - 15000) return false;
+        int total = it.episodeCount;
+        if (total <= 0) {
+            ink.pengfei.lvguo.net.Repo.Detail d = ink.pengfei.lvguo.net.Repo.cachedDetail(it.seriesId);
+            if (d != null) total = d.episodes.isEmpty() ? d.episodeCount : d.episodes.size();
+        }
+        return total > 0 && it.lastEpisode >= total;
     }
 
     static void play(Activity host, Store.Item it) {
