@@ -41,7 +41,7 @@ public class PosterCard extends LinearLayout implements HScrollRow.Visible {
         if (mSubtitle == null) {
             mSubtitle = Ui.ellipsis(getContext(), "", 12f, Ui.TEXT_3, 1);
             LayoutParams lp = new LayoutParams(mW, -2);
-            lp.topMargin = Ui.dp(getContext(), 5);
+            lp.topMargin = Ui.dp(getContext(), 1);
             addView(mSubtitle, lp);
         }
         mSubtitle.setText(subtitle == null ? "" : subtitle);
@@ -57,6 +57,7 @@ public class PosterCard extends LinearLayout implements HScrollRow.Visible {
     private String mUrl;
     private String mSeriesId;
     private boolean mLoaded;
+    private boolean mActive;
 
     public String getSeriesId() { return mSeriesId; }
 
@@ -156,6 +157,20 @@ public class PosterCard extends LinearLayout implements HScrollRow.Visible {
             mBadge.setVisibility(GONE);
         }
         mTitle.setText(s.title == null ? "" : s.title);
+        if (mActive) ensureLoaded();
+    }
+
+    /** 仅刷新卡片内容；用于分页追加时同组卡片换代表季，保留当前焦点描边。 */
+    public void rebind(Series s) {
+        boolean focused = hasFocus();
+        bind(s);
+        if (focused) {
+            ensureLoaded();
+            Ui.focus(mFrame);
+            mTitle.setTextColor(Ui.TEXT);
+            mTitle.setTypeface(android.graphics.Typeface.defaultFromStyle(android.graphics.Typeface.BOLD));
+            ((RoundFrame) mFrame).setRing(true, Ui.FOCUS_RING, 3f);
+        }
     }
 
     private void ensureLoaded() {
@@ -166,6 +181,7 @@ public class PosterCard extends LinearLayout implements HScrollRow.Visible {
 
     @Override
     public void onActiveChanged(boolean active) {
+        mActive = active;
         if (active) ensureLoaded();
         else if(mLoaded){mLoaded=false;mCover.setTag(ink.pengfei.lvguo.R.id.img_tag,null);mCover.setImageDrawable(null);}
     }

@@ -78,17 +78,42 @@ public class HScrollRow extends HorizontalScrollView {
     }
 
     public void add(View v) {
+        insert(mItems.size(), v);
+    }
+
+    public void insert(int index, View v) {
+        if (v == null) return;
+        if (index < 0) index = 0;
+        if (index > mItems.size()) index = mItems.size();
+        if (v.getId() == View.NO_ID) v.setId(View.generateViewId());
         LinearLayout.LayoutParams lp =
                 new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
         lp.rightMargin = mGap;
         v.setLayoutParams(lp);
-        mRow.addView(v, lp);
-        // 行尾再按右键停在原地，不要跳到下一行去
-        if (v.getId() == View.NO_ID) v.setId(View.generateViewId());
-        if (!mItems.isEmpty()) { View prev = mItems.get(mItems.size() - 1); if (prev.getNextFocusRightId() == prev.getId()) prev.setNextFocusRightId(View.NO_ID); }
-        v.setNextFocusRightId(v.getId());
-        mItems.add(v);
+        mRow.addView(v, index, lp);
+        mItems.add(index, v);
         attachFocusScroll(v);
+        updateRightEdgeStop();
+    }
+
+    public boolean remove(View v) {
+        int index = mItems.indexOf(v);
+        if (index < 0) return false;
+        mItems.remove(index);
+        mRow.removeView(v);
+        updateRightEdgeStop();
+        return true;
+    }
+
+    private void updateRightEdgeStop() {
+        for (int i = 0; i < mItems.size(); i++) {
+            View item = mItems.get(i);
+            if (i == mItems.size() - 1) {
+                item.setNextFocusRightId(item.getId());
+            } else if (item.getNextFocusRightId() == item.getId()) {
+                item.setNextFocusRightId(View.NO_ID);
+            }
+        }
     }
 
     public int size() {
