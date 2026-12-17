@@ -509,6 +509,9 @@ mark{background:none;color:var(--primary-text);font-weight:600}
 .creator-chip .cc-av{width:18px;height:18px;border-radius:50%;object-fit:cover;flex:none;margin-left:-4px}
 .creator-chip:hover{background:var(--primary-soft);border-color:color-mix(in srgb,var(--primary) 35%,transparent);color:var(--primary-text)}
 .creator-chip small{font-size:11.5px;color:var(--text-3);font-weight:400}
+.creator-chip.disabled{cursor:default;color:var(--text-3);background:var(--fill-2);border-color:var(--sep);pointer-events:none}
+.creator-chip.disabled .cc-av{opacity:.55;filter:grayscale(1)}
+.creator-chip.disabled small{color:var(--text-3)}
 .creator-hero{position:relative;margin-top:14px;padding:24px;border-radius:18px;background:var(--win-card);border:1px solid var(--win-stroke);overflow:hidden}
 .creator-hero-bg{position:absolute;inset:0;background:center/cover no-repeat;opacity:.14;filter:blur(26px) saturate(1.4);transform:scale(1.15);pointer-events:none}
 .creator-hero-inner{position:relative;display:flex;align-items:center;gap:22px;z-index:1}

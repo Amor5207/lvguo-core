@@ -110,24 +110,11 @@
     return text.replace(/^改编自.*?《?/, '').replace(/》$/, '').trim();
   }
   function seasonBaseTitle(title) {
-    return String(title || '').trim()
-      .replace(/第?[0-9零〇一二两三四五六七八九十百]+[季期部]\s*$/, '')
-      .trim();
+    return LV.seasonTitle.stripSeasonSuffix(title);
   }
   function seasonOrdinal(row) {
     if (row && row.seasonIndex > 0) return row.seasonIndex;
-    var m = String((row && row.title) || '').match(/第?([0-9零〇一二两三四五六七八九十百]+)[季期部]\s*$/);
-    if (!m) return 0;
-    var s = m[1];
-    if (/^\d+$/.test(s)) return +s;
-    var digits = { '零': 0, '〇': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
-    var total = 0, digit = 0;
-    for (var i = 0; i < s.length; i++) {
-      var c = s[i];
-      if (c === '十' || c === '百') { total += Math.max(1, digit) * (c === '十' ? 10 : 100); digit = 0; }
-      else digit = digits[c] || 0;
-    }
-    return total + digit;
+    return LV.seasonTitle.seasonNumber(row && row.title);
   }
   // 官方系列分组只认 albumId；单季作品没有 albumId，用自身 seriesId 当组键。
   function groupByAlbum(rows) {
@@ -587,7 +574,9 @@
         name: cp.get('name') || '',
         kind: cp.get('kind') || 'actor',
         role: cp.get('role') || '',
-        avatar: cp.get('avatar') || ''
+        avatar: cp.get('avatar') || '',
+        userId: cp.get('userId') || '',
+        intro: cp.get('intro') || ''
       });
     }
     else if (/^\/search$/.test(p)) {
@@ -1693,15 +1682,38 @@
     var castList = (Array.isArray(d.cast) && d.cast.length)
       ? d.cast
       : (Array.isArray(d.actors) ? d.actors.map(function (a) { return { name: a }; }) : []);
+    var producers = [], actors = [];
+    castList.forEach(function (c) {
+      if (!c) return;
+      if (String(c.role || '').indexOf('出品') >= 0) producers.push(c); else actors.push(c);
+    });
+    function castChip(c, kind) {
+      var userId = String(c.userId || '').trim();
+      var enabled = /^\d+$/.test(userId);
+      var body = (c.avatar ? '<img class="cc-av" src="' + esc(LV.sized(c.avatar, 80)) + '" alt="">' : '') +
+        esc(c.name) + (c.role ? '<small>· ' + esc(c.role) + '</small>' : '');
+      if (!enabled) {
+        return '<span class="creator-chip disabled" aria-disabled="true" title="暂无红果号">' + body + '</span>';
+      }
+      var cid = c.id || userId;
+      return '<button type="button" class="creator-chip" data-creator="' + esc(c.name) + '" data-creator-kind="' + kind + '"' +
+        (cid ? ' data-creator-id="' + esc(cid) + '"' : '') +
+        ' data-creator-user-id="' + esc(userId) + '"' +
+        (c.encryptedId ? ' data-creator-enc-id="' + esc(c.encryptedId) + '"' : '') +
+        (c.role ? ' data-creator-role="' + esc(c.role) + '"' : '') +
+        (c.avatar ? ' data-creator-avatar="' + esc(c.avatar) + '"' : '') +
+        (c.intro ? ' data-creator-intro="' + esc(c.intro) + '"' : '') +
+        '>' + body + '</button>';
+    }
+    var castHtml = '';
+    if (producers.length) castHtml += '<div class="dcast"><span class="dcast-label">出品</span>' +
+      producers.map(function (c) { return castChip(c, 'producer'); }).join('') + '</div>';
+    if (actors.length) castHtml += '<div class="dcast"><span class="dcast-label">主演</span>' +
+      actors.slice(0, 10).map(function (c) { return castChip(c, 'actor'); }).join('') + '</div>';
     $('.dinfo', root).innerHTML = '<h1>' + esc(d.title) + '</h1>' +
       (n === 0 ? '<div class="dsoon"><span class="tag">待上线</span>' + (when ? '<span>' + esc(when) + '</span>' : '') + '</div>' : '<div class="dmeta">' + metaHtml(info) + '</div>') +
       (d.intro ? '<div class="dintro' + (long ? ' clamp' : '') + '"><p>' + esc(d.intro) + '</p>' + (long ? '<button class="more2" data-act="more">展开</button>' : '') + '</div>' : '') +
-      authorRowHtml +
-      (castList.length ? '<div class="dcast"><span class="dcast-label">主创 / 主演</span>' + castList.slice(0, 10).map(function (c) {
-        return '<button type="button" class="creator-chip" data-creator="' + esc(c.name) + '" data-creator-kind="actor"' + (c.id ? ' data-creator-id="' + esc(c.id) + '"' : '') + (c.encryptedId ? ' data-creator-enc-id="' + esc(c.encryptedId) + '"' : '') + (c.role ? ' data-creator-role="' + esc(c.role) + '"' : '') + (c.avatar ? ' data-creator-avatar="' + esc(c.avatar) + '"' : '') + '>' +
-          (c.avatar ? '<img class="cc-av" src="' + esc(LV.sized(c.avatar, 80)) + '" alt="">' : '') +
-          esc(c.name) + (c.role ? '<small>· ' + esc(c.role) + '</small>' : '') + '</button>';
-      }).join('') + '</div>' : '') +
+      authorRowHtml + castHtml +
       '<div class="dacts">' +
       // 未上线（没有可播集）→ 预约为主操作，替代「播放」；上线的才显示播放。预约只对未上线的剧/季出现。
       (n === 0
@@ -5713,6 +5725,33 @@
     }
     return 'u' + (h >>> 0).toString(16);
   }
+  function isRedUserId(v) { return /^\d+$/.test(String(v || '').trim()); }
+  function groupRedWorks(list) {
+    var map = Object.create(null), order = [], seenId = Object.create(null);
+    (list || []).forEach(function (s) {
+      if (!s || !s.id || seenId[s.id]) return;
+      seenId[s.id] = 1;
+      var key = LV.seasonTitle.groupKey(s.title);
+      if (!key) key = String(s.title || '');
+      var season = Math.max(1, LV.seasonTitle.seasonNumber(s.title));
+      var g = map[key];
+      if (!g) {
+        g = { key: key, best: s, season: season, count: 1 };
+        map[key] = g;
+        order.push(g);
+      } else {
+        g.count++;
+        if (season < g.season) { g.best = s; g.season = season; }
+      }
+    });
+    return order.map(function (g) {
+      var out = (g.count > 1 && g.key)
+        ? Object.assign({}, g.best, { title: g.key })
+        : Object.assign({}, g.best);
+      out._seasonCount = g.count;
+      return out;
+    });
+  }
   function saveCreatorHint(meta) {
     if (!meta || !meta.id) return;
     try { sessionStorage.setItem('lvguo.creator.' + meta.id, JSON.stringify(meta)); } catch (e) {}
@@ -5727,7 +5766,9 @@
   function openCreatorPage(ds) {
     var name = (ds && (ds.creator || ds.name)) || '';
     var kind = (ds && (ds.creatorKind || ds.kind)) || 'actor';
+    var userId = (ds && (ds.creatorUserId || ds.userId)) || '';
     var id = (ds && (ds.creatorId || ds.id)) || '';
+    if (!id && userId) id = userId;
     if (!id && name) id = creatorSeedId(kind, name);
     if (!id) return;
     saveCreatorHint({
@@ -5736,7 +5777,9 @@
       kind: kind,
       role: (ds && (ds.creatorRole || ds.role)) || '',
       avatar: (ds && (ds.creatorAvatar || ds.avatar)) || '',
-      encryptedId: (ds && (ds.creatorEncId || ds.encryptedId)) || ''
+      encryptedId: (ds && (ds.creatorEncId || ds.encryptedId)) || '',
+      userId: userId,
+      intro: (ds && (ds.creatorIntro || ds.intro)) || ''
     });
     go('/creator/' + encodeURIComponent(id));
   }
@@ -5745,9 +5788,105 @@
       return '<div class="collab-card sk"><span class="collab-av skel"></span><span class="collab-info"><div class="skel t m"></div><div class="skel t s"></div></span></div>';
     }).join('');
   }
+  async function userCreatorPage(creatorId, hint) {
+    var name = (hint.name || '').trim();
+    var kind = hint.kind === 'producer' ? 'producer' : 'actor';
+    var userId = String(hint.userId || '').trim();
+    var role = (hint.role || '').trim();
+    var avatar = (hint.avatar || '').trim();
+    var intro = (hint.intro || '').trim();
+    var kindLabel = kind === 'producer' ? '出品方' : '主演 / 创作者';
+    var worksHeading = kind === 'producer' ? '出品作品' : '参演剧集';
+    title((name || '红果号') + ' · 创作者主页');
+    var root = mount('<div class="dpage creator-page"><button class="dback" data-back>' + ic('back') + '<span>返回</span></button>' +
+      '<section class="creator-hero"><div class="creator-hero-inner"><div class="creator-avatar skel"></div>' +
+      '<div class="creator-meta"><div class="skel" style="width:92px;height:24px;border-radius:999px"></div>' +
+      '<div class="skel" style="width:220px;height:32px;border-radius:8px;margin-top:10px"></div>' +
+      '<div class="skel t m" style="margin-top:12px"></div></div></div></section>' +
+      '<section class="creator-works"><div class="sh2"><h2>' + esc(worksHeading) + '</h2></div><div class="grid">' + gridSk(2) + '</div></section></div>');
+    var hero = $('.creator-hero', root), worksEl = $('.creator-works', root);
+    function renderBasicHero() {
+      var av = avatar ? '<div class="creator-avatar"><img src="' + esc(LV.sized(avatar, 240)) + '" alt="' + esc(name) + '"></div>' : '<div class="creator-avatar mono">' + esc((name || '?').slice(0, 1)) + '</div>';
+      hero.innerHTML = '<div class="creator-hero-inner">' + av +
+        '<div class="creator-meta"><div class="creator-krow"><span class="creator-badge">' + esc(role || kindLabel) + '</span><span class="creator-id">红果号：' + esc(userId) + '</span></div>' +
+        '<h1>' + esc(name || '红果号') + '</h1>' + (intro ? '<p class="creator-bio">' + esc(intro) + '</p>' : '') + '</div></div>';
+    }
+    var profReq = api('/api/user/profile', { query: { userId: userId }, ttl: TTL }).catch(function () { return null; });
+    var first;
+    try {
+      first = await api('/api/user/works', { query: { userId: userId }, ttl: TTL });
+    } catch (e) {
+      var curPath0 = stripBase(location.pathname);
+      if (curPath0 !== '/creator' && curPath0.indexOf('/creator/') !== 0) return;
+      renderBasicHero();
+      worksEl.innerHTML = '<div class="sh2"><h2>' + esc(worksHeading) + '</h2></div>' + failed(e && e.message);
+      return;
+    }
+    var profRes = await profReq;
+    var curPath = stripBase(location.pathname);
+    if (curPath !== '/creator' && curPath.indexOf('/creator/') !== 0) return;
+    var pr = (profRes && profRes.profile) || {};
+    var baseInfo = (pr.ugc_user && pr.ugc_user.base_info) || pr.base_info || {};
+    if (!name) name = String(baseInfo.user_name || baseInfo.nickname || baseInfo.name || '').trim();
+    if (!avatar) avatar = String(baseInfo.expand_user_avatar || baseInfo.user_avatar || baseInfo.avatar || '').trim();
+    if (!intro) intro = String(baseInfo.description || baseInfo.intro || '').trim();
+    if (!name) name = '红果号';
+    saveCreatorHint({ id: creatorId, name: name, kind: kind, role: role, avatar: avatar, encryptedId: hint.encryptedId || '', userId: userId, intro: intro });
+    title(name + ' · 创作者主页');
+    var rawWorks = [], seenIds = Object.create(null);
+    function addWorks(list) {
+      (list || []).forEach(function (s) { if (s && s.id && !seenIds[s.id]) { seenIds[s.id] = 1; rawWorks.push(s); } });
+    }
+    addWorks(first && first.items);
+    var cursor = (first && first.cursor) || '';
+    var more = !!(first && first.hasMore) && !!cursor;
+    var grouped = groupRedWorks(rawWorks);
+    var cover = (rawWorks[0] && rawWorks[0].cover) || '';
+    var avHtml = avatar ? '<div class="creator-avatar"><img src="' + esc(LV.sized(avatar, 240)) + '" alt="' + esc(name) + '"></div>' : '<div class="creator-avatar mono">' + esc((name || '?').slice(0, 1)) + '</div>';
+    hero.innerHTML = (cover ? '<div class="creator-hero-bg" style="background-image:url(\'' + esc(LV.sized(cover, 400)) + '\')"></div>' : '') +
+      '<div class="creator-hero-inner">' + avHtml +
+      '<div class="creator-meta"><div class="creator-krow"><span class="creator-badge">' + esc(role || kindLabel) + '</span><span class="creator-id">红果号：' + esc(userId) + '</span></div>' +
+      '<h1>' + esc(name) + '</h1>' + (intro ? '<p class="creator-bio">' + esc(intro) + '</p>' : '') +
+      '<div class="creator-stats"><span><b data-work-count>' + grouped.length + '</b> 部作品</span></div></div></div>';
+    if (!rawWorks.length) {
+      worksEl.innerHTML = '<div class="sh2"><h2>' + esc(worksHeading) + '</h2></div><div class="collab-empty">未找到相关作品</div>';
+      return;
+    }
+    worksEl.innerHTML = '<div class="sh2"><h2>' + esc(worksHeading) + '</h2><span data-work-count>' + grouped.length + ' 部</span></div>' +
+      '<div class="grid" id="cg"></div><div class="sentinel" id="csent"></div>';
+    var cg = $('#cg', worksEl), csent = $('#csent', worksEl);
+    function renderWorks() {
+      grouped = groupRedWorks(rawWorks);
+      remember(rawWorks);
+      cg.innerHTML = grouped.map(function (s, idx) {
+        return card(s, { i: idx, sub: '共 ' + (s._seasonCount || 1) + ' 季' });
+      }).join('');
+      Array.prototype.forEach.call(root.querySelectorAll('[data-work-count]'), function (n) {
+        n.textContent = n.tagName === 'B' ? grouped.length : grouped.length + ' 部';
+      });
+      if (!more && csent) csent.hidden = true;
+    }
+    renderWorks();
+    if (more && csent) {
+      var inf = LV.infinite(csent, async function () {
+        if (!root.isConnected || !more) return false;
+        var res = await api('/api/user/works', { query: { userId: userId, cursor: cursor }, ttl: TTL });
+        var before = rawWorks.length;
+        addWorks(res && res.items);
+        cursor = (res && res.cursor) || '';
+        more = !!(res && res.hasMore) && !!cursor && rawWorks.length > before;
+        renderWorks();
+        return more;
+      }, { host: cg, skel: cardSk });
+      cleanups.push(inf.stop);
+    }
+  }
   async function creatorPage(creatorId, legacy) {
     var hint = loadCreatorHint(creatorId) || legacy || {};
     var name = (hint.name || '').trim(), kind = hint.kind || 'actor';
+    if (isRedUserId(hint.userId) && (kind === 'actor' || kind === 'producer')) {
+      return userCreatorPage(creatorId, hint);
+    }
     if (!creatorId && !name) {
       title('创作者主页');
       mount('<div class="dpage creator-page"><button class="dback" data-back>' + ic('back') + '<span>返回</span></button>' +
