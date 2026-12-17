@@ -4123,7 +4123,8 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 "显示区域\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.AREA_LABELS[ink.pengfei.lvguo.ui.widget.DanmakuView.areaIndex()],
                 "滚动速度\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.SPEED_LABELS[ink.pengfei.lvguo.ui.widget.DanmakuView.speedIndex()],
                 "文字大小\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.SIZE_LABELS[ink.pengfei.lvguo.ui.widget.DanmakuView.sizeIndex()],
-                "不透明度\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.ALPHAS[ink.pengfei.lvguo.ui.widget.DanmakuView.alphaIndex()]+"%"));
+                "不透明度\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.ALPHAS[ink.pengfei.lvguo.ui.widget.DanmakuView.alphaIndex()]+"%",
+                "点赞阈值\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.LIKE_THRESHOLD_LABELS[ink.pengfei.lvguo.ui.widget.DanmakuView.likeThresholdIndex()]));
         options("弹幕设置",labels,-1,focus,n->{
             if(n==0)options("弹幕开关",Arrays.asList("开启","关闭"),on?0:1,k->{
                 prefs.edit().putBoolean("dm_on",k==0).apply();
@@ -4134,11 +4135,15 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 bulletVid=null;if(episodes!=null && index>=0 && index<episodes.size())loadDanmaku(sequence,episodes.get(index));
                 afterDanmakuChange(1);});
             else if(n==2)options("弹幕密度",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.DENSITY_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.densityIndex(),k->{prefs.edit().putInt("dm_density",k).apply();afterDanmakuChange(2);});
-            else if(n==3)options("显示区域",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.AREA_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.areaIndex(),k->{prefs.edit().putInt("dm_area",k).apply();afterDanmakuChange(3);});
+            else if(n==3)options("显示区域",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.AREA_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.areaIndex(),k->{ink.pengfei.lvguo.ui.widget.DanmakuView.setAreaIndex(k);afterDanmakuChange(3);});
             else if(n==4)options("滚动速度",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.SPEED_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.speedIndex(),k->{prefs.edit().putInt("dm_speed",k).apply();afterDanmakuChange(4);});
             else if(n==5)options("文字大小",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.SIZE_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.sizeIndex(),k->{prefs.edit().putInt("dm_size",k).apply();afterDanmakuChange(5);});
-            else{List<String> a=new ArrayList<>();for(int x:ink.pengfei.lvguo.ui.widget.DanmakuView.ALPHAS)a.add(x+"%");
+            else if(n==6){List<String> a=new ArrayList<>();for(int x:ink.pengfei.lvguo.ui.widget.DanmakuView.ALPHAS)a.add(x+"%");
                 options("不透明度",a,ink.pengfei.lvguo.ui.widget.DanmakuView.alphaIndex(),k->{prefs.edit().putInt("dm_alpha",k).apply();afterDanmakuChange(6);});}
+            else options("点赞显示阈值","低于阈值的弹幕不显示点赞图标和数量",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.LIKE_THRESHOLD_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.likeThresholdIndex(),ink.pengfei.lvguo.ui.widget.DanmakuView.likeThresholdIndex(),k->{
+                prefs.edit().putInt("dm_like_threshold",k).apply();
+                bulletVid=null;if(episodes!=null && index>=0 && index<episodes.size())loadDanmaku(sequence,episodes.get(index));
+                afterDanmakuChange(7);});
         });
     }
     /** 手机上改了弹幕设置：立即作用到正在播放的画面（不重开菜单）。 */
