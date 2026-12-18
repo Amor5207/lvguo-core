@@ -1162,6 +1162,7 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         super.onDestroy();
         if (isFinishing()) {
             ink.pengfei.lvguo.img.ImageLoader.clearMemory();
+            ink.pengfei.lvguo.ui.widget.ResumePrompt.reset();
         }
     }
 }
