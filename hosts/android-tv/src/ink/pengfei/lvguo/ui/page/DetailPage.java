@@ -14,6 +14,7 @@ import ink.pengfei.lvguo.App;
 import ink.pengfei.lvguo.PlayerActivity;
 import ink.pengfei.lvguo.img.ImageLoader;
 import ink.pengfei.lvguo.model.Episode;
+import ink.pengfei.lvguo.model.SeasonTitle;
 import ink.pengfei.lvguo.model.Series;
 import ink.pengfei.lvguo.net.Repo;
 import ink.pengfei.lvguo.store.Store;
@@ -58,7 +59,8 @@ public class DetailPage extends Page {
     private LinearLayout mRangeHost;
     private boolean compactHeader;
     private ImageView mPoster;
-    private TextView mTitle, mMeta, mIntro, mActors;
+    private TextView mTitle, mMeta, mIntro;
+    private LinearLayout mCreditsRow;
     private TextView mFavBtn, mLikeBtn, mPlayBtn, mCommentBtn, mReserveBtn;
     private boolean mReserved, mReserveBusy;
     private String mReservedDate = "", mBaseMeta = "";
@@ -72,10 +74,35 @@ public class DetailPage extends Page {
     private TextView mEpHint;
     private LinearLayout mActions;
     private LinearLayout mRelatedHost, mRelatedContent;
-    private TextView mRelatedTitle, mRelatedBtn;
+    private TextView mRelatedTitle, mRelatedSub, mRelatedBtn;
     private String mRelatedKey;
     private int mRelatedToken;
     private boolean mRelatedExpanded;
+    private static final class ProducerCache {
+        final List<Series> items = new ArrayList<>();
+        final java.util.Set<String> ids = new java.util.HashSet<>();
+        String cursor = "";
+        boolean hasMore;
+        boolean failed;
+    }
+    private static final class SeriesGroup {
+        Series best;
+        int season;
+        int count;
+    }
+    private boolean mProducerDrawerOpen;
+    private String mProducerUserId = "";
+    private String mProducerDrawerTag = "";
+    private String mProducerCursor = "";
+    private boolean mProducerHasMore, mProducerLoadingMore;
+    private int mProducerToken;
+    private List<Series> mProducerResults;
+    private List<Series> mProducerDisplayed;
+    private HScrollRow mProducerRow;
+    private TextView mProducerLoadMore;
+    private boolean mProducerDone, mProducerFailed;
+    private final List<TextView> mProducerChips = new ArrayList<>();
+    private final java.util.Map<String, ProducerCache> mProducerCache = new java.util.HashMap<>();
     private boolean mRelatedBookDone, mRelatedWorksDone;
     private Repo.Book mRelatedBook;
     private List<Repo.RelatedWork> mRelatedWorks;
@@ -128,7 +155,8 @@ public class DetailPage extends Page {
                 o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), Ui.dp(ctx, 14));
             }
         });
-        int posterHeight=Math.max(80,Math.min(180,(int)(heightDp*.30f)));
+        // 视野高度的约 36.5%，上限收紧到 195dp（电视 1080p 下与播放键底部对齐）。
+        int posterHeight = Math.max(80, Math.min(195, (int)(heightDp * .365f)));
         // 用外层容器裁圆角（与海报卡一致），软件渲染的盒子上也能保证圆角。
         FrameLayout posterFrame = new ink.pengfei.lvguo.ui.widget.RoundFrame(ctx, 16);
         posterFrame.setBackground(Ui.round(ctx, Ui.SURFACE, 16));
@@ -169,12 +197,14 @@ public class DetailPage extends Page {
         introLp.topMargin = Ui.dp(ctx, compactHeader?6:8);
         info.addView(mIntro, introLp);
 
-        mActors = Ui.text(ctx, "", 13, Ui.TEXT_3, false);
-        mActors.setMaxLines(1);
-        mActors.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams actorsLp = Ui.lp(-1, -2);
-        actorsLp.topMargin = Ui.dp(ctx, 6);
-        info.addView(mActors, actorsLp);
+        mCreditsRow = Ui.row(ctx);
+        mCreditsRow.setGravity(Gravity.CENTER_VERTICAL);
+        mCreditsRow.setClipChildren(true);
+        mCreditsRow.setClipToPadding(false);
+        mCreditsRow.setVisibility(View.GONE);
+        LinearLayout.LayoutParams creditsLp = Ui.lp(-1, -2);
+        creditsLp.topMargin = Ui.dp(ctx, 6);
+        info.addView(mCreditsRow, creditsLp);
 
         // 操作按钮
         mActions = Ui.row(ctx);
@@ -241,6 +271,11 @@ public class DetailPage extends Page {
         mRelatedTitle = Ui.text(ctx, "原著及同 IP 剧集", 21, Ui.TEXT, true);
         relatedTitle.addView(mRelatedTitle);
         mRelatedHost.addView(relatedTitle, Ui.lp(-1, -2));
+        mRelatedSub = Ui.text(ctx, "", 12, Ui.TEXT_3, false);
+        LinearLayout.LayoutParams subLp = Ui.lp(-1, -2);
+        subLp.topMargin = Ui.dp(ctx, 4);
+        mRelatedSub.setVisibility(View.GONE);
+        mRelatedHost.addView(mRelatedSub, subLp);
         mRelatedContent = Ui.column(ctx);
         mRelatedHost.addView(mRelatedContent, Ui.lp(-1, -2));
         col.addView(mRelatedHost, Ui.lp(-1, -2));
@@ -383,8 +418,12 @@ public class DetailPage extends Page {
         if (mRelatedBtn != null) mRelatedBtn.setVisibility(View.GONE);
         mIntro.setText("");
         mIntro.setVisibility(View.VISIBLE);
-        mActors.setText("");
-        mActors.setVisibility(View.GONE);
+        if (mCreditsRow != null) {
+            mCreditsRow.removeAllViews();
+            mCreditsRow.setVisibility(View.GONE);
+        }
+        mProducerChips.clear();
+        mProducerCache.clear();
         mMeta.setText("");
         mHotTag.setVisibility(View.GONE);
         mHotTag.setText("");
@@ -407,6 +446,8 @@ public class DetailPage extends Page {
         mRelatedBookDone = false;
         mRelatedWorksDone = false;
         mRelatedExpanded = false;
+        resetProducerState();
+        if (mRelatedSub != null) mRelatedSub.setVisibility(View.GONE);
         if (mRelatedHost != null) mRelatedHost.setVisibility(View.GONE);
         if (mRelatedContent != null) {
             mRelatedContent.removeAllViews();
@@ -422,7 +463,619 @@ public class DetailPage extends Page {
         refreshToggles();
     }
 
+    private static final class CreditEntry {
+        final TextView view;
+        final int leftMargin;
+        final boolean label;
+        final boolean selectable;
+        final int width;
+        CreditEntry(TextView view, int leftMargin, boolean label, boolean selectable, int width) {
+            this.view = view;
+            this.leftMargin = leftMargin;
+            this.label = label;
+            this.selectable = selectable;
+            this.width = width;
+        }
+    }
+
+    private void renderCredits() {
+        if (mCreditsRow == null) return;
+        mCreditsRow.removeAllViews();
+        mProducerChips.clear();
+        if (compactHeader || mDetail == null) {
+            mCreditsRow.setVisibility(View.GONE);
+            return;
+        }
+        List<Repo.Person> producers = mDetail.producers;
+        List<Repo.Person> actors = new ArrayList<>();
+        if (!mDetail.actorLinks.isEmpty()) {
+            actors.addAll(mDetail.actorLinks);
+        } else {
+            for (String a : mDetail.actors) {
+                Repo.Person p = new Repo.Person();
+                p.name = a;
+                actors.add(p);
+            }
+        }
+        if (producers.isEmpty() && actors.isEmpty()) {
+            mCreditsRow.setVisibility(View.GONE);
+            return;
+        }
+        int available = 0;
+        if (mCreditsRow.getParent() instanceof View) {
+            View parent = (View) mCreditsRow.getParent();
+            available = parent.getWidth() - parent.getPaddingLeft() - parent.getPaddingRight();
+        }
+        if (available <= 0) {
+            mCreditsRow.post(this::renderCredits);
+            return;
+        }
+        List<CreditEntry> entries = new ArrayList<>();
+        if (!producers.isEmpty()) {
+            entries.add(createCreditLabel("出品：", 0));
+            for (Repo.Person p : producers) entries.add(createCreditChip(p, false, "p:" + p.name));
+        }
+        if (!actors.isEmpty()) {
+            entries.add(createCreditLabel("主演：", producers.isEmpty() ? 0 : Ui.dp(ctx, 18)));
+            for (Repo.Person p : actors) entries.add(createCreditChip(p, true, "a:" + p.name));
+        }
+        int used = 0;
+        for (int i = 0; i < entries.size(); i++) {
+            CreditEntry e = entries.get(i);
+            int need = e.leftMargin + e.width;
+            if (e.label) {
+                if (i + 1 >= entries.size() || entries.get(i + 1).label) break;
+                CreditEntry next = entries.get(i + 1);
+                if (used + need + next.leftMargin + next.width > available) break;
+            } else if (used + need > available) {
+                break;
+            }
+            LinearLayout.LayoutParams lp = Ui.lp(-2, -2);
+            if (e.leftMargin > 0) lp.leftMargin = e.leftMargin;
+            mCreditsRow.addView(e.view, lp);
+            used += need;
+            if (e.selectable) mProducerChips.add(e.view);
+        }
+        if (mCreditsRow.getChildCount() == 0) {
+            mCreditsRow.setVisibility(View.GONE);
+            updateProducerFocusLinks();
+            return;
+        }
+        for (int i = 0; i < mProducerChips.size(); i++) {
+            TextView chip = mProducerChips.get(i);
+            chip.setNextFocusLeftId(i > 0 ? mProducerChips.get(i - 1).getId() : chip.getId());
+            chip.setNextFocusRightId(i < mProducerChips.size() - 1
+                    ? mProducerChips.get(i + 1).getId() : chip.getId());
+        }
+        mCreditsRow.setVisibility(View.VISIBLE);
+        updateProducerFocusLinks();
+    }
+
+    private CreditEntry createCreditLabel(String text, int leftMargin) {
+        TextView label = Ui.text(ctx, text, 13, Ui.TEXT, false);
+        label.setSingleLine(true);
+        label.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        return new CreditEntry(label, leftMargin, true, false, label.getMeasuredWidth());
+    }
+
+    private CreditEntry createCreditChip(Repo.Person person, boolean actor, String tag) {
+        final String name = person.name == null ? "" : person.name;
+        boolean enabled = isDigits(person.userId);
+        TextView chip = Ui.text(ctx, name, 13, enabled ? Ui.TEXT : Ui.TEXT_2, false);
+        chip.setSingleLine(true);
+        int ph = Ui.dp(ctx, 10), pv = Ui.dp(ctx, 4);
+        chip.setPadding(ph, pv, ph, pv);
+        chip.setId(View.generateViewId());
+        chip.setTag(tag);
+        if (enabled) {
+            chip.setFocusable(true);
+            chip.setFocusableInTouchMode(true);
+            chip.setOnClickListener(v -> toggleProducerDrawer(person, actor, tag));
+            chip.setOnFocusChangeListener((v, has) -> paintCreditChip((TextView) v, has));
+        } else {
+            chip.setFocusable(false);
+            chip.setFocusableInTouchMode(false);
+            chip.setClickable(false);
+            chip.setBackground(Ui.round(ctx, Ui.FILL_2, 100));
+            chip.setCompoundDrawables(null, null, null, null);
+        }
+        // 可点胶囊按聚焦粗体测宽，避免焦点切换时宽度变化。
+        chip.setTypeface(android.graphics.Typeface.defaultFromStyle(
+                enabled ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL));
+        chip.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int width = chip.getMeasuredWidth();
+        if (enabled) paintCreditChip(chip, false);
+        return new CreditEntry(chip, Ui.dp(ctx, 6), false, enabled, width);
+    }
+
+    private void paintCreditChip(TextView chip, boolean focused) {
+        if (chip == null) return;
+        boolean selected = mProducerDrawerOpen && mProducerDrawerTag.equals(chip.getTag());
+        Ui.tile(chip, focused, selected, 100);
+        chip.setCompoundDrawables(null, null, null, null);
+    }
+
+    private void refreshProducerChipStyles() {
+        for (TextView chip : mProducerChips) paintCreditChip(chip, chip != null && chip.hasFocus());
+    }
+
+    private void toggleProducerDrawer(Repo.Person person, boolean actor, String tag) {
+        if (person == null || person.name == null || person.name.trim().isEmpty()) return;
+        if (mProducerDrawerOpen && tag.equals(mProducerDrawerTag)) {
+            closeProducerDrawer();
+            return;
+        }
+        String name = person.name.trim();
+        mProducerDrawerOpen = true;
+        mProducerUserId = person.userId == null ? "" : person.userId.trim();
+        mProducerDrawerTag = tag;
+        mRelatedExpanded = false;
+        mRelatedToken++;
+        mRelatedKey = null;
+        mRelatedBook = null;
+        mRelatedWorks = null;
+        mRelatedBookDone = false;
+        mRelatedWorksDone = false;
+        updateRelatedToggleUi();
+        refreshProducerChipStyles();
+        if (mRelatedHost != null) {
+            mRelatedTitle.setText((actor ? "主演：" : "出品：") + name);
+            if (mRelatedSub != null) mRelatedSub.setVisibility(View.GONE);
+            mRelatedHost.setVisibility(View.VISIBLE);
+        }
+        if (mRelatedContent != null) mRelatedContent.setVisibility(View.VISIBLE);
+        loadProducerResults(false);
+        updateProducerFocusLinks();
+    }
+
+    private void closeProducerDrawer() {
+        resetProducerState();
+        if (mRelatedHost != null) mRelatedHost.setVisibility(View.GONE);
+        if (mRelatedSub != null) mRelatedSub.setVisibility(View.GONE);
+        if (mRelatedContent != null) {
+            mRelatedContent.removeAllViews();
+            mRelatedContent.setVisibility(View.GONE);
+        }
+        refreshProducerChipStyles();
+        updateProducerFocusLinks();
+    }
+
+    private void resetProducerState() {
+        mProducerDrawerOpen = false;
+        mProducerUserId = "";
+        mProducerDrawerTag = "";
+        mProducerCursor = "";
+        mProducerHasMore = false;
+        mProducerLoadingMore = false;
+        mProducerToken++;
+        mProducerResults = null;
+        mProducerDisplayed = null;
+        mProducerRow = null;
+        mProducerLoadMore = null;
+        mProducerDone = false;
+        mProducerFailed = false;
+    }
+
+    private static boolean isDigits(String s) {
+        if (s == null || s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    }
+
+    private void addProducerSeries(ProducerCache out, Series series) {
+        if (out == null || series == null || series.seriesId == null || series.seriesId.isEmpty()) return;
+        if (out.ids.add(series.seriesId)) out.items.add(series);
+    }
+
+    private ProducerCache loadOfficialProducerWorks(String userId, String cursor) {
+        ProducerCache out = new ProducerCache();
+        try {
+            Repo.UserWorksPage page = Repo.userWorks(userId, cursor);
+            for (Series s : page.items) addProducerSeries(out, s);
+            out.cursor = page.cursor == null ? "" : page.cursor;
+            out.hasMore = page.hasMore && !out.cursor.isEmpty();
+        } catch (Throwable ignored) {
+            out.failed = true;
+        }
+        return out;
+    }
+
+    private List<Series> groupProducerResults(List<Series> raw) {
+        LinkedHashMap<String, SeriesGroup> groups = new LinkedHashMap<>();
+        if (raw != null) {
+            for (Series s : raw) {
+                if (s == null || s.seriesId == null || s.seriesId.isEmpty()) continue;
+                String key = SeasonTitle.groupKey(s.title);
+                if (key.isEmpty()) key = s.title == null ? "" : s.title;
+                int season = Math.max(1, SeasonTitle.seasonNumber(s.title));
+                SeriesGroup group = groups.get(key);
+                if (group == null) {
+                    group = new SeriesGroup();
+                    group.best = s;
+                    group.season = season;
+                    group.count = 1;
+                    groups.put(key, group);
+                } else {
+                    group.count++;
+                    if (season < group.season) {
+                        group.best = s;
+                        group.season = season;
+                    }
+                }
+            }
+        }
+        List<Series> out = new ArrayList<>();
+        for (java.util.Map.Entry<String, SeriesGroup> e : groups.entrySet()) {
+            String key = e.getKey();
+            SeriesGroup group = e.getValue();
+            Series source = group.best;
+            if (source == null) continue;
+            if (group.count > 1 && !key.isEmpty()) {
+                Series display = new Series();
+                display.seriesId = source.seriesId;
+                display.title = key;
+                display.cover = source.cover;
+                display.episodeCount = source.episodeCount;
+                display.playCount = source.playCount;
+                display.intro = source.intro;
+                display.category = source.category;
+                display.firstVid = source.firstVid;
+                display.rank = source.rank;
+                display.showRank = source.showRank;
+                out.add(display);
+            } else {
+                out.add(source);
+            }
+        }
+        return out;
+    }
+
+    private void updateProducerSubtitle() {
+        if (mRelatedSub == null) return;
+        mRelatedSub.setText(isDigits(mProducerUserId) ? "红果号：" + mProducerUserId : "红果号");
+        mRelatedSub.setVisibility(View.VISIBLE);
+    }
+
+    private void applyProducerPage(List<Series> items, String cursor, boolean hasMore, boolean failed) {
+        mProducerDone = true;
+        mProducerFailed = failed;
+        mProducerResults = new ArrayList<>(items);
+        mProducerCursor = cursor == null ? "" : cursor;
+        mProducerHasMore = hasMore;
+        updateProducerSubtitle();
+    }
+
+    private void loadProducerResults(boolean force) {
+        if (!mProducerDrawerOpen) return;
+        final int token = ++mProducerToken;
+        final String drawerTag = mProducerDrawerTag;
+        final String userId = mProducerUserId;
+        ProducerCache cached = force ? null : mProducerCache.get(drawerTag);
+        if (cached != null && !cached.failed) {
+            applyProducerPage(cached.items, cached.cursor, cached.hasMore, false);
+            renderProducerResults();
+            return;
+        }
+        mProducerResults = null;
+        mProducerDone = false;
+        mProducerFailed = false;
+        mProducerCursor = "";
+        mProducerHasMore = false;
+        mProducerLoadingMore = false;
+        updateProducerSubtitle();
+        showRelatedSkeleton();
+        App.io().execute(() -> {
+            final ProducerCache outcome = isDigits(userId)
+                    ? loadOfficialProducerWorks(userId, "") : new ProducerCache();
+            host.runOnUiThread(() -> {
+                if (token != mProducerToken || !mProducerDrawerOpen
+                        || !drawerTag.equals(mProducerDrawerTag)) return;
+                applyProducerPage(outcome.items, outcome.cursor, outcome.hasMore, outcome.failed);
+                if (!outcome.failed) mProducerCache.put(drawerTag, outcome);
+                renderProducerResults();
+            });
+        });
+    }
+
+    private void loadMoreProducerResults() {
+        if (!mProducerDrawerOpen || mProducerLoadingMore
+                || !isDigits(mProducerUserId) || mProducerCursor.isEmpty()) return;
+        final String userId = mProducerUserId;
+        final String cursor = mProducerCursor;
+        final String drawerTag = mProducerDrawerTag;
+        final int token = mProducerToken;
+        mProducerLoadingMore = true;
+        if (mProducerLoadMore != null) mProducerLoadMore.setText("加载中…");
+        App.io().execute(() -> {
+            final ProducerCache more = loadOfficialProducerWorks(userId, cursor);
+            host.runOnUiThread(() -> {
+                if (token != mProducerToken || !mProducerDrawerOpen
+                        || !drawerTag.equals(mProducerDrawerTag)) return;
+                mProducerLoadingMore = false;
+                if (more.failed) {
+                    host.toast("加载更多失败");
+                    if (mProducerLoadMore != null) mProducerLoadMore.setText("加载更多");
+                    return;
+                }
+                if (mProducerResults == null) mProducerResults = new ArrayList<>();
+                java.util.Set<String> existing = new java.util.HashSet<>();
+                for (Series s : mProducerResults) if (s != null && s.seriesId != null) existing.add(s.seriesId);
+                for (Series s : more.items) {
+                    if (s != null && s.seriesId != null && existing.add(s.seriesId)) mProducerResults.add(s);
+                }
+                mProducerCursor = more.cursor;
+                mProducerHasMore = more.hasMore;
+                ProducerCache cache = mProducerCache.get(drawerTag);
+                if (cache != null) {
+                    cache.items.clear();
+                    cache.items.addAll(mProducerResults);
+                    cache.cursor = mProducerCursor;
+                    cache.hasMore = mProducerHasMore;
+                }
+                appendProducerResults();
+            });
+        });
+    }
+
+    private void showProducerEmpty() {
+        TextView empty = Ui.text(ctx, "未找到相关作品", 13, Ui.TEXT_3, false);
+        LinearLayout.LayoutParams lp = Ui.lp(-1, -2);
+        lp.topMargin = Ui.dp(ctx, 10);
+        mRelatedContent.addView(empty, lp);
+    }
+
+    private boolean producerCanLoadMore() {
+        return mProducerHasMore && !mProducerCursor.isEmpty() && isDigits(mProducerUserId);
+    }
+
+    private static boolean sameText(String a, String b) {
+        return a == null ? b == null : a.equals(b);
+    }
+
+    private static boolean sameProducerSeries(Series a, Series b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        return sameText(a.seriesId, b.seriesId)
+                && sameText(a.title, b.title)
+                && sameText(a.cover, b.cover)
+                && sameText(a.intro, b.intro)
+                && sameText(a.category, b.category)
+                && sameText(a.firstVid, b.firstVid)
+                && a.episodeCount == b.episodeCount
+                && a.playCount == b.playCount
+                && a.rank == b.rank
+                && a.showRank == b.showRank;
+    }
+
+    private ink.pengfei.lvguo.ui.widget.PosterCard createProducerCard(Series series, int upId) {
+        ink.pengfei.lvguo.ui.widget.PosterCard card =
+                new ink.pengfei.lvguo.ui.widget.PosterCard(ctx, series, Ui.CARD_W, Ui.CARD_H);
+        card.setNextFocusUpId(upId);
+        card.setOnClickListener(v -> host.openRelatedDetail(series));
+        return card;
+    }
+
+    private void rebindProducerCard(ink.pengfei.lvguo.ui.widget.PosterCard card, Series series) {
+        card.rebind(series);
+        card.setOnClickListener(v -> host.openRelatedDetail(series));
+    }
+
+    private TextView createProducerLoadMore(int upId) {
+        TextView more = Ui.text(ctx, "加载更多", 14, Ui.TEXT_2, true);
+        more.setGravity(Gravity.CENTER);
+        more.setFocusable(true);
+        more.setFocusableInTouchMode(true);
+        more.setSingleLine(true);
+        more.setIncludeFontPadding(false);
+        more.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 12), Ui.dp(ctx, 12), Ui.dp(ctx, 12));
+        more.setMinWidth(Ui.dp(ctx, Ui.CARD_W));
+        more.setMinHeight(Ui.dp(ctx, Ui.CARD_H));
+        Ui.tile(more, false, false, 12);
+        more.setId(View.generateViewId());
+        more.setNextFocusUpId(upId);
+        more.setOnFocusChangeListener((v, has) -> Ui.tile((TextView) v, has, false, 12));
+        more.setOnClickListener(v -> loadMoreProducerResults());
+        return more;
+    }
+
+    private void focusProducerAfterChange(HScrollRow row, View target) {
+        if (row == null || target == null) return;
+        if (row.isAttachedToWindow() && target.getParent() != null && target.requestFocus()) return;
+        row.post(() -> {
+            if (!mProducerDrawerOpen || mProducerRow != row || target.getParent() == null) return;
+            if (!target.hasFocus()) target.requestFocus();
+        });
+    }
+
+    private void renderProducerResults() {
+        if (mRelatedContent == null || !mProducerDrawerOpen) return;
+        boolean hadFocus = mRelatedContent.hasFocus();
+        mProducerRow = null;
+        mProducerLoadMore = null;
+        mProducerDisplayed = null;
+        mRelatedContent.removeAllViews();
+        mRelatedContent.setVisibility(View.VISIBLE);
+        if (!mProducerDone) {
+            showRelatedSkeleton();
+            updateProducerFocusLinks();
+            return;
+        }
+        int chipId = findProducerChipId(mProducerDrawerTag);
+        int playId = mPlayBtn != null ? mPlayBtn.getId() : View.NO_ID;
+        int upId = playId != View.NO_ID ? playId : chipId;
+        if (mProducerFailed) {
+            LinearLayout box = Ui.column(ctx);
+            TextView msg = Ui.text(ctx, "加载失败", 13, Ui.TEXT_3, false);
+            box.addView(msg, Ui.lp(-1, -2));
+            TextView retry = Ui.action(ctx, "重试", -1, false);
+            retry.setNextFocusUpId(upId);
+            retry.setOnClickListener(v -> loadProducerResults(true));
+            LinearLayout.LayoutParams rlp = Ui.lp(-2, Ui.dp(ctx, 40));
+            rlp.topMargin = Ui.dp(ctx, 8);
+            box.addView(retry, rlp);
+            mRelatedContent.addView(box, Ui.lp(-1, -2));
+            if (hadFocus) retry.requestFocus();
+            updateProducerFocusLinks();
+            return;
+        }
+        List<Series> grouped = mProducerResults == null ? null : groupProducerResults(mProducerResults);
+        if (grouped == null || grouped.isEmpty()) {
+            showProducerEmpty();
+            updateProducerFocusLinks();
+            return;
+        }
+        HScrollRow row = new HScrollRow(ctx, 18);
+        List<Series> shown = new ArrayList<>();
+        for (Series series : grouped) {
+            if (series == null || series.seriesId == null || series.seriesId.isEmpty()) continue;
+            row.add(createProducerCard(series, upId));
+            shown.add(series);
+        }
+        if (producerCanLoadMore()) {
+            mProducerLoadMore = createProducerLoadMore(upId);
+            row.add(mProducerLoadMore);
+        }
+        if (row.size() == 0) {
+            showProducerEmpty();
+        } else {
+            LinearLayout.LayoutParams lp = Ui.lp(-1, -2);
+            lp.topMargin = Ui.dp(ctx, 12);
+            mRelatedContent.addView(row, lp);
+            mProducerRow = row;
+            mProducerDisplayed = shown;
+            if (hadFocus) focusProducerAfterChange(row, row.item(0));
+        }
+        updateProducerFocusLinks();
+    }
+
+    /** 分页追加只更新变化的分组卡并插入新增卡，不重建整行。 */
+    private void appendProducerResults() {
+        if (mRelatedContent == null || !mProducerDrawerOpen || mProducerRow == null) {
+            renderProducerResults();
+            return;
+        }
+        List<Series> grouped = mProducerResults == null ? null : groupProducerResults(mProducerResults);
+        if (grouped == null || grouped.isEmpty()) {
+            renderProducerResults();
+            return;
+        }
+        List<Series> shown = new ArrayList<>();
+        for (Series series : grouped) {
+            if (series == null || series.seriesId == null || series.seriesId.isEmpty()) continue;
+            shown.add(series);
+        }
+        List<Series> old = mProducerDisplayed == null ? new ArrayList<>() : mProducerDisplayed;
+        int oldCount = old.size();
+        if (shown.size() < oldCount) {
+            renderProducerResults();
+            return;
+        }
+        HScrollRow row = mProducerRow;
+        View focused = mRelatedContent.findFocus();
+        boolean focusOnLoadMore = focused != null && focused == mProducerLoadMore;
+        int chipId = findProducerChipId(mProducerDrawerTag);
+        int playId = mPlayBtn != null ? mPlayBtn.getId() : View.NO_ID;
+        int upId = playId != View.NO_ID ? playId : chipId;
+
+        for (int i = 0; i < oldCount; i++) {
+            Series next = shown.get(i);
+            if (sameProducerSeries(old.get(i), next)) continue;
+            View item = row.item(i);
+            if (item instanceof ink.pengfei.lvguo.ui.widget.PosterCard) {
+                rebindProducerCard((ink.pengfei.lvguo.ui.widget.PosterCard) item, next);
+            }
+        }
+        for (int i = oldCount; i < shown.size(); i++) {
+            row.insert(i, createProducerCard(shown.get(i), upId));
+        }
+        mProducerDisplayed = shown;
+
+        boolean canMore = producerCanLoadMore();
+        View focusTarget = null;
+        if (focusOnLoadMore) {
+            if (shown.size() > oldCount) focusTarget = row.item(oldCount);
+            else if (!canMore && shown.size() > 0) focusTarget = row.item(shown.size() - 1);
+        }
+        if (canMore) {
+            if (mProducerLoadMore != null) {
+                mProducerLoadMore.setText("加载更多");
+            } else {
+                mProducerLoadMore = createProducerLoadMore(upId);
+                row.add(mProducerLoadMore);
+            }
+            if (focusOnLoadMore && focusTarget == null) focusTarget = mProducerLoadMore;
+        } else if (mProducerLoadMore != null) {
+            // 先移走焦点再移除按钮，避免系统临时把焦点交给第一张卡导致横向滚动回左侧。
+            if (focusOnLoadMore && focusTarget != null) focusProducerAfterChange(row, focusTarget);
+            row.remove(mProducerLoadMore);
+            mProducerLoadMore = null;
+        }
+        if (focusOnLoadMore && focusTarget != null) focusProducerAfterChange(row, focusTarget);
+        updateProducerFocusLinks();
+    }
+
+    private int findProducerChipId(String tag) {
+        if (tag == null) return View.NO_ID;
+        for (TextView chip : mProducerChips) {
+            if (chip != null && tag.equals(chip.getTag())) return chip.getId();
+        }
+        return View.NO_ID;
+    }
+
+    private View firstProducerResultFocus() {
+        return firstFocusableView(mRelatedContent);
+    }
+
+    private View firstFocusableView(View v) {
+        if (v == null || v.getVisibility() != View.VISIBLE) return null;
+        if (v.isFocusable()) return v;
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) v;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View found = firstFocusableView(group.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private void updateProducerFocusLinks() {
+        View first = mProducerDrawerOpen ? firstProducerResultFocus() : null;
+        int firstId = first != null ? first.getId() : View.NO_ID;
+        int playId = mPlayBtn != null ? mPlayBtn.getId() : View.NO_ID;
+        int introId = mIntro != null && mIntro.isFocusable() ? mIntro.getId() : View.NO_ID;
+        int firstChipId = mProducerChips.isEmpty() || mProducerChips.get(0) == null
+                ? View.NO_ID : mProducerChips.get(0).getId();
+        for (TextView chip : mProducerChips) {
+            if (chip == null) continue;
+            chip.setNextFocusDownId(playId);
+            chip.setNextFocusUpId(introId);
+        }
+        if (mIntro != null) {
+            mIntro.setNextFocusDownId(firstChipId != View.NO_ID ? firstChipId : playId);
+        }
+        int actionUpId = firstChipId != View.NO_ID ? firstChipId : introId;
+        if (mPlayBtn != null) {
+            mPlayBtn.setNextFocusUpId(actionUpId);
+            int down = episodeEntry != null ? episodeEntry.getId() : View.NO_ID;
+            if (mProducerDrawerOpen) down = firstId != View.NO_ID ? firstId : playId;
+            mPlayBtn.setNextFocusDownId(down);
+        }
+        for (View action : new View[]{mFavBtn, mCommentBtn, mRelatedBtn, mReserveBtn}) {
+            if (action != null) action.setNextFocusUpId(actionUpId);
+        }
+    }
+
     private void toggleRelatedExpanded() {
+        if (mProducerDrawerOpen) {
+            resetProducerState();
+            refreshProducerChipStyles();
+        }
         mRelatedExpanded = !mRelatedExpanded;
         updateRelatedToggleUi();
         if (mRelatedExpanded) {
@@ -435,6 +1088,7 @@ public class DetailPage extends Page {
         } else if (mRelatedHost != null) {
             mRelatedHost.setVisibility(View.GONE);
         }
+        updateProducerFocusLinks();
     }
 
     private void updateRelatedToggleUi() {
@@ -586,6 +1240,7 @@ public class DetailPage extends Page {
         if (mRelatedTitle != null) {
             mRelatedTitle.setText(hasBook ? "原著及同 IP 剧集" : "同 IP 剧集");
         }
+        if (mRelatedSub != null) mRelatedSub.setVisibility(View.GONE);
     }
 
     private void renderRelatedRow() {
@@ -689,9 +1344,7 @@ public class DetailPage extends Page {
     }
 
     private static String cleanRelatedTitle(String title) {
-        String value = title == null ? "" : title.trim();
-        String clean = value.replaceFirst("第?[0-9零〇一二两三四五六七八九十百]+[季期部]\\s*$", "").trim();
-        return clean.isEmpty() ? value : clean;
+        return SeasonTitle.stripSeasonSuffix(title);
     }
 
     public Series currentSeries() { return mSeries; }
@@ -726,7 +1379,7 @@ public class DetailPage extends Page {
         }
         mLoading = true;
         final int token=++loadGeneration;final String id=mSeriesId;
-        infoSkeleton.setVisibility(View.VISIBLE);mMeta.setVisibility(View.GONE);mIntro.setVisibility(View.GONE);mActors.setVisibility(View.GONE);
+        infoSkeleton.setVisibility(View.VISIBLE);mMeta.setVisibility(View.GONE);mIntro.setVisibility(View.GONE);if(mCreditsRow!=null)mCreditsRow.setVisibility(View.GONE);
         showEpisodeSkeleton();
         mEpHint.setText("加载中…");
         App.io().execute(() -> {
@@ -812,18 +1465,8 @@ public class DetailPage extends Page {
         mTitle.setText(displayTitle());
         renderIntro();
 
-        // 演员（intro 下方一行，没有则隐藏）
-        if (!compactHeader && !mDetail.actors.isEmpty()) {
-            StringBuilder ab = new StringBuilder("主演：");
-            for (int i = 0; i < mDetail.actors.size(); i++) {
-                if (i > 0) ab.append(" / ");
-                ab.append(mDetail.actors.get(i));
-            }
-            mActors.setText(ab);
-            mActors.setVisibility(View.VISIBLE);
-        } else {
-            mActors.setVisibility(View.GONE);
-        }
+        // 出品方与主演（intro 下方一行，没有则隐藏）
+        renderCredits();
 
         // 运营标签（爆剧/热播）
         if (!compactHeader && mDetail.hotTag != null && !mDetail.hotTag.isEmpty()) {
@@ -910,6 +1553,7 @@ public class DetailPage extends Page {
         if (!seasonsLoading) buildEpisodes();
         refreshToggles();
         updateReserveState();
+        updateProducerFocusLinks();
         if (mPendingScrollY >= 0) mScroll.post(this::applyPendingScroll);
     }
 
@@ -931,6 +1575,7 @@ public class DetailPage extends Page {
         }
         if (!mSeasonRequestPending) buildEpisodes();
         refreshToggles();
+        updateProducerFocusLinks();
     }
 
     // ------------------------------------------------------------ 渲染：降级模式
@@ -1142,6 +1787,7 @@ public class DetailPage extends Page {
         }
         if (episodeEntry != null && (mRangeHost == null || mRangeHost.getVisibility() != View.VISIBLE))
             for (View act : new View[]{mPlayBtn, mFavBtn, mCommentBtn}) if (act != null) act.setNextFocusDownId(episodeEntry.getId());
+        if (mProducerDrawerOpen) updateProducerFocusLinks();
         int remainder = (end-start) % COLS;
         if (row != null && remainder > 0) for (int i = remainder; i < COLS; i++) {
             LinearLayout.LayoutParams blank = Ui.lp(0, 1, 1);

@@ -76,6 +76,8 @@ public final class Repo {
         public String hotTag = "";
         public long playCount;
         public final List<String> actors = new ArrayList<>();
+        public final List<Person> producers = new ArrayList<>();
+        public final List<Person> actorLinks = new ArrayList<>();
         public final List<Episode> episodes = new ArrayList<>();
 
         public boolean free() {
@@ -97,6 +99,16 @@ public final class Repo {
         public String displayName() {
             return shortName == null || shortName.isEmpty() ? name : shortName;
         }
+    }
+
+    public static final class Person {
+        public String name = "", userId = "";
+    }
+
+    public static final class UserWorksPage {
+        public final List<Series> items = new ArrayList<>();
+        public boolean hasMore;
+        public String cursor = "";
     }
 
     public static final class RelatedWork {
@@ -179,6 +191,19 @@ public final class Repo {
         return out;
     }
 
+    public static UserWorksPage userWorks(String userId, String cursor) throws Exception {
+        JSONObject p = new JSONObject().put("userId", userId == null ? "" : userId.trim());
+        if (cursor != null && !cursor.isEmpty()) p.put("cursor", cursor);
+        JSONObject res = CoreBridge.call("user.works", p);
+        UserWorksPage page = new UserWorksPage();
+        List<Series> list = parseSeriesList(res.optJSONArray("items"));
+        page.items.addAll(list);
+        page.hasMore = res.optBoolean("hasMore", false);
+        page.cursor = res.optString("cursor", "");
+        Catalog.merge(list);
+        return page;
+    }
+
     public static List<Series> rank(String board, String cellId, int limit) throws Exception {
         JSONObject p = new JSONObject()
                 .put("board", board == null || board.isEmpty() ? BOARD_RECOMMEND : board)
@@ -215,6 +240,19 @@ public final class Repo {
         return fetchDetail(seriesId, true);
     }
 
+    private static void addPerson(List<Person> target, String name, String userId) {
+        for (Person p : target) {
+            if (name.equals(p.name)) {
+                if (p.userId.isEmpty() && !userId.isEmpty()) p.userId = userId;
+                return;
+            }
+        }
+        Person p = new Person();
+        p.name = name;
+        p.userId = userId;
+        target.add(p);
+    }
+
     private static Detail fetchDetail(String seriesId, boolean bypassMem) throws Exception {
         if (seriesId == null || seriesId.isEmpty()) throw new IllegalArgumentException("剧集 ID 为空");
         if (!bypassMem) {
@@ -243,11 +281,27 @@ public final class Repo {
         d.relatedAlbumId = o.optString("relatedAlbumId");
         d.bookId = o.optString("bookId");
         d.originalBook = o.optString("originalBook");
+        JSONArray cast = o.optJSONArray("cast");
+        if (cast != null) {
+            for (int i = 0; i < cast.length(); i++) {
+                JSONObject co = cast.optJSONObject(i);
+                if (co == null) continue;
+                String name = co.optString("name").trim();
+                String role = co.optString("role").trim();
+                if (name.isEmpty()) continue;
+                addPerson(role.contains("出品") ? d.producers : d.actorLinks,
+                        name, co.optString("userId").trim());
+            }
+        }
         JSONArray acts = o.optJSONArray("actors");
         if (acts != null) {
             for (int i = 0; i < acts.length(); i++) {
                 String a = acts.optString(i).trim();
-                if (!a.isEmpty()) d.actors.add(a);
+                if (!a.isEmpty()) {
+                    boolean producer = false;
+                    for (Person p : d.producers) if (a.equals(p.name)) { producer = true; break; }
+                    if (!producer) d.actors.add(a);
+                }
             }
         }
         JSONArray eps = o.optJSONArray("episodes");
