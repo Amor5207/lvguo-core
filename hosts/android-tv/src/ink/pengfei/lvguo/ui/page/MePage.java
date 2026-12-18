@@ -545,16 +545,11 @@ public class MePage extends Page {
             if (n++ >= ROW_MAX) { reserveRow.add(reservationMore(online ? "我的预约 · 已上线" : "我的预约 · 待上线", items)); break; }
             PosterCard card = new PosterCard(ctx, series(e.seriesId, e.title, e.cover, e.vid), Ui.CARD_W, Ui.CARD_H);
             if (online) {
-                card.setBadge(e.time > 0 ? date(e.time) + " 上线" : "已上线");
+                card.setBadge(e.time > 0 ? date(e.time) : "已上线");
                 card.setOnClickListener(v -> host.openDetail(series(e.seriesId, e.title, e.cover, e.vid)));
             } else {
-                // 待上线：有官方文案用文案，有时间写时间，都没有就只写「待上线」；点卡进详情（那里可查看 / 取消预约，取消需确认）
-                // 有预计上线时间就写时间；没有时间时官方文案带具体日期才用；「敬请期待」这类空话不显示
-                String pub = e.publishText == null ? "" : e.publishText.trim();
-                if (!pub.matches(".*\\d.*")) pub = "";
-                if (pub.length() > 9 && pub.endsWith("上线")) pub = pub.substring(0, pub.length() - 2).trim();   // 角标放不下时省掉「上线」
-                String when = e.time > 0 ? date(e.time) + " 上线" : !pub.isEmpty() ? pub : "待上线";
-                card.setBadge(when);   // 上线时间放在封面角标，不单起一行
+                // 待上线：有预计日期用紧凑日期，没有就显示「待上线」，完整文案在详情里看
+                card.setBadge(e.time > 0 ? date(e.time) : "待上线");
                 card.setOnClickListener(v -> host.openDetail(series(e.seriesId, e.title, e.cover, e.vid)));
             }
             reserveRow.add(card);
@@ -584,8 +579,11 @@ public class MePage extends Page {
         Calendar c = Calendar.getInstance();
         c.setTimeInMillis(t > 10_000_000_000L ? t : t * 1000L);
         Calendar now = Calendar.getInstance();
-        String md = (c.get(Calendar.MONTH) + 1) + "月" + c.get(Calendar.DAY_OF_MONTH) + "日";
-        return c.get(Calendar.YEAR) == now.get(Calendar.YEAR) ? md : c.get(Calendar.YEAR) + "年" + md;
+        int month = c.get(Calendar.MONTH) + 1, day = c.get(Calendar.DAY_OF_MONTH);
+        if (c.get(Calendar.YEAR) == now.get(Calendar.YEAR)) {
+            return String.format(java.util.Locale.US, "%02d-%02d", month, day);
+        }
+        return String.format(java.util.Locale.US, "%02d-%02d-%02d", c.get(Calendar.YEAR) % 100, month, day);
     }
 
     /** 移除一张卡片后重排这一行，焦点落在原位置（没有就前一张），不要跳回行首。 */

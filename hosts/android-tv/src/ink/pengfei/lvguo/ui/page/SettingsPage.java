@@ -272,6 +272,13 @@ public class SettingsPage extends Page {
                     host.invalidateCardPages();
                     refreshRows();
                 })));
+        look.items.add(new Item("season_badge", "封面季数角标",
+                () -> App.prefs().getBoolean("show_season_badge", false) ? "开启" : "关闭", row ->
+                choiceOnOff(row, "封面季数角标", "根据剧名识别季数，在所有封面卡片左下角显示阿拉伯数字",
+                        App.prefs().getBoolean("show_season_badge", false), on -> {
+                            App.prefs().edit().putBoolean("show_season_badge", on).apply();
+                            host.invalidateCardPages();
+                        })));
         look.items.add(new Item("search_page", "搜索页键盘", () ->
                         App.prefs().getInt("search_page", 0) == 1 ? "快搜键盘" : "系统键盘", row ->
                 TvDialog.choose(host, "搜索页键盘", "从首页进入搜索时使用哪种输入方式",

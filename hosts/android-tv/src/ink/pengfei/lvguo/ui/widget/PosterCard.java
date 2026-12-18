@@ -9,7 +9,9 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import ink.pengfei.lvguo.App;
 import ink.pengfei.lvguo.img.ImageLoader;
+import ink.pengfei.lvguo.model.SeasonTitle;
 import ink.pengfei.lvguo.model.Series;
 import ink.pengfei.lvguo.ui.Ui;
 
@@ -51,7 +53,10 @@ public class PosterCard extends LinearLayout implements HScrollRow.Visible {
     private final ImageView mCover;
     private final TextView mTitle;
     private final TextView mBadge;
+    private TextView mSeasonBadge;
     private final TextView mMissingCover;
+    private boolean mSeasonBadgeEnabled;
+    private String mSeasonTitle;
     private final FrameLayout mFrame;
     private final int mW, mH;
     private String mUrl;
@@ -60,6 +65,14 @@ public class PosterCard extends LinearLayout implements HScrollRow.Visible {
     private boolean mActive;
 
     public String getSeriesId() { return mSeriesId; }
+
+    /** 封面角标统一基础样式：11sp、透黑胶囊、相同的 7/3dp 内边距，字重由调用方指定。 */
+    private static TextView cornerBadge(Context c, int textColor, boolean bold) {
+        TextView badge = Ui.text(c, "", 11, textColor, bold);
+        badge.setBackground(Ui.pill(c, 0x8C000000));
+        badge.setPadding(Ui.dp(c, 7), Ui.dp(c, 3), Ui.dp(c, 7), Ui.dp(c, 3));
+        return badge;
+    }
 
     public PosterCard(Context c, Series s, int wDp, int hDp) {
         super(c);
@@ -95,15 +108,16 @@ public class PosterCard extends LinearLayout implements HScrollRow.Visible {
         mFrame.addView(scrim, new FrameLayout.LayoutParams(-1, Ui.dp(c, 48), Gravity.BOTTOM));
 
         // 右下角：集数 / 榜单名次
-        mBadge = Ui.text(c, "", 11, 0xFFFFFFFF, false);
-        mBadge.setBackground(Ui.pill(c, 0x8C000000));
-        mBadge.setPadding(Ui.dp(c, 7), Ui.dp(c, 3), Ui.dp(c, 7), Ui.dp(c, 3));
+        mBadge = cornerBadge(c, 0xFFFFFFFF, false);
         FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(-2, -2,
                 Gravity.BOTTOM | Gravity.RIGHT);
         bp.setMargins(0, 0, Ui.dp(c, 7), Ui.dp(c, 7));
         mFrame.addView(mBadge, bp);
         mBadge.setVisibility(GONE);
 
+        // 左下角：季数角标（关闭时完全不创建视图）
+        mSeasonBadgeEnabled = App.prefs().getBoolean("show_season_badge", false);
+        if (mSeasonBadgeEnabled) ensureSeasonBadge(c);
 
         addView(mFrame, new LayoutParams(mW, mH));
 
@@ -157,7 +171,47 @@ public class PosterCard extends LinearLayout implements HScrollRow.Visible {
             mBadge.setVisibility(GONE);
         }
         mTitle.setText(s.title == null ? "" : s.title);
+        if (mSeasonBadgeEnabled) {
+            mSeasonTitle = s.title;
+            updateSeasonBadge();
+        }
         if (mActive) ensureLoaded();
+    }
+
+    private void ensureSeasonBadge(Context c) {
+        if (mSeasonBadge != null) return;
+        mSeasonBadge = cornerBadge(c, 0xFFC6ED92, true);
+        FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(-2, -2,
+                Gravity.BOTTOM | Gravity.LEFT);
+        sp.setMargins(Ui.dp(c, 7), 0, 0, Ui.dp(c, 7));
+        mFrame.addView(mSeasonBadge, sp);
+        mSeasonBadge.setVisibility(GONE);
+    }
+
+    /** 个别页面可单独关闭季数角标；默认跟随设置页全局开关。 */
+    public void setSeasonBadgeEnabled(boolean enabled) {
+        mSeasonBadgeEnabled = enabled;
+        if (enabled) {
+            if (App.prefs().getBoolean("show_season_badge", false)) {
+                ensureSeasonBadge(getContext());
+                updateSeasonBadge();
+            } else if (mSeasonBadge != null) {
+                mSeasonBadge.setVisibility(GONE);
+            }
+        } else if (mSeasonBadge != null) {
+            mSeasonBadge.setVisibility(GONE);
+        }
+    }
+
+    private void updateSeasonBadge() {
+        if (mSeasonBadge == null) return;
+        String label = mSeasonBadgeEnabled ? SeasonTitle.badge(mSeasonTitle) : null;
+        if (label == null) {
+            mSeasonBadge.setVisibility(GONE);
+        } else {
+            mSeasonBadge.setText(label);
+            mSeasonBadge.setVisibility(VISIBLE);
+        }
     }
 
     /** 仅刷新卡片内容；用于分页追加时同组卡片换代表季，保留当前焦点描边。 */
