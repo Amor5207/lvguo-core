@@ -234,6 +234,12 @@ impl AccountVault {
         self.load_slot_locked(&mut g, &active)
     }
 
+    /// 获取独立的游客槽位容器（用于登录成功后迁移游客本地收藏/预约）。
+    pub fn guest_account(&self) -> Arc<Account> {
+        let mut g = self.inner.lock().unwrap();
+        self.load_slot_locked(&mut g, GUEST_ACCOUNT_ID)
+    }
+
     pub fn active_pair(&self) -> (String, Arc<Account>) {
         let mut g = self.inner.lock().unwrap();
         let active = g.index.active_id.clone();

@@ -114,3 +114,79 @@ GET https://example.com/lvguo/core-manifest.json?target=android-armeabi-v7a&vers
 - `version`：采用点分语义版本号比较（如 `1.1.0 > 1.0.0`）；若服务端下发 `update: false`，则不下载；
 - `sha256`：必填 64 位十六进制 SHA-256 校验和（大小写不敏感）；
 - `url`：仅允许合法 `http://` 或 `https://` 二进制直链，限制单包最大 `128 MiB`。
+
+---
+
+## 四、宿主客户端更新（`app.update.*`）
+
+宿主客户端安装包（EXE / DMG / AppImage / APK 等）沿用同一更新服务基址的 `/api/v1/desktop/check` 检查接口，Core 负责查询、下载、续传、完整性校验与状态持久化。
+
+### 1. 检查更新（`app.update.check`）
+
+请求：
+
+```text
+GET <appUpdateUrl>?version=<current_version>&os=<windows|macos|linux>&arch=<x86_64|x86|aarch64|armv7>
+```
+
+响应 JSON 在原有字段基础上支持可选完整性与签名字段：
+
+```json
+{
+  "hasUpdate": true,
+  "latestVersion": "4.0.1",
+  "notes": "修复问题",
+  "releaseUrl": "https://example.com/releases/4.0.1",
+  "downloadUrl": "https://cdn.example.com/releases/LvguoPC-Setup-4.0.1.exe",
+  "assetName": "LvguoPC-Setup-4.0.1.exe",
+  "assetSize": 52428800,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "signature": "可选签名文本"
+}
+```
+
+- `sha256`：可选；仅当为 64 位十六进制字符串时写入 `AppUpdateCheckResult.sha256`（否则置空）。
+- `signature`：可选；Core 原样透传到 `AppUpdateCheckResult.signature`，由宿主按自身公钥/签名规范校验。
+- 若返回同时包含 `downloadUrl` 与有效 `sha256`，Core 会记住该 `(downloadUrl, sha256)` 组合；随后 `app.update.download` 未显式传 `sha256` 且 URL 一致时复用该摘要校验。
+
+### 2. 下载安装包（`app.update.download`）
+
+参数：`url`（必填）、`assetName`（可选，仅保留 `[A-Za-z0-9._-]`）、`sha256`（可选，64 位十六进制，缺省时复用最近一次 check 的同 URL 摘要）。
+
+流程与续传行为：
+
+1. 目标文件写入 `<dataDir>/updates/<安全文件名>`，下载过程使用临时文件 `<安全文件名>.part`；
+2. 若 `.part` 已存在且长度 > 0，则发送 `Range: bytes=<已下载字节>-` 请求续传：
+   - 服务器返回 `206 Partial Content`：校验 `Content-Range` 的起始偏移与本地 `.part` 长度一致后追加写入；若范围不匹配自动回退为无 Range 全量重新下载；
+   - 服务器返回 `200 OK`（不支持 Range 或忽略 Range）：截断并从 0 重新写入；
+   - 其他状态码报错，保留 `.part` 以便后续继续续传；
+3. 单包上限 `512 MiB`，超限删除 `.part` 并报错；下载完成后总大小 `< 1 KiB` 视为残缺并删除 `.part`；
+4. 若 `sha256` 非空：对 `.part` 计算 SHA-256 并比对（大小写不敏感）：
+   - 匹配：继续落盘；
+   - 不匹配：**删除 `.part` 并报错，绝不覆盖已存在的旧安装包**；
+5. 校验通过后删除旧目标（如存在）并将 `.part` 原子改名落地；Unix 下 `.AppImage/.sh/.run` 赋予可执行权限；
+6. 响应包含 `{ok, path, fileName, size, sha256, resumed}`（未提供校验摘要时 `sha256` 为空字符串）。
+
+### 3. 下载/校验状态（`app.update.status`）
+
+状态持久化在 `<dataDir>/updates/app_update_status.json`，可通过 Action `app.update.status` 或 `GET /api/app/update/status` 查询：
+
+```json
+{
+  "status": "downloading",
+  "progress": 42.5,
+  "downloadedBytes": 22282650,
+  "totalBytes": 52428800,
+  "path": "<dataDir>/updates/LvguoPC-Setup-4.0.1.exe",
+  "fileName": "LvguoPC-Setup-4.0.1.exe",
+  "url": "https://cdn.example.com/releases/LvguoPC-Setup-4.0.1.exe",
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "error": "",
+  "updatedAt": 1790000000
+}
+```
+
+- `status`：`idle`（无记录）/ `downloading` / `completed` / `failed`；
+- `progress`：0–100 百分比（总量未知时为 0）；
+- 下载过程中约每 250ms 更新一次进度；校验失败时 `status=failed` 且 `error` 包含失败原因；
+- Web 多用户隔离模式下 `app.update.status` 与 `GET /api/app/update/status` 均返回 `403 Forbidden`。

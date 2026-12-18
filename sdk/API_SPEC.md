@@ -115,6 +115,8 @@
 | `detail` / `seasons` | `forceRefresh` / `fresh` | bool | `false` | 跳过本地/内存缓存强制回源，用于连载剧上新集/新季时立即刷新。 |
 | `danmaku` / `danmaku.list` | `forceRefresh` | bool | `false` | 跳过弹幕内存缓存强制回源拉取最新弹幕。 |
 | `login.qr.poll` / `login.phone.login` / `login.phone.verify` | `addAccount` | bool | `false` | `true` 时作为新增账号保存并自动切换，不覆盖原活跃账号；若新登录 UID 与已有槽位相同则自动合并去重并刷新凭据。 |
+| `search` | `contentType` | string | 空（不过滤） | 内容类型过滤：`short_play` / `ai_playlet` / `comic` / `human`（或别名与上游 id 字符串，如 `comic_series_rank`）。上游 App 搜索接口固定 `tab_type=11` 无类型参数，Core 不向上游透传该字段，而是在返回结果上按可用类型字段（标题、简介、分类、详情标签）过滤；若过滤后无结果则回退返回未过滤结果，保证可用性。 |
+| `play` | `fresh` / `prefetch` | bool | `false` | 跳过播放缓存 / 后台预热所选清晰度的 CENC 索引；`fresh=true` 也会忽略播放空响应冷却。 |
 
 ---
 
@@ -127,6 +129,8 @@
 | --- | --- | --- |
 | `core.info` | `{}` | 返回 `version`、`abiVersion`、`target`、`mediaBaseUrl`、`dataDir`、`capabilities`、`options`、`supportedOptions`、`multiAccount` |
 | `core.set_options` | `{"detailCacheTtlSecs": 60, "updateBaseUrl": "https://..."}` | 运行时动态更新 `CoreOptions` 与更新渠道，返回 `{ok, options, appliedLive, requiresRestart}` |
+| `core.diagnostics` | `{"probe": false}` | 统一诊断：返回 `core`（version/abiVersion/target/platform/arch/hostKind/uptimeSec）、`media`（enabled/baseUrl）、`dns`（mode）、`device`（registered）、`memory`、`downloads`（total/active/completed/failed）与 `network`（`probe:true` 时探测上游与更新服务连通性）。Web 多用户隔离模式下不探测网络、不读宿主机下载/设备信息并脱敏（与 `/api/diagnostics` 完全一致）。 |
+| `core.selfcheck` | `{}` | 一键接口自检：依次执行 `local`→`media`→`home`→`search(q="逆袭",page=1)`→`suggest(q="t")`→`play(1080p)`（取搜索结果首条→详情 lite 首集 vid→解析播放地址，不真实拉流），每步独立 8s 超时且失败不中断。返回 `{ok, passed, failed, total, steps:[{name, ok, ms, error?, detail?}]}`。**Web 隔离模式 `/api/call` 中返回 403**（不允许远端触发完整接口探测）。 |
 | `dns.config` | `{"mode":"auto|on|off","clearCache":false}` | 读取/切换快速 DNS 并发竞速模式并可选清缓存（`auto` 在 Android/鸿蒙默认启用） |
 | `dns.probe` | `{"host":"api5-normal-sinfonlinea.fqnovel.com"}` | 并发 DNS 解析并对多 IPv4 节点执行 TCP 443 延迟测速排序 |
 
@@ -138,7 +142,7 @@
 | `rank` | `{"board":"ranklist_hot_sc","offset":0,"session":""}` | 榜单分页（`ranklist_hot_sc` / `ranklist_hot_play_sc` / `ranklist_new_rank_sc`） |
 | `category.options` | `{"type":"all"}` | 返回 `types` 与各板块筛选维度 `boards` |
 | `category.list` | `{"type":"all","board":"...","selected":{},"offset":0,"session":"","maxRounds":4}` | 多维组合筛选列表（可选 `maxRounds` 覆盖单次最大翻页轮次） |
-| `search` | `{"q":"关键词","page":1}` | 在线搜索（支持剧名/演员） |
+| `search` | `{"q":"关键词","page":1,"contentType":"ai_playlet"}` | 在线搜索（支持剧名/演员）。可选 `contentType`（可空）：上游搜索接口固定 `tab_type=11` 且现有协议中不存在内容类型参数，Core 不会编造透传，而是对合并去重后的结果按可用类型字段（标题/简介/分类/详情缓存标签，空字段跳过）做关键词过滤；过滤后为空时自动回退为未过滤结果。关键词映射：`short_play`/`短剧`→`短剧`/`short_play`；`ai_playlet`/`ai-playlet`/`ai_play`/`ai短剧`→`ai短剧`/`ai真人`/`ai漫剧`/`ai生成`/`ai漫`/`ai_playlet`/`aigc`；`comic`/`comic_series_rank`/`漫剧`/`动漫`→`漫剧`/`动漫`/`漫画`/`二次元`/`comic_series_rank`/`comic`；`human`/`真人`/`真人剧`→`真人`/`真人剧`/`human`；其他非空字符串按原文不区分大小写匹配。HTTP：`GET /api/search?q=...&page=...&contentType=...` |
 | `suggest` | `{"q":"关键词","mode":"fused","limit":10,"forceRefresh":false}` | 搜索联想词与直达剧卡（支持按次覆盖 `mode` / `limit` / `forceRefresh`） |
 | `detail` | `{"id":"seriesId","lite":false,"fresh":false}` | 剧集详情、全集列表、演职员、分季标记及本地/云端进度（`fresh`/`forceRefresh` 强制回源）；返回 `serialStatus`（`finished`=已完结 / `ongoing`=连载中 / `upcoming`=待上线 / `unknown`=未知）与可选 `statusText`（上游状态原文案，如「全215集」「更新至350集」）；返回 `collectCount`（收藏/追剧人数，缺失时为 0） |
 | `seasons` | `{"id":"seriesId","quick":false,"fresh":false}` | 同专辑多季列表（`fresh`/`forceRefresh` 强制回源） |
@@ -149,7 +153,9 @@
 | `danmaku` | `{"id":"seriesId","vid":"epVid","startMs":0,"durationMs":0,"count":90,"cursor":"","all":true,"forceRefresh":false}` | 原生时间轴弹幕查询（仅含官方弹幕、不混入评论，含 `offsetMs`、`likes`、`plusOnes`、`liked`、`isMine`；未传 `cursor` 时默认 `all:true` 返回多高配额设备合并后的全集，上层自行控制渲染密度；传 `all:false` 或 `cursor` 可单窗分页；`forceRefresh:true` 跳过缓存） |
 | `danmaku.send` | `{"id":"seriesId","vid":"epVid","text":"弹幕内容","offsetMs":12500,"color":"#FFFFFF","mode":"scroll"}` | 发送带时间轴位置的弹幕（需登录） |
 | `danmaku.like` | `{"commentId":"...","liked":true}` | 弹幕点赞 / 取消点赞（需登录） |
-| `play` | `{"vid":"epVid","q":"1080p","fresh":false,"prefetch":false}` | 清晰度列表、分辨率与本地解密流地址 `mediaUrl` |
+| `play` | `{"vid":"epVid","q":"1080p","fresh":false,"prefetch":false}` | 清晰度列表、分辨率与本地解密流地址 `mediaUrl`。播放上游空响应/限流/签名失败错误会附带 `errorCode`（`empty_response` / `rate_limited` / `signature_failed`）与 `retryAfterMs`；同一 `vid` 空响应等失败会短时冷却 3–5s（`fresh=true` 可立即重试），成功后清除冷却 |
+| `media.prefetch` | `{"items":[{"vid":"epVid","q":"1080p"}]}` 或 `{"vid":"epVid","q":"1080p"}` | 批量预热本地解密流媒体元信息缓存（CENC 索引/首片）。`q` 为空默认 `1080p`，自动过滤空 `vid` 并去重；返回 `{accepted, items:[{vid,q}], enabled}`；`mediaServerEnabled=false` 时 `accepted:0` 不报错 |
+| `media.prefetch.status` | `{"vid":"epVid","q":"1080p"}` | 只读查询元信息缓存是否已就绪（不触发上游请求）；返回 `{vid, q, ready}`，`q` 为空按 `1080p`；服务未启用时 `ready:false` |
 | `share.resolve` | `{"q":"分享文案或短链"}` | 解析红果分享口令、短链或网页链接，返回 `bookId`、`itemId`、`resolvedUrl` |
 
 ### 可选账号同步与多账号管理（Core 1.3.0+）
@@ -166,8 +172,8 @@
 | `login.phone.verify` | `{"sessionId":"...","addAccount":false}` | 查询并确认风控上行短信 |
 | `logout` | `{}` | 仅退出当前活跃账号并切回游客态，其它已保存账号完好保留；当前已是游客时为空操作 |
 | `history.list` / `history.delete` | `limit` / `seriesId` | 观看历史读取（优先云端，未登录走本地缓存）与删除 |
-| `favorites.list` / `favorite.set` | `seriesId`, `add` | 云端收藏读写（需已登录） |
-| `reservations.list` / `reservation.set` | `online`, `seriesId`, `add` | 在线/待上线预约读写 |
+| `favorites.list` / `favorite.set` | `seriesId`, `add`（可选 `title`/`cover`） | 登录后读写云端收藏；**未登录时自动读写加密 `library.json` 本地收藏**（返回 `local:true` / `favorite`，本地库沿用 `LVG1:` 加密并兼容旧历史格式）。登录态列表会合并尚未上传成功的本地待同步收藏，响应含 `local:false` 与 `pendingLocal` 计数；登录成功时自动尝试把本地/游客收藏合并上传，失败静默保留本地待下次重试 |
+| `reservations.list` / `reservation.set` | `online`, `seriesId`, `add`（可选 `title`/`cover`/`desc`/`episodeCount`/`publishText`/`time`） | 在线/待上线预约读写。**未登录时自动读写加密 `library.json` 本地预约**：`reservation.set` 返回 `local:true`/`reserved`，`reservations.list` 返回 `local:true`；`online` 缺省时游客列表返回全部，登录后云端逻辑不变。登录成功时自动尝试合并上传，失败保留本地 |
 | `progress.report` | `seriesId`, `vid`, `index`, `positionMs`, `title`, `cover`, `episodeCount` | 本地与云端播放进度上报 |
 
 ### 扩展能力：搜索发现 / 演员主创 / 详情扩展 / 分享短链 / 剧评写 / 用户与消息
@@ -215,7 +221,7 @@
 | `download.add` / `download.add_batch` | `seriesId`, `seriesTitle`, `vid`, `episodeIndex`, `definition` 等 | 添加单集或批量剧集（支持 HTTP Range 多线程分段与 CENC 解密落盘） |
 | `download.action` | `{"id":"...","action":"pause|resume|delete"}` | 单任务控制 |
 | `download.delete_batch` | `{"seriesId":"...","ids":[...]}` | 批量清理任务及本地文件 |
-| `download.settings.get` / `download.settings.set` | `maxConcurrent`, `threadsPerTask`, `speedLimitKbps`, `preferredQuality`, `downloadDir` 等 | 读取/更新并发数与限速配置 |
+| `download.settings.get` / `download.settings.set` | `DownloadSettings`：`downloadDir`、`maxConcurrent`、`threadsPerTask`、`speedLimitKbps`、`preferredQuality`、`autoRetryCount`、`createSeriesSubdir`、`notifyOnComplete`、`autoResumeOnStart`、`wifiOnly`、`storageQuotaMb` | 读取/更新并发数、限速、仅 Wi-Fi 与存储配额配置。`wifiOnly` 默认 `false`（仅持久化，Core 不感知网络，由宿主在非 Wi-Fi 时调用 `download.action pause_all` 并在恢复 Wi-Fi 后仅恢复宿主标记的任务）；`storageQuotaMb` 默认 `0` 表示不限制，normalize 上限 `1048576` MB（1 TiB）。配额 >0 时，`download.add` / `download.add_batch` 在排队前校验「已完成占用 + 运行中任务预估」超限返回 `超出下载存储配额` 错误；任务探测到真实体积后也会再次校验，超限任务以 `failed` + 可读 `error` 结束（`download.action clear_completed` 可释放已完成占用） |
 | `download.local` / `download.open` | `vid` / `seriesId` | 查询已下载文件路径或调用系统文件管理器打开 |
 | `download.merge` | `{"seriesId":"...","outputName":"可选剧名","engine":"auto\|native\|ffmpeg","progressToken":"可选"}` | 将指定剧集已完成分集 MP4 无损拼接为单一 `+faststart` MP4（Android/iOS 默认及桌面无 `ffmpeg` 时自动走纯 Rust 原生重封装，无需外部 `ffmpeg`） |
 | `download.merge.status` | `{"progressToken":"..."}` | 查询指定 `progressToken` 的整剧合并进度（`status` / `engine` / `completedEpisodes` / `totalEpisodes` / `percent` / `outputPath`） |
@@ -223,7 +229,9 @@
 ### 客户端自身升级与单文件 Core 热更新（详见 [UPDATE_SPEC.md](./UPDATE_SPEC.md)）
 | Action | 主要参数 | 返回说明 |
 | --- | --- | --- |
-| `app.update.check` | `{"appVersion":"1.0.0","url":""}` | 检查宿主客户端本身安装包升级（禁用更新渠道时纯离线返回 `disabled:true`） |
+| `app.update.check` | `{"appVersion":"1.0.0","url":""}` | 检查宿主客户端本身安装包升级（禁用更新渠道时纯离线返回 `disabled:true`）。新增解析可选 `sha256`（仅接受 64 位 hex，否则为空）与 `signature` 字段透传宿主校验；也会缓存最近一次 `(downloadUrl, sha256)` 供紧随的下载缺省校验 |
+| `app.update.download` | `{"url":"...","assetName":"...","sha256":"可选 64 位 hex"}` | 下载宿主安装包到 `<dataDir>/updates/<安全文件名>`：已存在 `.part` 且服务器支持 Range 时以 `Range: bytes=<已下载>-` 续传（206 校验 `Content-Range` 起始匹配并追加，200 忽略续传自动全量重下）；`.part` 流式写入，≤512 MiB、完成后 <1 KiB 判残缺；`sha256` 非空（或复用最近一次 check 的同 URL 摘要）时校验完整性，不匹配删除 `.part` 并保留旧安装包；下载/校验全程状态持久化到 `updates/app_update_status.json`。返回 `{ok, path, fileName, size, sha256, resumed}`（未提供摘要时 `sha256` 为空） |
+| `app.update.status` | `{}` | 查询最近一次宿主安装包下载/校验状态（读取 `<dataDir>/updates/app_update_status.json`）：`{status: "idle"|"downloading"|"completed"|"failed", progress, downloadedBytes, totalBytes, path, fileName, url, sha256, error, updatedAt}`（`progress` 为 0–100 百分比）。HTTP：`GET /api/app/update/status`；**Web 隔离模式 `/api/call` 与 REST 均返回 403** |
 | `core.update.status` | `{}` | 当前核心版本、更新渠道、是否已就绪新包及错误状态 |
 | `core.update.check` | `{"autoDownload":true}` | 立即按当前渠道拉取清单并单文件校验落盘 |
 | `core.update.channel` | `{"mode":"default|custom|disabled","customUrl":"..."}` | 切换更新源插槽 |
@@ -243,9 +251,18 @@
   "gpuShaders": true,
   "coreUpdate": true,
   "coreVersion": "1.0.0",
-  "target": "windows-x86_64"
+  "target": "windows-x86_64",
+  "hostKind": "pc",
+  "formFactor": "desktop",
+  "inputMode": "mouse_keyboard",
+  "multiWindow": true,
+  "pictureInPicture": false,
+  "lowMemory": false
 }
 ```
 
-- Web 服务端模式（`lvguo-web`）：仅开启 `coreUpdate: true`，界面聚焦纯浏览与网页播放；同时默认启用多用户会话隔离（`session_isolation`），对宿主机配置、下载、DNS 探测/配置、Core/App 更新与本地播放等受保护 RPC Action 与 REST 路由统一返回 `403 Forbidden`，并对 `core.info`、`/api/core/update`、`/api/diagnostics` 敏感路径与配置自动脱敏；
+能力协商 v2 新增字段均为可选（`#[serde(default)]`，旧宿主不传不报错）：`hostKind`（`pc / web / android-tv / android-phone / android-tablet / android-car`）、`formFactor`（`tv / phone / tablet / car / desktop / web`）、`inputMode`（`remote / pointer / touch / mouse_keyboard`）、`multiWindow`、`pictureInPicture`、`lowMemory`。
+Core 初始化默认能力：`hostKind` 取 `CoreInitConfig.hostKind`，`lowMemory` 为配置值或 Android 目标或 `android-tv/android-car`；已知 hostKind 会推导默认 `formFactor/inputMode`（`android-tv→tv/remote`、`android-car→car/touch`、`android-phone→phone/touch`、`android-tablet→tablet/touch`、`pc→desktop/mouse_keyboard`、`web→web/mouse_keyboard`）；`pc` 仍默认 `desktop=true, download=true`。`android-car` 与 `android-tv/android-phone/android-tablet` 均走低内存线程档（Tokio worker 2–4、线程栈 4 MiB）。
+
+- Web 服务端模式（`lvguo-web`）：仅开启 `coreUpdate: true`，界面聚焦纯浏览与网页播放；同时默认启用多用户会话隔离（`session_isolation`），对宿主机配置、下载、DNS 探测/配置、Core/App 更新、本地播放与**完整自检 `core.selfcheck`** 等受保护 RPC Action 与 REST 路由统一返回 `403 Forbidden`（`app.update.status` 同样 403），并对 `core.info`、`/api/core/update`、`/api/diagnostics` 与 **`core.diagnostics`** 敏感路径与配置自动脱敏；`core.diagnostics` 在隔离模式下允许调用但 `network.probed=false`、下载统计清零、不探测内存/宿主机文件；`/api/diagnostics?probe=1` 行为保持一致；
 - PC 桌面模式（`lvguo-pc`）：解锁多集批量多线程下载、离线优先播放、`mpv` 独立 GPU 硬件解码窗口（CAS 锐化 / FSR 超分 GLSL 着色器）、热更新渠道配置。

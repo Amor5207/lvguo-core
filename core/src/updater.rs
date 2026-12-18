@@ -117,6 +117,55 @@ pub struct AppUpdateCheckResult {
     pub download_url: String,
     pub asset_name: String,
     pub asset_size: u64,
+    /// 安装包 SHA-256（64 位十六进制小写；服务端未提供或格式非法时为空）。
+    pub sha256: String,
+    /// 可选安装包签名（透传给宿主做签名校验，Core 不验证）。
+    pub signature: String,
+}
+
+/// 客户端安装包下载/校验状态（持久化于 `<dataDir>/updates/app_update_status.json`）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateStatus {
+    /// idle | downloading | completed | failed
+    #[serde(default)]
+    pub status: String,
+    /// 下载进度百分比（0..=100；总量未知时为 0）。
+    #[serde(default)]
+    pub progress: f64,
+    #[serde(default)]
+    pub downloaded_bytes: u64,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub file_name: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+impl Default for AppUpdateStatus {
+    fn default() -> Self {
+        Self {
+            status: "idle".to_string(),
+            progress: 0.0,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            path: String::new(),
+            file_name: String::new(),
+            url: String::new(),
+            sha256: String::new(),
+            error: String::new(),
+            updated_at: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -248,6 +297,8 @@ pub struct CoreUpdater {
     prefs_path: PathBuf,
     state: Mutex<UpdaterState>,
     check_lock: tokio::sync::Mutex<()>,
+    /// 最近一次 app.update.check 得到的 (download_url, sha256)，供下载未显式传 sha256 时复用。
+    last_app_artifact: Mutex<(String, String)>,
 }
 
 impl CoreUpdater {
@@ -283,6 +334,7 @@ impl CoreUpdater {
                 last_error: String::new(),
             }),
             check_lock: tokio::sync::Mutex::new(()),
+            last_app_artifact: Mutex::new((String::new(), String::new())),
         })
     }
 
@@ -599,6 +651,8 @@ impl CoreUpdater {
                 download_url: String::new(),
                 asset_name: String::new(),
                 asset_size: 0,
+                sha256: String::new(),
+                signature: String::new(),
             });
         }
         let custom_app_base = {
@@ -668,6 +722,14 @@ impl CoreUpdater {
         let has_update = v["hasUpdate"]
             .as_bool()
             .unwrap_or_else(|| !latest.is_empty() && is_newer_version(&latest, cur_ver));
+        let download_url = v["downloadUrl"].as_str().unwrap_or("").trim().to_string();
+        let sha256 = normalize_optional_sha256(v.get("sha256"));
+        let signature = v["signature"].as_str().unwrap_or("").trim().to_string();
+        if !download_url.is_empty() && !sha256.is_empty() {
+            if let Ok(mut g) = self.last_app_artifact.lock() {
+                *g = (download_url.clone(), sha256.clone());
+            }
+        }
         Ok(AppUpdateCheckResult {
             ok: true,
             disabled: false,
@@ -676,17 +738,56 @@ impl CoreUpdater {
             latest_version: latest,
             notes: v["notes"].as_str().unwrap_or("").to_string(),
             release_url: v["releaseUrl"].as_str().unwrap_or("").to_string(),
-            download_url: v["downloadUrl"].as_str().unwrap_or("").to_string(),
+            download_url,
             asset_name: v["assetName"].as_str().unwrap_or("").to_string(),
             asset_size: v["assetSize"].as_u64().unwrap_or(0),
+            sha256,
+            signature,
         })
     }
 
-    /// 下载新版 PC 客户端安装程序到 `<data_dir>/updates/<fileName>`，供宿主关闭自身后直接拉起安装。
+    fn app_status_path(&self) -> PathBuf {
+        self.data_dir.join("updates").join("app_update_status.json")
+    }
+
+    /// 读取最近一次宿主安装包下载/校验状态（持久化文件缺失时返回 `idle`）。
+    pub fn app_update_status(&self) -> AppUpdateStatus {
+        let mut st: AppUpdateStatus = std::fs::read(self.app_status_path())
+            .ok()
+            .and_then(|b| serde_json::from_slice::<AppUpdateStatus>(&b).ok())
+            .unwrap_or_default();
+        if st.status.trim().is_empty() {
+            st.status = "idle".to_string();
+        }
+        st
+    }
+
+    fn write_app_update_status(&self, st: &AppUpdateStatus) {
+        let dir = self.data_dir.join("updates");
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        if let Ok(bytes) = serde_json::to_vec_pretty(st) {
+            let _ = std::fs::write(self.app_status_path(), bytes);
+        }
+    }
+
+    /// 下载新版客户端安装程序到 `<data_dir>/updates/<fileName>`（兼容旧签名，不强制校验 SHA-256）。
     pub async fn download_app_installer(
         &self,
         url: &str,
         asset_name: &str,
+    ) -> Result<serde_json::Value, String> {
+        self.download_app_installer_with_sha256(url, asset_name, "").await
+    }
+
+    /// 下载新版客户端安装程序：支持 `.part` + HTTP Range 续传，
+    /// `sha256` 非空（或复用最近一次 check 的 sha256）时校验完整性，失败删除临时文件并保留旧包。
+    pub async fn download_app_installer_with_sha256(
+        &self,
+        url: &str,
+        asset_name: &str,
+        sha256: &str,
     ) -> Result<serde_json::Value, String> {
         let url = url.trim();
         if !crate::config::is_safe_public_http_url(url) {
@@ -724,25 +825,182 @@ impl CoreUpdater {
             return Err("安装包文件名无效".into());
         }
 
+        let mut expected_sha = sha256.trim().to_ascii_lowercase();
+        if expected_sha.is_empty() {
+            if let Ok(g) = self.last_app_artifact.lock() {
+                if g.0 == url && !g.1.is_empty() {
+                    expected_sha = g.1.clone();
+                }
+            }
+        }
+        if !expected_sha.is_empty() && !is_valid_sha256_hex(&expected_sha) {
+            return Err("sha256 摘要格式无效（需 64 位十六进制）".into());
+        }
+
         let updates_dir = self.data_dir.join("updates");
         std::fs::create_dir_all(&updates_dir)
             .map_err(|e| format!("创建更新目录失败: {e}"))?;
         let final_path = updates_dir.join(&safe_name);
         let part_path = updates_dir.join(format!("{safe_name}.part"));
-
-        let mut resp = self
-            .http
-            .get(url)
-            .timeout(Duration::from_secs(300))
-            .send()
+        self.perform_app_download(url, &safe_name, &final_path, &part_path, &expected_sha)
             .await
-            .map_err(|e| format!("下载安装包失败: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("下载安装包失败（HTTP {}）", resp.status().as_u16()));
+    }
+
+    async fn perform_app_download(
+        &self,
+        url: &str,
+        safe_name: &str,
+        final_path: &Path,
+        part_path: &Path,
+        expected_sha: &str,
+    ) -> Result<serde_json::Value, String> {
+        let existing = std::fs::metadata(part_path)
+            .map(|m| m.len())
+            .ok()
+            .filter(|n| *n > 0)
+            .unwrap_or(0);
+        let downloading = AppUpdateStatus {
+            status: "downloading".into(),
+            progress: 0.0,
+            downloaded_bytes: existing,
+            total_bytes: 0,
+            path: final_path.to_string_lossy().to_string(),
+            file_name: safe_name.to_string(),
+            url: url.to_string(),
+            sha256: expected_sha.to_string(),
+            error: String::new(),
+            updated_at: now_secs(),
+        };
+        self.write_app_update_status(&downloading);
+
+        match self
+            .stream_app_installer(url, safe_name, final_path, part_path, expected_sha)
+            .await
+        {
+            Ok(out) => {
+                let canonical = final_path
+                    .canonicalize()
+                    .unwrap_or_else(|_| final_path.to_path_buf());
+                let done = AppUpdateStatus {
+                    status: "completed".into(),
+                    progress: 100.0,
+                    downloaded_bytes: out.total,
+                    total_bytes: out.total,
+                    path: canonical.to_string_lossy().to_string(),
+                    file_name: safe_name.to_string(),
+                    url: url.to_string(),
+                    sha256: out.sha256.clone(),
+                    error: String::new(),
+                    updated_at: now_secs(),
+                };
+                self.write_app_update_status(&done);
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "path": canonical.to_string_lossy().to_string(),
+                    "fileName": safe_name,
+                    "size": out.total,
+                    "sha256": out.sha256,
+                    "resumed": out.resumed,
+                }))
+            }
+            Err(e) => {
+                let downloaded = std::fs::metadata(part_path).map(|m| m.len()).unwrap_or(0);
+                let failed = AppUpdateStatus {
+                    status: "failed".into(),
+                    progress: 0.0,
+                    downloaded_bytes: downloaded,
+                    total_bytes: 0,
+                    path: final_path.to_string_lossy().to_string(),
+                    file_name: safe_name.to_string(),
+                    url: url.to_string(),
+                    sha256: expected_sha.to_string(),
+                    error: e.clone(),
+                    updated_at: now_secs(),
+                };
+                self.write_app_update_status(&failed);
+                Err(e)
+            }
         }
-        let mut file = std::fs::File::create(&part_path)
-            .map_err(|e| format!("创建临时安装包失败: {e}"))?;
-        let mut total: u64 = 0;
+    }
+
+    async fn stream_app_installer(
+        &self,
+        url: &str,
+        safe_name: &str,
+        final_path: &Path,
+        part_path: &Path,
+        expected_sha: &str,
+    ) -> Result<AppDownloadOutcome, String> {
+        let existing_len = std::fs::metadata(part_path).map(|m| m.len()).unwrap_or(0);
+        let mut use_range = existing_len > 0;
+        let mut resp = loop {
+            let mut req = self.http.get(url).timeout(Duration::from_secs(300));
+            if use_range {
+                req = req.header("Range", format!("bytes={existing_len}-"));
+            }
+            let r = req
+                .send()
+                .await
+                .map_err(|e| format!("下载安装包失败: {e}"))?;
+            let status = r.status().as_u16();
+            if status == 206 {
+                let cr = r
+                    .headers()
+                    .get("content-range")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(parse_content_range);
+                match cr {
+                    Some((start, _)) if start == existing_len || !use_range => break r,
+                    Some(_) if use_range => {
+                        // 续传范围不匹配：回退为无 Range 全量重下，避免拼接出损坏文件
+                        use_range = false;
+                        continue;
+                    }
+                    Some(_) => {
+                        return Err("下载安装包失败（续传响应范围异常）".into());
+                    }
+                    None => {
+                        return Err("下载安装包失败（续传响应缺少有效 Content-Range）".into())
+                    }
+                }
+            } else if status == 200 {
+                break r;
+            } else if status == 416 && use_range {
+                // 续传范围越界（例如 .part 已完整）：回退为无 Range 全量重下
+                use_range = false;
+                continue;
+            } else {
+                return Err(format!("下载安装包失败（HTTP {status}）"));
+            }
+        };
+        let status = resp.status().as_u16();
+        let append = status == 206 && use_range && existing_len > 0;
+        let range_total = resp
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_content_range)
+            .and_then(|(_, t)| t);
+        let content_length = resp.content_length();
+        let total_known = range_total.or(if status == 200 { content_length } else { None });
+        let max_size = 512u64 * 1024 * 1024;
+        if let Some(t) = total_known {
+            if t > max_size {
+                return Err("安装包体积超出限制".into());
+            }
+        }
+
+        let mut file = if append {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(part_path)
+                .map_err(|e| format!("打开临时安装包失败: {e}"))?
+        } else {
+            std::fs::File::create(part_path)
+                .map_err(|e| format!("创建临时安装包失败: {e}"))?
+        };
+        let mut total: u64 = if append { existing_len } else { 0 };
+        let mut last_status_at = std::time::Instant::now();
         use std::io::Write;
         while let Some(chunk) = resp
             .chunk()
@@ -752,22 +1010,56 @@ impl CoreUpdater {
             file.write_all(&chunk)
                 .map_err(|e| format!("写入安装包失败: {e}"))?;
             total += chunk.len() as u64;
-            if total > 512 * 1024 * 1024 {
+            if total > max_size {
                 drop(file);
-                let _ = std::fs::remove_file(&part_path);
+                let _ = std::fs::remove_file(part_path);
                 return Err("安装包体积超出限制".into());
+            }
+            if last_status_at.elapsed() >= Duration::from_millis(250) {
+                last_status_at = std::time::Instant::now();
+                let progress = total_known
+                    .filter(|t| *t > 0)
+                    .map(|t| ((total as f64 / t as f64) * 100.0).min(99.9))
+                    .unwrap_or(0.0);
+                let st = AppUpdateStatus {
+                    status: "downloading".into(),
+                    progress,
+                    downloaded_bytes: total,
+                    total_bytes: total_known.unwrap_or(0),
+                    path: final_path.to_string_lossy().to_string(),
+                    file_name: safe_name.to_string(),
+                    url: url.to_string(),
+                    sha256: expected_sha.to_string(),
+                    error: String::new(),
+                    updated_at: now_secs(),
+                };
+                self.write_app_update_status(&st);
             }
         }
         file.flush().map_err(|e| format!("保存安装包失败: {e}"))?;
         drop(file);
         if total < 1024 {
-            let _ = std::fs::remove_file(&part_path);
+            let _ = std::fs::remove_file(part_path);
             return Err("下载的安装包文件不完整".into());
         }
-        if final_path.exists() {
-            let _ = std::fs::remove_file(&final_path);
+
+        let mut verified_sha = String::new();
+        if !expected_sha.is_empty() {
+            let actual = sha256_file(part_path)?;
+            if !actual.eq_ignore_ascii_case(expected_sha) {
+                // 校验失败：删除临时文件，绝不覆盖旧安装包
+                let _ = std::fs::remove_file(part_path);
+                return Err(format!(
+                    "安装包 SHA-256 校验失败（期望 {expected_sha}，实际 {actual}）"
+                ));
+            }
+            verified_sha = actual;
         }
-        std::fs::rename(&part_path, &final_path)
+
+        if final_path.exists() {
+            let _ = std::fs::remove_file(final_path);
+        }
+        std::fs::rename(part_path, final_path)
             .map_err(|e| format!("保存安装包失败: {e}"))?;
 
         #[cfg(unix)]
@@ -775,24 +1067,75 @@ impl CoreUpdater {
             let lower = safe_name.to_ascii_lowercase();
             if lower.ends_with(".appimage") || lower.ends_with(".sh") || lower.ends_with(".run") {
                 use std::os::unix::fs::PermissionsExt;
-                if let Ok(meta) = std::fs::metadata(&final_path) {
+                if let Ok(meta) = std::fs::metadata(final_path) {
                     let mut perm = meta.permissions();
                     perm.set_mode(0o755);
-                    let _ = std::fs::set_permissions(&final_path, perm);
+                    let _ = std::fs::set_permissions(final_path, perm);
                 }
             }
         }
 
-        let canonical = final_path
-            .canonicalize()
-            .unwrap_or_else(|_| final_path.clone());
-        Ok(serde_json::json!({
-            "ok": true,
-            "path": canonical.to_string_lossy().to_string(),
-            "fileName": safe_name,
-            "size": total,
-        }))
+        Ok(AppDownloadOutcome {
+            total,
+            sha256: verified_sha,
+            resumed: append,
+        })
     }
+}
+
+struct AppDownloadOutcome {
+    total: u64,
+    sha256: String,
+    resumed: bool,
+}
+
+fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn normalize_optional_sha256(v: Option<&serde_json::Value>) -> String {
+    let raw = v
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if is_valid_sha256_hex(&raw) {
+        raw
+    } else {
+        String::new()
+    }
+}
+
+/// 解析 `Content-Range: bytes <start>-<end>/<total|*>`。
+fn parse_content_range(header: &str) -> Option<(u64, Option<u64>)> {
+    let rest = header.trim().strip_prefix("bytes ")?;
+    let (range, total_s) = rest.split_once('/')?;
+    let (start_s, _end_s) = range.split_once('-')?;
+    let start = start_s.trim().parse::<u64>().ok()?;
+    let total_s = total_s.trim();
+    let total = if total_s == "*" {
+        None
+    } else {
+        Some(total_s.parse::<u64>().ok()?)
+    };
+    Some((start, total))
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).map_err(|e| format!("读取临时安装包失败: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| format!("读取临时安装包失败: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
 }
 
 fn valid_update_url(raw: &str) -> bool {
@@ -894,6 +1237,203 @@ mod tests {
         assert_eq!(st2.mode, UpdateChannelMode::Custom);
         assert_eq!(st2.custom_url, "https://example.com:8443/api/v1/core/check");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod app_update_tests {
+    use super::*;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!(
+            "lvguo_updater_app_{}_{}",
+            tag,
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::create_dir_all(&p);
+        p
+    }
+
+    async fn spawn_download_server(
+        payload: Arc<Vec<u8>>,
+        support_range: bool,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let data = payload.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                    let start = req.lines().find_map(|l| {
+                        l.strip_prefix("range: bytes=")
+                            .and_then(|v| v.trim().strip_suffix('-'))
+                            .and_then(|s| s.parse::<usize>().ok())
+                    });
+                    if support_range {
+                        if let Some(s) = start.filter(|s| *s < data.len()) {
+                            let slice = &data[s..];
+                            let hdr = format!(
+                                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                s,
+                                data.len() - 1,
+                                data.len(),
+                                slice.len()
+                            );
+                            let _ = sock.write_all(hdr.as_bytes()).await;
+                            let _ = sock.write_all(slice).await;
+                            return;
+                        }
+                    }
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        data.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(&data).await;
+                });
+            }
+        });
+        (format!("http://{addr}/setup.exe"), handle)
+    }
+
+    fn sample_payload() -> Vec<u8> {
+        (0..8192usize).map(|i| ((i * 37 + 11) % 251) as u8).collect()
+    }
+
+    #[test]
+    fn content_range_and_sha_helpers() {
+        assert_eq!(parse_content_range("bytes 100-199/1000"), Some((100, Some(1000))));
+        assert_eq!(parse_content_range("bytes 0-0/*"), Some((0, None)));
+        assert_eq!(parse_content_range("invalid"), None);
+        let good = "a".repeat(64);
+        assert!(is_valid_sha256_hex(&good));
+        assert!(!is_valid_sha256_hex("abc"));
+        assert!(!is_valid_sha256_hex(&format!("{good}0")));
+        let mut upper = String::from("ABCDEF");
+        upper.push_str(&"0".repeat(58));
+        let v = serde_json::json!({ "sha256": upper });
+        assert_eq!(normalize_optional_sha256(v.get("sha256")).len(), 64);
+        assert!(normalize_optional_sha256(Some(&serde_json::json!("not-hex"))).is_empty());
+        assert!(normalize_optional_sha256(None).is_empty());
+    }
+
+    #[test]
+    fn app_update_status_defaults_and_roundtrip() {
+        let dir = temp_dir("status");
+        let upd = CoreUpdater::new(&dir, Client::new(), None, "");
+        let idle = upd.app_update_status();
+        assert_eq!(idle.status, "idle");
+        assert!(idle.path.is_empty());
+
+        let st = AppUpdateStatus {
+            status: "completed".into(),
+            progress: 100.0,
+            downloaded_bytes: 2048,
+            total_bytes: 2048,
+            path: "/tmp/setup.exe".into(),
+            file_name: "setup.exe".into(),
+            url: "https://example.com/setup.exe".into(),
+            sha256: "b".repeat(64),
+            error: String::new(),
+            updated_at: 123456,
+        };
+        upd.write_app_update_status(&st);
+        let got = upd.app_update_status();
+        assert_eq!(got.status, "completed");
+        assert_eq!(got.progress, 100.0);
+        assert_eq!(got.path, "/tmp/setup.exe");
+        assert_eq!(got.sha256, "b".repeat(64));
+        assert!(dir.join("updates").join("app_update_status.json").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn app_download_resumes_part_and_verifies_sha() {
+        let payload = sample_payload();
+        let sha = hex::encode(Sha256::digest(&payload));
+        let (url, handle) = spawn_download_server(Arc::new(payload.clone()), true).await;
+        let dir = temp_dir("resume");
+        let updates = dir.join("updates");
+        std::fs::create_dir_all(&updates).unwrap();
+        let final_path = updates.join("setup.exe");
+        let part_path = updates.join("setup.exe.part");
+        std::fs::write(&part_path, &payload[..2048]).unwrap();
+
+        let upd = CoreUpdater::new(&dir, Client::new(), None, "");
+        let out = upd
+            .perform_app_download(&url, "setup.exe", &final_path, &part_path, &sha)
+            .await
+            .unwrap();
+        assert_eq!(out["size"].as_u64(), Some(payload.len() as u64));
+        assert_eq!(out["resumed"].as_bool(), Some(true));
+        assert_eq!(out["sha256"].as_str(), Some(sha.as_str()));
+        assert_eq!(std::fs::read(&final_path).unwrap(), payload);
+        assert!(!part_path.exists());
+        let st = upd.app_update_status();
+        assert_eq!(st.status, "completed");
+        assert_eq!(st.progress, 100.0);
+        assert_eq!(st.sha256, sha);
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn app_download_restarts_fresh_when_range_unsupported() {
+        let payload = sample_payload();
+        let sha = hex::encode(Sha256::digest(&payload));
+        let (url, handle) = spawn_download_server(Arc::new(payload.clone()), false).await;
+        let dir = temp_dir("norange");
+        let updates = dir.join("updates");
+        std::fs::create_dir_all(&updates).unwrap();
+        let final_path = updates.join("setup.exe");
+        let part_path = updates.join("setup.exe.part");
+        std::fs::write(&part_path, &payload[..2048]).unwrap();
+        let upd = CoreUpdater::new(&dir, Client::new(), None, "");
+        let out = upd
+            .perform_app_download(&url, "setup.exe", &final_path, &part_path, &sha)
+            .await
+            .unwrap();
+        assert_eq!(out["resumed"].as_bool(), Some(false));
+        assert_eq!(std::fs::read(&final_path).unwrap(), payload);
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn app_download_sha_mismatch_removes_part_and_keeps_old_package() {
+        let payload = sample_payload();
+        let wrong_sha = "0".repeat(64);
+        let (url, handle) = spawn_download_server(Arc::new(payload.clone()), true).await;
+        let dir = temp_dir("badsha");
+        let updates = dir.join("updates");
+        std::fs::create_dir_all(&updates).unwrap();
+        let final_path = updates.join("setup.exe");
+        let part_path = updates.join("setup.exe.part");
+        std::fs::write(&final_path, b"old-installer").unwrap();
+        std::fs::write(&part_path, &payload[..1024]).unwrap();
+
+        let upd = CoreUpdater::new(&dir, Client::new(), None, "");
+        let err = upd
+            .perform_app_download(&url, "setup.exe", &final_path, &part_path, &wrong_sha)
+            .await
+            .unwrap_err();
+        assert!(err.contains("SHA-256"), "unexpected err: {err}");
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"old-installer");
+        assert!(!part_path.exists());
+        let st = upd.app_update_status();
+        assert_eq!(st.status, "failed");
+        assert!(st.error.contains("SHA-256"));
+        handle.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
