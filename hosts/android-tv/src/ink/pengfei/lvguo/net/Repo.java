@@ -75,6 +75,7 @@ public final class Repo {
         public String heatText = "";
         public String hotTag = "";
         public long playCount;
+        public long collectCount;
         public final List<String> actors = new ArrayList<>();
         public final List<Person> producers = new ArrayList<>();
         public final List<Person> actorLinks = new ArrayList<>();
@@ -276,6 +277,7 @@ public final class Repo {
         d.heatText = o.optString("heat");
         d.hotTag = o.optString("tag");
         d.playCount = o.optLong("plays");
+        d.collectCount = o.optLong("collectCount");
         d.multiSeason = o.optBoolean("multiSeason");
         d.seasonIndex = o.optInt("seasonIndex");
         d.relatedAlbumId = o.optString("relatedAlbumId");
