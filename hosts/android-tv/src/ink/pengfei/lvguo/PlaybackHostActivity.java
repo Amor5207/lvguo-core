@@ -1430,9 +1430,10 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             float scale=(float)sh/vh;
             width=Math.round(vw*scale);height=Math.round(vh*scale);
         }
-        // 交给氛围背景：只有留下黑边时才需要采样，铺满屏幕时省掉每 3 秒一次取帧。
+        // 交给氛围背景：横屏视频（vw > vh）始终不启用；其它情况只有留下黑边时才需要采样，铺满屏幕时省掉每 3 秒一次取帧。
         if(ambientBackground!=null){
-            ambientBackground.setLetterboxed(width<sw-1 || height<sh-1);
+            boolean landscape=vw>vh;
+            ambientBackground.setLetterboxed(!landscape && (width<sw-1 || height<sh-1));
             if(firstFrame)ambientBackground.primeFirstFrame();
         }
         ViewGroup.LayoutParams current=surface.getLayoutParams();
