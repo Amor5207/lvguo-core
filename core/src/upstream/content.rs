@@ -107,6 +107,11 @@ pub struct CastMember {
     pub intro: String,
 }
 
+/// 收藏/追剧人数：上游详情 `video_data.followed_cnt`，缺失或非法时按 0 处理。
+fn detail_collect_count(vd: &Value) -> i64 {
+    (jnum(&vd["followed_cnt"]) as i64).max(0)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SerialStatus {
@@ -142,6 +147,9 @@ pub struct Detail {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tag: String,
     pub plays: i64,
+    /// 收藏/追剧人数（上游 video_data.followed_cnt）
+    #[serde(default)]
+    pub collect_count: i64,
     pub actors: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub author: String,
@@ -1503,6 +1511,7 @@ impl Content {
             heat,
             tag: jstr(&vd["video_tag_info"]["text"]),
             plays: jnum(&vd["series_play_cnt"]) as i64,
+            collect_count: detail_collect_count(vd),
             actors,
             author,
             author_id,
@@ -7853,5 +7862,19 @@ mod serial_status_tests {
         let v = serde_json::to_value(&d).unwrap();
         assert_eq!(v["serialStatus"], "ongoing");
         assert_eq!(v["statusText"], "更新至12集");
+    }
+
+    #[test]
+    fn detail_collect_count_reads_followed_cnt() {
+        assert_eq!(detail_collect_count(&serde_json::json!({"followed_cnt": 1855780})), 1855780);
+        assert_eq!(detail_collect_count(&serde_json::json!({"followed_cnt": "12345"})), 12345);
+        assert_eq!(detail_collect_count(&serde_json::json!({"followed_cnt": -3})), 0);
+        assert_eq!(detail_collect_count(&serde_json::json!({})), 0);
+        let d = Detail {
+            collect_count: 1855780,
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&d).unwrap();
+        assert_eq!(v["collectCount"], 1855780);
     }
 }
