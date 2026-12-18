@@ -111,7 +111,8 @@ public final class TvSettings {
                         choice("dm_area", "显示区域", DanmakuView.AREA_LABELS, DanmakuView.areaIndex(), null),
                         choice("dm_speed", "弹幕速度", DanmakuView.SPEED_LABELS, DanmakuView.speedIndex(), null),
                         choice("dm_size", "弹幕字号", DanmakuView.SIZE_LABELS, DanmakuView.sizeIndex(), null),
-                        choice("dm_alpha", "弹幕透明", alphaLabels(), DanmakuView.alphaIndex(), null)))
+                        choice("dm_alpha", "弹幕透明", alphaLabels(), DanmakuView.alphaIndex(), null),
+                        choice("dm_like_threshold", "点赞显示阈值", DanmakuView.LIKE_THRESHOLD_LABELS, DanmakuView.likeThresholdIndex(), null)))
                 .put(group("提醒", "仅在播放时提示。",
                         toggle("care_remind", "久看提醒", WatchCare.remindOn(), "连续观看每满 1 小时提示一次"),
                         choice("care_clock", "整点报时", clockLabels(), indexOf(WatchCare.CLOCK_OPTIONS, WatchCare.clockStep()), null)))
@@ -195,10 +196,11 @@ public final class TvSettings {
             case "speedlock": if (!live("speedLock", on)) e.putBoolean("speed_lock", on).apply(); break;
             case "dm_on": e.putBoolean("dm_on", on).commit(); PlaybackControl.danmakuChanged(); break;
             case "dm_density": e.putInt("dm_density", clamp(i, DanmakuView.DENSITY_LABELS.length)).commit(); PlaybackControl.danmakuChanged(); break;
-            case "dm_area": e.putInt("dm_area", clamp(i, DanmakuView.AREAS.length)).commit(); PlaybackControl.danmakuChanged(); break;
+            case "dm_area": e.putInt("dm_area_v2", clamp(i, DanmakuView.AREAS.length)).commit(); PlaybackControl.danmakuChanged(); break;
             case "dm_speed": e.putInt("dm_speed", clamp(i, DanmakuView.SPEED_LABELS.length)).commit(); PlaybackControl.danmakuChanged(); break;
             case "dm_size": e.putInt("dm_size", clamp(i, DanmakuView.SIZE_LABELS.length)).commit(); PlaybackControl.danmakuChanged(); break;
             case "dm_alpha": e.putInt("dm_alpha", clamp(i, DanmakuView.ALPHAS.length)).commit(); PlaybackControl.danmakuChanged(); break;
+            case "dm_like_threshold": e.putInt("dm_like_threshold", clamp(i, DanmakuView.LIKE_THRESHOLD_LABELS.length)).commit(); PlaybackControl.danmakuChanged(); break;
             case "theme": Ui.saveMode(clamp(i, THEME.length)); onTv(r -> r.applyThemeInPlace("theme")); break;
             case "dark_start": case "dark_end": {
                 int m = minuteOfDay(value);

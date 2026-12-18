@@ -228,7 +228,7 @@ public class SettingsPage extends Page {
         danmaku.items.add(new Item("dm_density", "弹幕密度", () -> DanmakuView.DENSITY_LABELS[DanmakuView.densityIndex()], row ->
                 TvDialog.choose(host, "弹幕密度", null, DanmakuView.DENSITY_LABELS, DanmakuView.densityIndex(), row, i -> { App.prefs().edit().putInt("dm_density", i).apply(); refreshRows(); })));
         danmaku.items.add(new Item("dm_area", "显示区域", () -> DanmakuView.AREA_LABELS[DanmakuView.areaIndex()], row ->
-                TvDialog.choose(host, "显示区域", null, DanmakuView.AREA_LABELS, DanmakuView.areaIndex(), row, i -> { App.prefs().edit().putInt("dm_area", i).apply(); refreshRows(); })));
+                TvDialog.choose(host, "显示区域", null, DanmakuView.AREA_LABELS, DanmakuView.areaIndex(), row, i -> { DanmakuView.setAreaIndex(i); refreshRows(); })));
         danmaku.items.add(new Item("dm_speed", "弹幕速度", () -> DanmakuView.SPEED_LABELS[DanmakuView.speedIndex()], row ->
                 TvDialog.choose(host, "弹幕速度", null, DanmakuView.SPEED_LABELS, DanmakuView.speedIndex(), row, i -> { App.prefs().edit().putInt("dm_speed", i).apply(); refreshRows(); })));
         danmaku.items.add(new Item("dm_size", "弹幕字号", () -> DanmakuView.SIZE_LABELS[DanmakuView.sizeIndex()], row ->
@@ -238,6 +238,12 @@ public class SettingsPage extends Page {
             for (int i = 0; i < a.length; i++) a[i] = DanmakuView.ALPHAS[i] + "%";
             TvDialog.choose(host, "弹幕透明度", null, a, DanmakuView.alphaIndex(), row, i -> { App.prefs().edit().putInt("dm_alpha", i).apply(); refreshRows(); });
         }));
+        danmaku.items.add(new Item("dm_like_threshold", "点赞显示阈值", () -> DanmakuView.LIKE_THRESHOLD_LABELS[DanmakuView.likeThresholdIndex()], row ->
+                TvDialog.choose(host, "点赞显示阈值", "低于阈值的弹幕不显示点赞图标和数量",
+                        DanmakuView.LIKE_THRESHOLD_LABELS, DanmakuView.likeThresholdIndex(), row, i -> {
+                            App.prefs().edit().putInt("dm_like_threshold", i).apply();
+                            refreshRows();
+                        })));
         sections.add(danmaku);
 
         buildCareSections();

@@ -32,10 +32,12 @@ public class DanmakuView extends View {
     public static final String[] SIZE_LABELS = {"小", "中", "大"};
     public static final int[] ALPHAS = {25, 50, 75, 100};
     public static final String[] DENSITY_LABELS = {"少", "正常", "多", "不限"};
-    public static final float[] AREAS = {0.25f, 0.50f, 0.75f, 1.0f};
-    public static final String[] AREA_LABELS = {"1/4 屏", "半屏", "3/4 屏", "全屏"};
+    public static final float[] AREAS = {1f / 6f, 0.25f, 0.50f, 0.75f, 1.0f};
+    public static final String[] AREA_LABELS = {"1/6 屏", "1/4 屏", "半屏", "3/4 屏", "全屏"};
     public static final int[] MERGE_THRESHOLDS = {0, 2, 3, 5, 10};
     public static final String[] MERGE_LABELS = {"关闭", "×2 起", "×3 起", "×5 起", "×10 起"};
+    public static final int[] LIKE_THRESHOLDS = {0, 5, 10, 20, 50};
+    public static final String[] LIKE_THRESHOLD_LABELS = {"无", "5", "10", "20", "50"};
     private static final int[] DENSITY_CAPS = {12, 32, 64, 180};
     private static final long[] DENSITY_COOLDOWN_MS = {180L, 0L, 0L, 0L};
     private static final int MAX_DRAIN_PER_FRAME = 4;
@@ -140,9 +142,15 @@ public class DanmakuView extends View {
     public static int sizeIndex() { return clamp(App.prefs().getInt("dm_size", 1), SIZES.length); }
     public static int alphaIndex() { return clamp(App.prefs().getInt("dm_alpha", 2), ALPHAS.length); }
     public static int densityIndex() { return clamp(App.prefs().getInt("dm_density", 1), DENSITY_LABELS.length); }
-    public static int areaIndex() { return clamp(App.prefs().getInt("dm_area", 1), AREAS.length); }
+    public static int areaIndex() {
+        if (App.prefs().contains("dm_area_v2")) return clamp(App.prefs().getInt("dm_area_v2", 2), AREAS.length);
+        return clamp(App.prefs().getInt("dm_area", 1) + 1, AREAS.length);
+    }
+    public static void setAreaIndex(int index) { App.prefs().edit().putInt("dm_area_v2", clamp(index, AREAS.length)).apply(); }
     public static int mergeIndex() { return clamp(App.prefs().getInt("dm_merge", 1), MERGE_LABELS.length); }
     public static int mergeThreshold() { return MERGE_THRESHOLDS[mergeIndex()]; }
+    public static int likeThresholdIndex() { return clamp(App.prefs().getInt("dm_like_threshold", 0), LIKE_THRESHOLD_LABELS.length); }
+    public static int likeThreshold() { return LIKE_THRESHOLDS[likeThresholdIndex()]; }
     private static int clamp(int v, int n) { return Math.max(0, Math.min(n - 1, v)); }
 
     public void applySettings() {
@@ -246,7 +254,8 @@ public class DanmakuView extends View {
         if (clean.isEmpty()) return false;
 
         Item it = obtainItem();
-        it.likes = Math.max(0, likes);
+        long likeCount = Math.max(0, likes);
+        it.likes = likeCount > 0 && likeCount >= likeThreshold() ? likeCount : 0;
         it.mine = mine;
 
         int emojiSize = Math.round(fill.getTextSize() * 1.15f);
