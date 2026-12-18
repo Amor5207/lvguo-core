@@ -384,9 +384,20 @@ impl MediaServer {
         let content = self.content.clone();
         let http = self.http.clone();
         let cache = self.cache.clone();
+        let quality = normalize_prefetch_quality(&quality);
         rt.spawn(async move {
             let _ = get_or_resolve_meta(&vid, &quality, &content, &http, &cache).await;
         });
+    }
+
+    /// 只读查询指定 `(vid, q)` 的流媒体元信息缓存是否已就绪（不触发上游请求）。
+    pub async fn has_meta(&self, vid: &str, quality: &str) -> bool {
+        if vid.trim().is_empty() {
+            return false;
+        }
+        let quality = normalize_prefetch_quality(quality);
+        let key = meta_cache_key(vid, &quality);
+        self.cache.lock().await.get(&key).is_some()
     }
 
     pub fn base_url(&self) -> String {
@@ -942,6 +953,19 @@ async fn write_simple_resp(writer: &mut tokio::net::tcp::OwnedWriteHalf, status:
     let _ = writer.flush().await;
 }
 
+fn normalize_prefetch_quality(raw: &str) -> String {
+    let q = raw.trim();
+    if q.is_empty() {
+        "1080p".to_string()
+    } else {
+        q.to_string()
+    }
+}
+
+fn meta_cache_key(vid: &str, quality: &str) -> String {
+    format!("{vid}|{}", if quality.is_empty() { "auto" } else { quality })
+}
+
 async fn get_or_resolve_meta(
     vid: &str,
     quality: &str,
@@ -949,7 +973,7 @@ async fn get_or_resolve_meta(
     http: &Client,
     cache: &Arc<Mutex<MetaCache>>,
 ) -> Result<Arc<StreamMeta>, String> {
-    let cache_key = format!("{vid}|{}", if quality.is_empty() { "auto" } else { quality });
+    let cache_key = meta_cache_key(vid, quality);
     loop {
         let wait_rx = {
             let mut guard = cache.lock().await;
@@ -1203,6 +1227,14 @@ mod tests {
         assert_eq!(parse_byte_range("bytes=500-", 1000), Some((500, 999)));
         assert_eq!(parse_byte_range("bytes=-200", 1000), Some((800, 999)));
         assert_eq!(parse_byte_range("bytes=1000-1005", 1000), None);
+    }
+
+    #[test]
+    fn test_meta_cache_key_and_quality_normalization() {
+        assert_eq!(meta_cache_key("123", "1080p"), "123|1080p");
+        assert_eq!(meta_cache_key("123", ""), "123|auto");
+        assert_eq!(normalize_prefetch_quality(""), "1080p");
+        assert_eq!(normalize_prefetch_quality(" 720p "), "720p");
     }
 
     #[test]

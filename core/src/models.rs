@@ -83,7 +83,15 @@ pub struct DownloadSettings {
     pub notify_on_complete: bool,
     #[serde(default = "default_true")]
     pub auto_resume_on_start: bool,
+    /// 仅 Wi-Fi 下载（仅持久化配置，由宿主感知网络并调用暂停/恢复）。
+    #[serde(default)]
+    pub wifi_only: bool,
+    /// 下载存储配额（MB）；0 表示不限制，最大 1_048_576 MB。
+    #[serde(default)]
+    pub storage_quota_mb: u64,
 }
+
+pub const MAX_STORAGE_QUOTA_MB: u64 = 1_048_576;
 
 fn default_max_concurrent() -> usize {
     2
@@ -117,6 +125,8 @@ impl DownloadSettings {
             create_series_subdir: true,
             notify_on_complete: true,
             auto_resume_on_start: true,
+            wifi_only: false,
+            storage_quota_mb: 0,
         }
     }
 
@@ -132,6 +142,7 @@ impl DownloadSettings {
             self.preferred_quality = def.preferred_quality;
         }
         self.auto_retry_count = self.auto_retry_count.min(10);
+        self.storage_quota_mb = self.storage_quota_mb.min(MAX_STORAGE_QUOTA_MB);
     }
 }
 
@@ -203,4 +214,109 @@ pub struct HostCapabilities {
     /// 当前核心目标架构标识。
     #[serde(default)]
     pub target: String,
+    /// 宿主形态标识（pc / web / android-tv / android-phone / android-tablet / android-car）。
+    #[serde(default)]
+    pub host_kind: String,
+    /// 设备形态（tv / phone / tablet / car / desktop / web）。
+    #[serde(default)]
+    pub form_factor: String,
+    /// 主要输入方式（remote / pointer / touch / mouse_keyboard）。
+    #[serde(default)]
+    pub input_mode: String,
+    /// 是否支持多窗口（分屏 / 自由窗口）。
+    #[serde(default)]
+    pub multi_window: bool,
+    /// 是否支持画中画。
+    #[serde(default)]
+    pub picture_in_picture: bool,
+    /// 是否低内存设备 / 低内存运行档。
+    #[serde(default)]
+    pub low_memory: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_capabilities_defaults_from_empty_object() {
+        let caps: HostCapabilities = serde_json::from_str("{}").unwrap();
+        assert!(!caps.desktop);
+        assert!(!caps.download);
+        assert!(!caps.native_player);
+        assert!(!caps.core_update);
+        assert!(caps.app_version.is_empty());
+        assert!(caps.host_kind.is_empty());
+        assert!(caps.form_factor.is_empty());
+        assert!(caps.input_mode.is_empty());
+        assert!(!caps.multi_window);
+        assert!(!caps.picture_in_picture);
+        assert!(!caps.low_memory);
+        let v = serde_json::to_value(&caps).unwrap();
+        assert_eq!(v["hostKind"], "");
+        assert_eq!(v["formFactor"], "");
+        assert_eq!(v["inputMode"], "");
+        assert_eq!(v["multiWindow"], false);
+        assert_eq!(v["pictureInPicture"], false);
+        assert_eq!(v["lowMemory"], false);
+    }
+
+    #[test]
+    fn host_capabilities_parses_camel_case_v2_fields() {
+        let raw = r#"{
+            "desktop": true,
+            "download": true,
+            "nativePlayer": false,
+            "gpuShaders": true,
+            "standalonePlayer": true,
+            "customTitlebar": true,
+            "coreUpdate": true,
+            "appVersion": "4.0.0",
+            "coreVersion": "1.5.0",
+            "target": "windows-x86_64",
+            "hostKind": "pc",
+            "formFactor": "desktop",
+            "inputMode": "mouse_keyboard",
+            "multiWindow": true,
+            "pictureInPicture": false,
+            "lowMemory": true
+        }"#;
+        let caps: HostCapabilities = serde_json::from_str(raw).unwrap();
+        assert_eq!(caps.host_kind, "pc");
+        assert_eq!(caps.form_factor, "desktop");
+        assert_eq!(caps.input_mode, "mouse_keyboard");
+        assert!(caps.multi_window);
+        assert!(!caps.picture_in_picture);
+        assert!(caps.low_memory);
+        assert_eq!(caps.app_version, "4.0.0");
+        assert_eq!(caps.target, "windows-x86_64");
+    }
+
+    #[test]
+    fn download_settings_defaults_and_normalize_new_fields() {
+        let dir = std::env::temp_dir();
+        let def = DownloadSettings::default_for(&dir);
+        assert!(!def.wifi_only);
+        assert_eq!(def.storage_quota_mb, 0);
+
+        let parsed: DownloadSettings = serde_json::from_str("{}").unwrap();
+        assert!(!parsed.wifi_only);
+        assert_eq!(parsed.storage_quota_mb, 0);
+        assert_eq!(parsed.max_concurrent, 2);
+
+        let mut s: DownloadSettings =
+            serde_json::from_str(r#"{"wifiOnly":true,"storageQuotaMb":99999999}"#).unwrap();
+        assert!(s.wifi_only);
+        s.normalize(&dir);
+        assert!(s.wifi_only);
+        assert_eq!(s.storage_quota_mb, MAX_STORAGE_QUOTA_MB);
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["wifiOnly"], true);
+        assert_eq!(v["storageQuotaMb"], MAX_STORAGE_QUOTA_MB);
+
+        let mut zero: DownloadSettings =
+            serde_json::from_str(r#"{"storageQuotaMb":0}"#).unwrap();
+        zero.normalize(&dir);
+        assert_eq!(zero.storage_quota_mb, 0);
+    }
 }
