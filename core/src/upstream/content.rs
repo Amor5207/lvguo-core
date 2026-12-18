@@ -1012,6 +1012,7 @@ impl Content {
         out
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn for_you(
         &self,
         acct: &Account,
@@ -1020,6 +1021,7 @@ impl Content {
         cursor: &str,
         session: &str,
         filter_ids: &str,
+        video_type_preferences: Option<&str>,
     ) -> Result<(Page, String, String), String> {
         let ch = if matches!(channel, "16" | "36" | "39") {
             channel
@@ -1028,6 +1030,8 @@ impl Content {
         };
         let off = offset.max(0);
         let clean_filter_ids = sanitize_filter_ids(filter_ids, 60);
+        let prefs_str = crate::config::normalize_video_type_preferences_str(video_type_preferences)
+            .unwrap_or_else(|| self.opts().effective_video_type_preferences());
         let (mut cell, mut plan) = (FEED_CELL_ID.to_string(), FEED_PLAN_ID.to_string());
         if ch != "16" {
             cell.clear();
@@ -1056,7 +1060,7 @@ impl Content {
                 ("last_tab_index".into(), "0".into()),
                 ("tab_index".into(), "0".into()),
                 ("req_rank_category_id".into(), "0".into()),
-                ("video_type_preferences_str".into(), "[]".into()),
+                ("video_type_preferences_str".into(), prefs_str.clone()),
                 ("tab_type".into(), ch.into()),
                 ("offset".into(), "0".into()),
                 ("session_id".into(), String::new()),
@@ -1121,7 +1125,7 @@ impl Content {
             ("cell_sub_id".into(), "0".into()),
             ("limit".into(), "0".into()),
             ("need_personal_recommend".into(), "1".into()),
-            ("video_type_preferences_str".into(), "[]".into()),
+            ("video_type_preferences_str".into(), prefs_str),
             ("cell_id".into(), cell.clone()),
             ("plan_id".into(), plan.clone()),
             ("tab_type".into(), ch.into()),

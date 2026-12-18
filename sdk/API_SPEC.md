@@ -133,8 +133,8 @@
 ### 内容浏览、解析与流媒体
 | Action | 主要参数 | 返回说明 |
 | --- | --- | --- |
-| `home` | `{}` | 首页继续观看、推荐频道与首屏推荐流 |
-| `foryou` | `{"channel":"16","offset":0,"cell":"","session":""}` | 个性化推荐流分页 |
+| `home` | `{"filterIds":"","videoTypePreferences":[]}` | 首页继续观看、推荐频道与首屏推荐流（可选透传 `videoTypePreferences`） |
+| `foryou` | `{"channel":"16","offset":0,"cell":"","session":"","filterIds":"","videoTypePreferences":[]}` | 个性化推荐流分页（可选 `videoTypePreferences` 覆盖账号级推荐偏好，也支持在 `CoreInitConfig.options.videoTypePreferences` 全局配置） |
 | `rank` | `{"board":"ranklist_hot_sc","offset":0,"session":""}` | 榜单分页（`ranklist_hot_sc` / `ranklist_hot_play_sc` / `ranklist_new_rank_sc`） |
 | `category.options` | `{"type":"all"}` | 返回 `types` 与各板块筛选维度 `boards` |
 | `category.list` | `{"type":"all","board":"...","selected":{},"offset":0,"session":"","maxRounds":4}` | 多维组合筛选列表（可选 `maxRounds` 覆盖单次最大翻页轮次） |
@@ -217,7 +217,8 @@
 | `download.delete_batch` | `{"seriesId":"...","ids":[...]}` | 批量清理任务及本地文件 |
 | `download.settings.get` / `download.settings.set` | `maxConcurrent`, `threadsPerTask`, `speedLimitKbps`, `preferredQuality`, `downloadDir` 等 | 读取/更新并发数与限速配置 |
 | `download.local` / `download.open` | `vid` / `seriesId` | 查询已下载文件路径或调用系统文件管理器打开 |
-| `download.merge` | `{"seriesId":"...","outputName":"可选剧名"}` | 将指定剧集已完成分集 MP4 无损拼接为单一 MP4（需本机 `ffmpeg`） |
+| `download.merge` | `{"seriesId":"...","outputName":"可选剧名","engine":"auto\|native\|ffmpeg","progressToken":"可选"}` | 将指定剧集已完成分集 MP4 无损拼接为单一 `+faststart` MP4（Android/iOS 默认及桌面无 `ffmpeg` 时自动走纯 Rust 原生重封装，无需外部 `ffmpeg`） |
+| `download.merge.status` | `{"progressToken":"..."}` | 查询指定 `progressToken` 的整剧合并进度（`status` / `engine` / `completedEpisodes` / `totalEpisodes` / `percent` / `outputPath`） |
 
 ### 客户端自身升级与单文件 Core 热更新（详见 [UPDATE_SPEC.md](./UPDATE_SPEC.md)）
 | Action | 主要参数 | 返回说明 |

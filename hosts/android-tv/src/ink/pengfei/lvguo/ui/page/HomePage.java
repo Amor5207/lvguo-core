@@ -23,7 +23,7 @@ public class HomePage extends Page {
     private LinearLayout column, resumeSection;
     private HScrollRow resumeRow;
     private CardGrid grid;
-    private TextView more, status;
+    private TextView more, status, resumeAllBtn;
     private TextView eyebrow, title, meta, intro;
     private LinearLayout info;
     private View first, gridTitle;
@@ -99,7 +99,37 @@ public class HomePage extends Page {
 
         resumeSection = Ui.column(ctx);
         resumeSection.setClipChildren(false);
-        resumeSection.addView(sectionTitle("继续观看", null), Ui.lp(-1, -2));
+        LinearLayout resumeHeader = Ui.row(ctx);
+        resumeHeader.setGravity(Gravity.CENTER_VERTICAL);
+        resumeHeader.addView(Ui.text(ctx, "继续观看", 19, Ui.TEXT, true), Ui.lp(-2, -2));
+        resumeAllBtn = Ui.text(ctx, "查看全部 ›", 14, Ui.TEXT_2, false);
+        resumeAllBtn.setId(View.generateViewId());
+        resumeAllBtn.setGravity(Gravity.CENTER);
+        resumeAllBtn.setFocusable(true);
+        resumeAllBtn.setClickable(true);
+        Ui.padding(resumeAllBtn, 14, 0, 14, 0);
+        resumeAllBtn.setBackground(Ui.pill(ctx, Ui.SURFACE));
+        resumeAllBtn.setOnFocusChangeListener((v, has) -> {
+            if (has) {
+                resumeAllBtn.setBackground(Ui.pill(ctx, Ui.FOCUS_FILL));
+                resumeAllBtn.setTextColor(Ui.ON_FOCUS);
+                resumeAllBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+                snapTo(resumeAllBtn);
+            } else {
+                resumeAllBtn.setBackground(Ui.pill(ctx, Ui.SURFACE));
+                resumeAllBtn.setTextColor(Ui.TEXT_2);
+                resumeAllBtn.setTypeface(null, android.graphics.Typeface.NORMAL);
+            }
+        });
+        resumeAllBtn.setNextFocusRightId(resumeAllBtn.getId());
+        resumeAllBtn.setVisibility(View.GONE);
+        LinearLayout.LayoutParams ral = Ui.lp(-2, Ui.dp(ctx, 32));
+        ral.leftMargin = Ui.dp(ctx, 16);
+        resumeHeader.addView(resumeAllBtn, ral);
+        resumeHeader.setMinimumHeight(Ui.dp(ctx, 44));
+        resumeHeader.setClipChildren(false);
+        Ui.padding(resumeHeader, 0, 0, 0, 6);
+        resumeSection.addView(resumeHeader, Ui.lp(-1, -2));
         resumeRow = new HScrollRow(ctx, 18);
         resumeSection.addView(resumeRow, Ui.lp(-1, -2));
         LinearLayout.LayoutParams rsl = Ui.lp(-1, -2); rsl.bottomMargin = Ui.dp(ctx, 18);
@@ -507,15 +537,28 @@ public class HomePage extends Page {
             if (n == 1) card.setNextFocusLeftId(navId);
             resumeRow.add(card);
         }
+        final ink.pengfei.lvguo.ui.page.ListPage.Source allResumeSource =
+                c -> new ink.pengfei.lvguo.ui.page.ListPage.Chunk(unfinished, unfinished.size(), false);
+        final ink.pengfei.lvguo.ui.page.ListPage.Binder resumeBinder = (card, s) -> {
+            Store.Item item = unfinishedById.get(s.seriesId);
+            if (item != null) {
+                String badge = MePage.progress(item);
+                if (badge != null) card.setBadge(badge);
+            }
+        };
+        if (resumeAllBtn != null) {
+            if (unfinished.size() > 1) {
+                resumeAllBtn.setText("查看全部 (" + unfinished.size() + ") ›");
+                resumeAllBtn.setOnClickListener(v -> host.openList(
+                        new ink.pengfei.lvguo.ui.page.ListPage("继续观看", allResumeSource, resumeBinder)));
+                resumeAllBtn.setVisibility(View.VISIBLE);
+            } else {
+                resumeAllBtn.setOnClickListener(null);
+                resumeAllBtn.setVisibility(View.GONE);
+            }
+        }
         if (unfinished.size() > SHELF_MAX) addMoreTile(resumeRow, "继续观看",
-                c -> new ink.pengfei.lvguo.ui.page.ListPage.Chunk(unfinished, unfinished.size(), false),
-                unfinished, unfinished.size() - SHELF_MAX, (card, s) -> {
-                    Store.Item item = unfinishedById.get(s.seriesId);
-                    if (item != null) {
-                        String badge = MePage.progress(item);
-                        if (badge != null) card.setBadge(badge);
-                    }
-                });
+                allResumeSource, unfinished, unfinished.size() - SHELF_MAX, resumeBinder);
         boolean show = resumeRow.size() > 0;
         resumeSection.setVisibility(show ? View.VISIBLE : View.GONE);
         if (show && topChanged) {
@@ -615,6 +658,7 @@ public class HomePage extends Page {
     @Override public void bindNav(int id) {
         navId = id; grid.setLeftNavId(id);
         if (!channelChips.isEmpty()) channelChips.get(0).setNextFocusLeftId(id);
+        if (resumeAllBtn != null) resumeAllBtn.setNextFocusLeftId(id);
         for (HScrollRow r : new HScrollRow[]{resumeRow, favShelf, hotShelf, newShelf}) if (r != null && r.size() > 0) r.item(0).setNextFocusLeftId(id);
     }
 
