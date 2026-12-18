@@ -549,15 +549,11 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             });}
         });
     }
-    private boolean feedHadHistory, feedHistoryCommitted;
+    private boolean feedHistoryCommitted;
     private boolean feedCanRecordHistory(int epIndex, int posMs, int durMs) {
         if (!feedMode) return true;
-        // 刷剧模式：只看第 1 集（未进第 2 集）绝不入历史记录，避免刷剧把历史记录弄乱；已有历史或进入第 2 集才记录。
-        if (feedHistoryCommitted || feedHadHistory || epIndex >= 1) {
-            feedHistoryCommitted = true;
-            return true;
-        }
-        return false;
+        // 刷剧模式：刚进入/续播任意一集都不立即写历史；切到下一集或进入正式播放后才提交历史记录。
+        return feedHistoryCommitted;
     }
     private void applyLoadedSeries(Repo.Detail detail,int selected,String vid,int episodeNo){
         seriesDetail=detail;episodes=detail.episodes;
@@ -575,9 +571,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             }
         }else{feedSeasonSeriesId=null;feedSeasonCount=feedMode?1:0;}
         if(seriesTitle==null || seriesTitle.isEmpty())seriesTitle=detail.title;
-        Store.Item prevWatched=Store.watched(seriesId);
-        feedHadHistory=prevWatched!=null && prevWatched.episodeIndex>=1;
-        feedHistoryCommitted=!feedMode || feedHadHistory || selected>=1;
+        feedHistoryCommitted=!feedMode;
         index=selected;
         if(vid!=null && !vid.isEmpty()){
             boolean found=false;
@@ -1620,6 +1614,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             return;
         }
         android.util.Log.i("TVPlayback","Manual next: index="+index+" target="+(index+1)+" seq="+sequence+" reuse=true");
+        if(feedMode)feedHistoryCommitted=true;
         restorePosition=0;restorePaused=false;playAt(index+1,true);
     }
     private void onEpisodeComplete(){
@@ -1636,8 +1631,10 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     }
     private void continueAfterEpisodeComplete(){
         if(feedMode){   // 刷剧：没换剧就接着放本剧下一集；整部放完换下一部
-            if(episodes!=null && !degraded && index+1<episodes.size()){restorePosition=0;restorePaused=false;playAt(index+1);}
-            else feedShow(feedIndex+1,1);
+            if(episodes!=null && !degraded && index+1<episodes.size()){
+                feedHistoryCommitted=true;
+                restorePosition=0;restorePaused=false;playAt(index+1);
+            }else feedShow(feedIndex+1,1);
             return;
         }
         android.util.Log.i("TVPlayback","Completed episode="+episodes.get(index).index+" seq="+sequence+" auto="+App.prefs().getBoolean("autoplay_next",true));
@@ -2536,9 +2533,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         degraded=false;
         restorePosition=0;restorePaused=false;
         playbackIntent().putExtra(EXTRA_SERIES,seriesId).putExtra(EXTRA_TITLE,seriesTitle).putExtra(EXTRA_COVER,targetDetail.cover);
-        Store.Item prevWatched=Store.watched(seriesId);
-        feedHadHistory=prevWatched!=null && prevWatched.episodeIndex>=1;
-        feedHistoryCommitted=!feedMode || feedHadHistory || targetEpIndex>=1;
+        feedHistoryCommitted=!feedMode;
         paintFavorite();
         playAt(Math.max(0,Math.min(targetEpIndex,episodes.size()-1)));
     }
@@ -3245,7 +3240,6 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         backgroundResumePosition=Math.max(0,seen.positionMs);
         if(target!=index){
             feedHistoryCommitted=true;
-            feedHadHistory=true;
             index=target;
             feedShownKey="";
             refreshFeedInfo();
@@ -4233,7 +4227,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         episodes=null;clips.clear();
         seriesId=nextSeries;seriesTitle=intent.getStringExtra(EXTRA_TITLE);
         feedSeasonSeriesId=null;feedSeasonCount=0;
-        feedHadHistory=false;feedHistoryCommitted=!feedMode;
+        feedHistoryCommitted=!feedMode;
         paintFavorite();
         index=intent.getIntExtra(EXTRA_INDEX,0);pendingResumePosition=intent.getIntExtra("position_ms",0);seriesDetail=null;degraded=false;loadSeries();
     }
