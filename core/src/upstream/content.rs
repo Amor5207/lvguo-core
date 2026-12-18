@@ -98,6 +98,9 @@ pub struct CastMember {
     pub avatar: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
+    /// 红果号账号 ID（主页/作品接口使用，不等同于演员/celebrity ID）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user_id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub encrypted_id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -7574,6 +7577,11 @@ fn parse_celebrity_obj(raw: &Value, default_role: &str) -> Option<CastMember> {
         &raw["celebrity_id"],
         &raw["user_id"],
     ]);
+    let user_id = first_nonzero_val_str(&[
+        &ce["user_id"],
+        &base["user_id"],
+        &raw["user_id"],
+    ]);
 
     let mut encrypted_id = first_val_str(&[
         &ce["encrypted_celebrity_id"],
@@ -7594,6 +7602,7 @@ fn parse_celebrity_obj(raw: &Value, default_role: &str) -> Option<CastMember> {
         role: role.trim().to_string(),
         avatar,
         id: id.trim().to_string(),
+        user_id: user_id.trim().to_string(),
         encrypted_id: encrypted_id.trim().to_string(),
         intro: intro.trim().to_string(),
     })

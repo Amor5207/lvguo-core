@@ -869,6 +869,7 @@ impl AppCore {
             "book.extra" => self.act_book_extra(acct, params).await,
             "book.directory" => self.act_book_directory(acct, params).await,
             "user.profile" => self.act_user_profile(acct, params).await,
+            "user.works" => self.act_user_works(acct, params).await,
             "user.basic_info" => self.act_user_basic_info(acct, params).await,
             "user.comments" => self.act_user_comments(acct, params).await,
             "user.relations" => self.act_user_relations(acct, params).await,
@@ -2016,6 +2017,15 @@ impl AppCore {
         };
         let fresh = pbool(params, "forceRefresh") || pbool(params, "fresh");
         self.content.user_profile(acct, &uid, fresh).await
+    }
+
+    async fn act_user_works(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let uid = {
+            let s = pstr(params, "userId");
+            if s.trim().is_empty() { pstr(params, "id") } else { s }
+        };
+        let cursor = pstr(params, "cursor");
+        self.content.user_works(acct, &uid, &cursor).await
     }
 
     async fn act_user_basic_info(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {

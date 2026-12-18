@@ -190,6 +190,7 @@
 | `share.short_url` | `GET /api/share/short-url` | `target`/`url` 或 `seriesId`/`id` | 生成红果官方短链（`shortUrl`） |
 | `share.info` | `GET /api/share/info` | `groupId`/`seriesId`/`id` | 获取官方分享卡片信息与 `uniqueShareId` |
 | `user.profile` | `GET /api/user/profile` | `userId`/`id`, `fresh` | 用户/演员主页资料 |
+| `user.works` | `GET /api/user/works` | `userId`/`id`, `cursor` | 红果号主页作品列表（分页返回 `items`、`hasMore`、`cursor`，`cursor` 为空表示第一页） |
 | `user.basic_info` | `GET /api/user/basic-info` | `userId`/`id`, `fresh` | 用户基础信息 |
 | `user.comments` | `GET /api/user/comments` | `userId`/`id`, `offset`, `count` | 指定用户的历史评论/剧评列表 |
 | `user.relations` | `GET /api/user/relations` | `userId`/`id`, `relationType`（默认 `2` 公开可查；`1` 需登录）, `offset`, `count` | 用户关注/粉丝关系列表 |
