@@ -58,7 +58,7 @@ public class SettingsPage extends Page {
     }
 
     private static final String[] ZOOM_LABELS = {"完整画幅", "2:3", "3:4"};
-    private static final String[] PORTRAIT_MODE_LABELS = {
+    public static final String[] PORTRAIT_MODE_LABELS = {
             "关闭（省电）", "完整画幅 + 氛围背景", "放大 2:3", "放大 2:3 + 氛围背景", "放大 3:4", "放大 3:4 + 氛围背景"
     };
     private static final String[] CLOCK_MODE_LABELS = {"关闭", "每 30 分钟报时", "每 60 分钟报时", "右上角常驻显示"};
@@ -238,8 +238,8 @@ public class SettingsPage extends Page {
             for (int i = 0; i < a.length; i++) a[i] = DanmakuView.ALPHAS[i] + "%";
             TvDialog.choose(host, "弹幕透明度", null, a, DanmakuView.alphaIndex(), row, i -> { App.prefs().edit().putInt("dm_alpha", i).apply(); refreshRows(); });
         }));
-        danmaku.items.add(new Item("dm_like_threshold", "点赞显示阈值", () -> DanmakuView.LIKE_THRESHOLD_LABELS[DanmakuView.likeThresholdIndex()], row ->
-                TvDialog.choose(host, "点赞显示阈值", "低于阈值的弹幕不显示点赞图标和数量",
+        danmaku.items.add(new Item("dm_like_threshold", "点赞显示", () -> DanmakuView.LIKE_THRESHOLD_LABELS[DanmakuView.likeThresholdIndex()], row ->
+                TvDialog.choose(host, "点赞显示", "低于阈值的弹幕不显示点赞图标和数量",
                         DanmakuView.LIKE_THRESHOLD_LABELS, DanmakuView.likeThresholdIndex(), row, i -> {
                             App.prefs().edit().putInt("dm_like_threshold", i).apply();
                             refreshRows();
@@ -264,9 +264,10 @@ public class SettingsPage extends Page {
                     host.applyRailLabels();
                     refreshRows();
                 })));
-        look.items.add(new Item("playback_focus_style", "选中样式", () -> ink.pengfei.lvguo.PlaybackHostActivity.playbackFocusOutline() ? "描边" : "填充", row ->
-                TvDialog.choose(host, "选中样式", "仅在播放页面生效，描边模式可减少焦点对画面的遮挡", new String[]{"填充", "描边"},
-                        ink.pengfei.lvguo.PlaybackHostActivity.playbackFocusOutline() ? 1 : 0, row, i -> {
+        look.items.add(new Item("playback_focus_style", "播放控制样式", () -> ink.pengfei.lvguo.PlaybackHostActivity.playbackFocusStyleLabel(), row ->
+                TvDialog.choose(host, "播放控制样式", "大暂停键在画面中央；小暂停键在进度条左侧",
+                        new String[]{"大暂停键+选中填充", "大暂停键+选中描边", "小暂停键+选中填充"},
+                        ink.pengfei.lvguo.PlaybackHostActivity.playbackFocusStyle(), row, i -> {
                             App.prefs().edit().putInt("playback_focus_style", i).apply();
                             refreshRows();
                         })));
@@ -280,7 +281,7 @@ public class SettingsPage extends Page {
                 })));
         look.items.add(new Item("season_badge", "封面季数角标",
                 () -> App.prefs().getBoolean("show_season_badge", false) ? "开启" : "关闭", row ->
-                choiceOnOff(row, "封面季数角标", "根据剧名识别季数，在所有封面卡片左下角显示阿拉伯数字",
+                choiceOnOff(row, "封面季数角标", "根据剧名识别剧集是哪季，在封面左下角显示数字",
                         App.prefs().getBoolean("show_season_badge", false), on -> {
                             App.prefs().edit().putBoolean("show_season_badge", on).apply();
                             host.invalidateCardPages();
@@ -516,7 +517,7 @@ public class SettingsPage extends Page {
 
     private static boolean advanced() { return App.prefs().getBoolean("portrait_advanced", false); }
     private static int zoomIndex() { return Math.max(0, Math.min(2, App.prefs().getInt("portrait_zoom", 0))); }
-    private static int portraitModeIndex() {
+    public static int portraitModeIndex() {
         if (!advanced()) return 0;
         int z = zoomIndex();
         boolean bg = App.prefs().getBoolean("ambient_bg", false);
@@ -524,13 +525,13 @@ public class SettingsPage extends Page {
         if (z == 1) return bg ? 3 : 2;
         return bg ? 5 : 4;
     }
-    private static String portraitModeSummary() {
+    public static String portraitModeSummary() {
         if (!advanced()) return "关闭";
         int z = zoomIndex();
         boolean bg = App.prefs().getBoolean("ambient_bg", false);
         return ZOOM_LABELS[z] + (bg ? " · 氛围背景" : "");
     }
-    private static void applyPortraitMode(int mode) {
+    public static void applyPortraitMode(int mode) {
         android.content.SharedPreferences.Editor e = App.prefs().edit();
         if (mode == 0) {
             e.putBoolean("portrait_advanced", false).apply();
