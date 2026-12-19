@@ -84,8 +84,9 @@ public final class TvSettings {
         if (Ui.savedMode() == Ui.MODE_SCHEDULE) themes[3] = "按时间段 · " + Ui.darkWindowLabel();
         JSONObject theme = choice("theme", "界面主题", themes, Ui.savedMode(), null);
         JSONObject rail = toggle("rail_labels", "导航文字", ink.pengfei.lvguo.ui.RootActivity.railLabels(), null);
-        JSONObject focusStyle = choice("playback_focus_style", "选中样式", new String[]{"填充", "描边"},
-                ink.pengfei.lvguo.PlaybackHostActivity.playbackFocusOutline() ? 1 : 0, "仅在播放页面生效");
+        JSONObject focusStyle = choice("playback_focus_style", "播放控制样式",
+                new String[]{"大暂停键+选中填充", "大暂停键+选中描边", "小暂停键+选中填充"},
+                ink.pengfei.lvguo.PlaybackHostActivity.playbackFocusStyle(), "大暂停键在画面中央；小暂停键在进度条左侧");
         // 选了「按时间段」才出现「深色时间段」
         JSONObject look = Ui.savedMode() == Ui.MODE_SCHEDULE
                 ? group("偏好", null, theme,
@@ -112,7 +113,7 @@ public final class TvSettings {
                         choice("dm_speed", "弹幕速度", DanmakuView.SPEED_LABELS, DanmakuView.speedIndex(), null),
                         choice("dm_size", "弹幕字号", DanmakuView.SIZE_LABELS, DanmakuView.sizeIndex(), null),
                         choice("dm_alpha", "弹幕透明", alphaLabels(), DanmakuView.alphaIndex(), null),
-                        choice("dm_like_threshold", "点赞显示阈值", DanmakuView.LIKE_THRESHOLD_LABELS, DanmakuView.likeThresholdIndex(), null)))
+                        choice("dm_like_threshold", "点赞显示", DanmakuView.LIKE_THRESHOLD_LABELS, DanmakuView.likeThresholdIndex(), null)))
                 .put(group("提醒", "仅在播放时提示。",
                         toggle("care_remind", "久看提醒", WatchCare.remindOn(), "连续观看每满 1 小时提示一次"),
                         choice("care_clock", "整点报时", clockLabels(), indexOf(WatchCare.CLOCK_OPTIONS, WatchCare.clockStep()), null)))
@@ -211,7 +212,7 @@ public final class TvSettings {
                 break;
             }
             case "rail_labels": e.putBoolean("rail_labels", on).apply(); onTv(ink.pengfei.lvguo.ui.RootActivity::applyRailLabels); break;
-            case "playback_focus_style": e.putInt("playback_focus_style", clamp(i, 2)).apply(); break;
+            case "playback_focus_style": e.putInt("playback_focus_style", clamp(i, 3)).apply(); break;
             case "history_clear": Store.clearHistory(); break;
             case "cache_clear":
                 ink.pengfei.lvguo.img.ImageLoader.clearDisk(); ink.pengfei.lvguo.img.ImageLoader.clearMemory();
