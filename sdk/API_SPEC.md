@@ -136,6 +136,7 @@
 | `home` | `{"filterIds":"","videoTypePreferences":[]}` | 首页继续观看、推荐频道与首屏推荐流（可选透传 `videoTypePreferences`） |
 | `foryou` | `{"channel":"16","offset":0,"cell":"","session":"","filterIds":"","videoTypePreferences":[]}` | 个性化推荐流分页（可选 `videoTypePreferences` 覆盖账号级推荐偏好，也支持在 `CoreInitConfig.options.videoTypePreferences` 全局配置） |
 | `rank` | `{"board":"ranklist_hot_sc","offset":0,"session":""}` | 榜单分页（`ranklist_hot_sc` / `ranklist_hot_play_sc` / `ranklist_new_rank_sc`） |
+| `feed.page` | `{"session":"","type":"all","playlist":"recommend","filterIds":"","cooledIds":[],"avoidIds":[],"limit":12}` | 多端通用刷剧取数会话：`type` 为 `all/comic_series_rank/human/ai_playlet`，`playlist` 为 `recommend/hot/new`；`all/comic_series_rank/human + recommend` 走对应 `for_you` 单频道并在耗尽后切本类型推荐榜兜底（`cooledIds` 进入 fallback 池），`ai_playlet + recommend` 与热榜/新剧走榜单加权洗牌循环；返回 `{session,items,more,exhausted,source}`（榜单另含 `round`）。完整规则见 [`docs/feed-playlists.md`](../docs/feed-playlists.md) |
 | `category.options` | `{"type":"all"}` | 返回 `types` 与各板块筛选维度 `boards` |
 | `category.list` | `{"type":"all","board":"...","selected":{},"offset":0,"session":"","maxRounds":4}` | 多维组合筛选列表（可选 `maxRounds` 覆盖单次最大翻页轮次） |
 | `search` | `{"q":"关键词","page":1}` | 在线搜索（支持剧名/演员） |
