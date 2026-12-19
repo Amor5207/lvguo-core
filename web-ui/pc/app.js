@@ -3146,6 +3146,14 @@
   var FEED_COOLDOWN_KEY = 'lv_feed_seen_v1';
   var FEED_SKIP_MS = 7 * 86400e3;
   var FEED_SEEN_MS = 86400e3;
+  var FEED_RECENT_KEY = 'lv_feed_recent_v1';
+  var FEED_RECENT_MS = 2 * 3600e3;
+  var FEED_RECENT_MAX = 30;
+  var FEED_REFRESH_AVOID_MAX = 30;
+  var FEED_TYPE_KEY = 'lv_feed_type_v1';
+  var FEED_PLAYLIST_KEY = 'lv_feed_playlist_v1';
+  var FEED_TYPES = [['all', '全部'], ['comic_series_rank', '漫剧'], ['human', '真人剧'], ['ai_playlet', 'AI 剧']];
+  var FEED_PLAYLISTS = [['recommend', '推荐'], ['hot', '热榜'], ['new', '新剧']];
   function loadFeedCooldown() {
     var now = Date.now(), out = {};
     try {
@@ -3172,11 +3180,6 @@
       }
       localStorage.setItem(FEED_COOLDOWN_KEY, JSON.stringify(map));
     } catch (_) {}
-  }
-  function isFeedCooledDown(id, map) {
-    var m = map || loadFeedCooldown(), ent = id && m[id];
-    if (!ent || !ent.ts) return false;
-    return (Date.now() - ent.ts) < (ent.skip ? FEED_SKIP_MS : FEED_SEEN_MS);
   }
   function markFeedSeen(id, skipped) {
     if (!id) return;
@@ -3208,223 +3211,292 @@
     }
     return out.length ? out.join(',') : undefined;
   }
-  function primaryGenre(item) {
-    return ((item && (item.category || item.tag)) || '').split(/[,，\s/|·]+/)[0].trim();
+  function feedOptionLabel(options, id, fallback) {
+    for (var i = 0; i < options.length; i++) if (options[i][0] === id) return options[i][1];
+    return fallback == null ? '' : fallback;
   }
-  function diversifyBatch(list, prevCat) {
-    var pool = list.slice(), out = [], last = prevCat || '';
-    while (pool.length) {
-      var pick = -1;
-      for (var i = 0; i < pool.length; i++) {
-        var cat = primaryGenre(pool[i]);
-        if (!cat || cat !== last) { pick = i; break; }
+  function loadFeedPref(key, options, fallback) {
+    var v = '';
+    try { v = localStorage.getItem(key) || ''; } catch (_) {}
+    for (var i = 0; i < options.length; i++) if (options[i][0] === v) return v;
+    return fallback;
+  }
+  function saveFeedPref(key, v) {
+    try { localStorage.setItem(key, v); } catch (_) {}
+  }
+  function feedUsesCooldown(type, playlist) {
+    return playlist === 'recommend' && type !== 'ai_playlet';
+  }
+  function loadFeedRecent() {
+    var now = Date.now(), out = {};
+    try {
+      var raw = JSON.parse(localStorage.getItem(FEED_RECENT_KEY) || '{}');
+      if (raw && typeof raw === 'object') {
+        Object.keys(raw).forEach(function (id) {
+          var exp = +raw[id];
+          if (id && exp > now) out[id] = exp;
+        });
       }
-      if (pick < 0) pick = 0;
-      var chosen = pool.splice(pick, 1)[0];
-      last = primaryGenre(chosen) || last;
-      out.push(chosen);
-    }
+    } catch (_) {}
     return out;
   }
-  var lastFeedFirstId = '';
+  function sortedFeedExpiryIds(map, limit) {
+    var keys = Object.keys(map || {});
+    keys.sort(function (a, b) { return (+map[b] || 0) - (+map[a] || 0); });
+    return limit > 0 ? keys.slice(0, limit) : keys;
+  }
+  function markFeedRecent(id) {
+    if (!id) return;
+    id = String(id);
+    var map = loadFeedRecent();
+    map[id] = Date.now() + FEED_RECENT_MS;
+    var kept = {};
+    sortedFeedExpiryIds(map, FEED_RECENT_MAX).forEach(function (k) { kept[k] = map[k]; });
+    try { localStorage.setItem(FEED_RECENT_KEY, JSON.stringify(kept)); } catch (_) {}
+  }
+  function feedRecentIds() {
+    return sortedFeedExpiryIds(loadFeedRecent(), FEED_RECENT_MAX);
+  }
+  function sortedFeedCooldownIds(map, limit) {
+    var keys = Object.keys(map || {});
+    keys.sort(function (a, b) { return ((map[b] && map[b].ts) || 0) - ((map[a] && map[a].ts) || 0); });
+    return limit > 0 ? keys.slice(0, limit) : keys;
+  }
   function feedPage() {
     if (PL) return;
     title('刷剧'); closeMenu();
     view.innerHTML = '';
     var el = $('#player'); el.hidden = false; el.className = 'feed';
     el.innerHTML = '<div class="pload"><i></i><span>正在加载</span></div>';
-    var aborted = false, items = [], seen = {}, cdMap = loadFeedCooldown();
-    var savedChs = persist('home_channels', undefined, 7 * 86400e3), chList = [];
-    (Array.isArray(savedChs) ? ['16'].concat(savedChs).concat(['36', '39']) : ['16', '36', '39']).forEach(function (cid) {
-      if (cid && chList.indexOf(cid) < 0) chList.push(cid);
-    });
-    var chIdx = 0, ch = chList[0], src = 'fy', next = 0, cell = '', sess = '', more = true, dry = 0, pending = null, bq = null, bi = 0, boff = 0, bsess = '';
-    var fallbackPool = [], fallbackSeen = {};
-    function shuffle(arr) {
-      for (var i = arr.length - 1; i > 0; i--) {
-        var j = Math.floor(Math.random() * (i + 1));
-        var t = arr[i]; arr[i] = arr[j]; arr[j] = t;
+    var aborted = false;
+    var activeType = loadFeedPref(FEED_TYPE_KEY, FEED_TYPES, 'all');
+    var activePlaylist = loadFeedPref(FEED_PLAYLIST_KEY, FEED_PLAYLISTS, 'recommend');
+    var items = [], more = true, exhausted = false;
+    var queueSession = '', queueSeen = new Set(), refreshAvoidIds = [];
+    var pending = null, generation = 0, queueBusy = false;
+    function queueIdsForRebuildAvoid(limit) {
+      var cap = limit || FEED_REFRESH_AVOID_MAX, out = [], seenIds = {};
+      for (var i = items.length - 1; i >= 0 && out.length < cap; i--) {
+        var s = items[i];
+        if (s && s.id && !seenIds[s.id]) { seenIds[s.id] = 1; out.push(String(s.id)); }
       }
-      return arr;
+      return out;
     }
-    function appendFresh(rawList) {
-      var accepted = [], cooled = [];
-      (rawList || []).forEach(function (s) {
-        if (!s || !s.id || seen[s.id]) return;
-        if (isFeedCooledDown(s.id, cdMap)) {
-          if (!fallbackSeen[s.id]) { fallbackSeen[s.id] = 1; cooled.push(s); }
-          return;
-        }
-        seen[s.id] = 1;
-        accepted.push(s);
+    function feedBody(reqType, reqPlaylist, session, seenSet, refreshIds, avoidExtra) {
+      var body = { session: session || '', type: reqType, playlist: reqPlaylist, limit: 12 };
+      if (feedUsesCooldown(reqType, reqPlaylist)) {
+        var cd = loadFeedCooldown(), filterIds = [], usedFilter = {};
+        var pushFilter = function (id) {
+          id = id == null ? '' : String(id);
+          if (!id || usedFilter[id] || filterIds.length >= 60) return;
+          usedFilter[id] = 1; filterIds.push(id);
+        };
+        (refreshIds || []).forEach(pushFilter);
+        if (seenSet) seenSet.forEach(pushFilter);
+        sortedFeedCooldownIds(cd, 60).forEach(pushFilter);
+        if (filterIds.length) body.filterIds = filterIds.join(',');
+        var cooledIds = Object.keys(cd);
+        if (cooledIds.length) body.cooledIds = cooledIds;
+      }
+      var avoid = [], usedAvoid = {};
+      var pushAvoid = function (id) {
+        id = id == null ? '' : String(id);
+        if (!id || usedAvoid[id]) return;
+        usedAvoid[id] = 1; avoid.push(id);
+      };
+      feedRecentIds().forEach(pushAvoid);
+      (refreshIds || []).forEach(pushAvoid);
+      (avoidExtra || []).forEach(pushAvoid);
+      if (avoid.length) body.avoidIds = avoid;
+      return body;
+    }
+    async function callFeedPage(reqType, reqPlaylist, session, seenSet, refreshIds) {
+      try {
+        return await api('/api/feed/page', { body: feedBody(reqType, reqPlaylist, session, seenSet, refreshIds, null) });
+      } catch (err) {
+        var msg = (err && err.message) || '';
+        if (!session || !/刷剧会话/.test(msg)) throw err;
+        var retryAvoid = queueIdsForRebuildAvoid(FEED_REFRESH_AVOID_MAX);
+        return await api('/api/feed/page', { body: feedBody(reqType, reqPlaylist, '', seenSet, refreshIds, retryAvoid) });
+      }
+    }
+    function installQueue(res, newType, newPlaylist, refreshIds) {
+      var list = (res && Array.isArray(res.items)) ? res.items : [];
+      generation++;
+      pending = null;
+      activeType = newType; activePlaylist = newPlaylist;
+      queueSession = (res && res.session) ? String(res.session) : '';
+      more = !!(res && res.more);
+      exhausted = !!(res && res.exhausted);
+      queueSeen = new Set();
+      refreshAvoidIds = (refreshIds || []).slice();
+      items.length = 0;
+      remember(list);
+      var useCooldown = feedUsesCooldown(activeType, activePlaylist);
+      list.forEach(function (s) {
+        if (!s || !s.id) return;
+        items.push(s);
+        if (useCooldown) queueSeen.add(String(s.id));
       });
-      if (cooled.length) {
-        shuffle(cooled);
-        cooled.forEach(function (s) { fallbackPool.push(s); });
-      }
-      var lastCat = items.length ? primaryGenre(items[items.length - 1]) : '';
-      diversifyBatch(accepted, lastCat).forEach(function (s) { items.push(s); });
-      return accepted.length;
-    }
-    // 复用首页已缓存的推荐列表作为首屏种子（先洗牌、避开冷却期与上次首部），同时后台立即拉取推荐队列。
-    var seedHome = persist('home');
-    if (Array.isArray(seedHome) && seedHome.length) {
-      var seedCopy = shuffle(seedHome.slice());
-      if (seedCopy.length > 1 && seedCopy[0] && seedCopy[0].id === lastFeedFirstId) {
-        var swap = seedCopy[0]; seedCopy[0] = seedCopy[1]; seedCopy[1] = swap;
-      }
-      appendFresh(seedCopy);
-    }
-    var seedCount = items.length, promoted = false, bootIndex = 0;
-    function advanceFySource() {
-      if (chIdx + 1 < chList.length) {
-        chIdx++;
-        ch = chList[chIdx];
-        next = 0; cell = ''; sess = ''; dry = 0;
-      } else {
-        src = 'board';
-        dry = 0;
-      }
+      feedCtrl.index = 0;
     }
     function fetchMore() {
       if (pending) return pending;
-      if (!more) return Promise.resolve();
-      var before = items.length, req;
-      if (src === 'fy') {
-        req = api('/api/foryou', {
-          query: {
-            channel: ch,
-            offset: next,
-            cell: cell || undefined,
-            session: sess || undefined,
-            filterIds: buildFilterIds(seen, cdMap, 60)
-          },
-          ttl: 0
-        }).then(function (r) {
-          var list = (r && r.page && r.page.items) || [];
-          remember(list);
-          appendFresh(list);
-          next = r && r.page ? r.page.next : 0; cell = r ? r.cell : ''; sess = r ? r.session : '';
-          if (!(r && r.page && r.page.more && list.length)) dry = 9;
+      if (!more || aborted) return Promise.resolve();
+      var gen = generation, reqType = activeType, reqPlaylist = activePlaylist;
+      var seenSnapshot = new Set(queueSeen), refreshSnapshot = refreshAvoidIds.slice();
+      var requestSession = queueSession;
+      var p = callFeedPage(reqType, reqPlaylist, requestSession, seenSnapshot, refreshSnapshot).then(function (res) {
+        if (aborted || gen !== generation) return;
+        if (!res || typeof res !== 'object') throw new Error('刷剧数据格式异常');
+        if (res.session) queueSession = String(res.session);
+        more = !!res.more;
+        exhausted = !!res.exhausted;
+        var list = Array.isArray(res.items) ? res.items : [];
+        remember(list);
+        var useCooldown = feedUsesCooldown(activeType, activePlaylist);
+        list.forEach(function (s) {
+          if (!s || !s.id) return;
+          items.push(s);
+          if (useCooldown) queueSeen.add(String(s.id));
         });
-      } else {
-        req = (bq ? Promise.resolve(bq) : boards().then(function (bl) { bq = shuffle(bl.map(function (b) { return b.id; })); return bq; })).then(function (ids) {
-          if (bi >= ids.length) {
-            // 若所有渠道和榜单都已耗尽但还有早期冷却候选，兜底补入防止刷剧彻底卡死
-            if (fallbackPool.length) {
-              var extra = [];
-              while (fallbackPool.length && extra.length < 12) {
-                var c = fallbackPool.shift();
-                if (c && c.id && !seen[c.id]) { seen[c.id] = 1; extra.push(c); }
-              }
-              var lastCat = items.length ? primaryGenre(items[items.length - 1]) : '';
-              diversifyBatch(extra, lastCat).forEach(function (s) { items.push(s); });
-              if (!fallbackPool.length) more = false;
-            } else {
-              more = false;
-            }
-            return;
-          }
-          return api('/api/rank', { query: { board: ids[bi], offset: boff, session: bsess }, ttl: 0 }).then(function (r) {
-            var list = (r && r.items) || [];
-            remember(list);
-            appendFresh(list);
-            if (r && r.more && list.length) { boff = r.next; bsess = r.session; } else { bi++; boff = 0; bsess = ''; }
-          });
-        });
+      });
+      var done = p.then(function (v) {
+        if (pending === done) pending = null;
+        return v;
+      }, function (err) {
+        if (pending === done) pending = null;
+        throw err;
+      });
+      pending = done;
+      done.catch(function () {});
+      return done;
+    }
+    async function itemAt(idx) {
+      if (idx < 0 || aborted) return null;
+      var emptyPages = 0;
+      while (idx >= items.length && more && !aborted && emptyPages < 2) {
+        var before = items.length;
+        await fetchMore();
+        if (aborted) return null;
+        if (items.length === before) emptyPages++;
       }
-      pending = req.then(function () {
-        dry = items.length > before ? 0 : dry + 1;
-        if (src === 'fy' && dry >= 2) advanceFySource();
-        else if (src === 'board' && dry >= 2) { bi++; boff = 0; bsess = ''; dry = 0; }
-      }).catch(function () {
-        if (src === 'fy') advanceFySource(); else more = false;
-      }).then(function () { pending = null; });
-      return pending;
+      return idx >= 0 && idx < items.length ? items[idx] : null;
+    }
+    function prefetchAhead(idx) {
+      if (aborted) return;
+      if (idx + 4 >= items.length && more) fetchMore().catch(function () {});
+      [idx + 1, idx + 2].forEach(function (k) {
+        var s = items[k];
+        if (s && s.id) {
+          if (s.cover) new Image().src = LV.sized(s.cover, 720);
+          api('/api/detail', { query: { id: s.id, lite: '1' }, ttl: TTL }).catch(function () {});
+        }
+      });
+    }
+    async function selectQueue(nextType, nextPlaylist) {
+      if (queueBusy) throw new Error('正在切换，请稍候');
+      var validType = false, validPlaylist = false, i;
+      for (i = 0; i < FEED_TYPES.length; i++) if (FEED_TYPES[i][0] === nextType) validType = true;
+      for (i = 0; i < FEED_PLAYLISTS.length; i++) if (FEED_PLAYLISTS[i][0] === nextPlaylist) validPlaylist = true;
+      if (!validType || !validPlaylist) throw new Error('频道参数无效');
+      if (nextType === activeType && nextPlaylist === activePlaylist) {
+        return { changed: false, type: activeType, playlist: activePlaylist };
+      }
+      queueBusy = true;
+      var cur = items[feedCtrl.index];
+      if (cur && cur.id) markFeedRecent(cur.id);
+      try {
+        var res = await callFeedPage(nextType, nextPlaylist, '', new Set(), []);
+        if (aborted) throw new Error('已取消');
+        if (!res || !Array.isArray(res.items) || !res.items.length) throw new Error('该频道暂时没有内容，请稍后再试');
+        installQueue(res, nextType, nextPlaylist, []);
+        saveFeedPref(FEED_TYPE_KEY, nextType);
+        saveFeedPref(FEED_PLAYLIST_KEY, nextPlaylist);
+        return { changed: true, type: nextType, playlist: nextPlaylist };
+      } finally {
+        queueBusy = false;
+      }
+    }
+    async function refreshBatch() {
+      if (queueBusy) throw new Error('正在换一批，请稍候');
+      queueBusy = true;
+      var cur = items[feedCtrl.index];
+      if (cur && cur.id) markFeedRecent(cur.id);
+      var captured = queueIdsForRebuildAvoid(FEED_REFRESH_AVOID_MAX);
+      var reqType = activeType, reqPlaylist = activePlaylist;
+      try {
+        var res = await callFeedPage(reqType, reqPlaylist, '', new Set(), captured);
+        if (aborted) throw new Error('已取消');
+        if (!res || !Array.isArray(res.items) || !res.items.length) throw new Error('换一批失败，请稍后再试');
+        installQueue(res, reqType, reqPlaylist, captured);
+        return 0;
+      } finally {
+        queueBusy = false;
+      }
     }
     var feedCtrl = {
-      items: items, index: 0,
+      items: items,
+      index: 0,
       hasMore: function () { return more; },
+      isExhausted: function () { return exhausted; },
+      getSelection: function () { return { type: activeType, playlist: activePlaylist }; },
       markSeen: function (id, skipped) {
-        markFeedSeen(id, skipped);
-        cdMap = loadFeedCooldown();
+        if (!id) return;
+        markFeedRecent(id);
+        if (feedUsesCooldown(activeType, activePlaylist)) markFeedSeen(id, skipped);
       },
-      refreshBatch: async function () {
-        var curItem = items[feedCtrl.index];
-        if (curItem && curItem.id) markFeedSeen(curItem.id, true);
-        cdMap = loadFeedCooldown();
-        // 丢弃当前尚未滑到的排队尾部，切向下一个推荐频道或榜单换一批
-        var cut = Math.min(items.length, Math.max(0, feedCtrl.index + 1));
-        items.length = cut;
-        if (pending) { try { await pending; } catch (_) {} items.length = cut; }
-        if (src === 'fy') {
-          if (chList.length > 1) advanceFySource();
-          else if (more) { src = 'board'; dry = 0; }
-        } else if (bq && bi + 1 < bq.length) {
-          bi++; boff = 0; bsess = ''; dry = 0;
-        } else if (chList.length > 1) {
-          chIdx = (chIdx + 1) % chList.length;
-          ch = chList[chIdx]; src = 'fy'; next = 0; cell = ''; sess = ''; dry = 0;
-        }
-        var targetStart = items.length;
-        var tries = 0;
-        while (items.length === targetStart && more && !aborted && tries < 6) {
-          tries++;
-          await fetchMore();
-        }
-        if (aborted) return -1;
-        return items.length > targetStart ? targetStart : -1;
-      },
-      itemAt: async function (idx) {
-        if (idx < 0) return null;
-        while (idx >= items.length && more && !aborted) await fetchMore();
-        if (aborted) return null;
-        return items[idx] || null;
-      },
-      prefetchAhead: function (idx) {
-        if (idx + 4 >= items.length && more && !aborted) fetchMore().catch(function () {});
-        [idx + 1, idx + 2].forEach(function (k) {
-          var s = items[k];
-          if (s && s.id) {
-            if (s.cover) new Image().src = LV.sized(s.cover, 720);
-            api('/api/detail', { query: { id: s.id, lite: '1' }, ttl: TTL }).catch(function () {});
-          }
-        });
-      }
+      markRecent: markFeedRecent,
+      select: selectQueue,
+      refreshBatch: refreshBatch,
+      itemAt: itemAt,
+      prefetchAhead: prefetchAhead
     };
     cleanups.push(function () {
       aborted = true;
+      generation++;
+      pending = null;
       if (PL && PL.feed === feedCtrl && PL.close) PL.close(true);
       else if (!PL && !OPENING) { el.hidden = true; el.innerHTML = ''; el.className = ''; }
     });
-    function promoteFresh() {
-      if (promoted || aborted || !seedCount || feedCtrl.index > bootIndex) return;
-      var fresh = items.slice(seedCount);
-      if (!fresh.length) return;
-      promoted = true;
-      items.length = seedCount;
-      items.splice.apply(items, [bootIndex + 1, 0].concat(fresh));
-      feedCtrl.prefetchAhead(feedCtrl.index);
+    function resetForRetry() {
+      generation++;
+      pending = null;
+      more = true; exhausted = false; queueSession = '';
+      queueSeen = new Set(); refreshAvoidIds = [];
+      items.length = 0; queueBusy = false; feedCtrl.index = 0;
+    }
+    function showFeedError(err) {
+      if (aborted) return;
+      var pl = $('.pload', el); if (pl) pl.classList.add('hide');
+      el.innerHTML = '<div class="perr"><div class="box"><h3>加载失败</h3><p>' + esc((err && err.message) || '请稍后重试') + '</p><button class="bplay" data-feed-retry>' + ic('refresh') + '重试</button></div></div>';
+      var btn = $('[data-feed-retry]', el);
+      if (btn) btn.onclick = function () {
+        if (aborted) return;
+        el.innerHTML = '<div class="pload"><i></i><span>正在加载</span></div>';
+        resetForRetry();
+        boot();
+      };
     }
     async function boot() {
       try {
-        if (seedCount) fetchMore().then(promoteFresh, function () {});
-        while (!items.length && more && !aborted) await fetchMore();
-        if (aborted) return;
+        if (!items.length) {
+          var res = await callFeedPage(activeType, activePlaylist, '', new Set(), []);
+          if (aborted) return;
+          if (!res || !Array.isArray(res.items)) throw new Error('刷剧数据格式异常');
+          installQueue(res, activeType, activePlaylist, []);
+        }
+        if (!items.length) throw new Error('暂时没有可刷的剧集');
         var lastErr = null;
         for (var k = 0; k < items.length && k < 5; k++) {
-          var s = items[k], r;
-          feedCtrl.prefetchAhead(k);
+          var s = items[k], r = null;
+          prefetchAhead(k);
           if (s.firstVid) playInfo(s.firstVid, LV.get('quality')).catch(function () {});
           try { r = await api('/api/detail', { query: { id: s.id, lite: '1' }, ttl: TTL }); } catch (er) { lastErr = er; continue; }
           if (aborted) return;
           if (r && r.detail && r.detail.episodes && r.detail.episodes.length) {
             r.detail.favorite = !!(r.favorite || favIds.has(String(s.id)));
-            bootIndex = k;
             feedCtrl.index = k;
-            lastFeedFirstId = s.id;
-            markFeedSeen(s.id, false);
-            promoteFresh();
             var p = latestProgress(r.detail.id, r.progress);
             openPlayer(r.detail, p ? p.episodeIndex : 0, p ? p.positionMs : 0, true, feedCtrl);
             return;
@@ -3432,15 +3504,11 @@
         }
         throw lastErr || new Error('暂时没有可刷的剧集');
       } catch (e) {
-        if (aborted) return;
-        $('.pload', el).classList.add('hide');
-        el.innerHTML = '<div class="perr"><div class="box"><h3>加载失败</h3><p>' + esc(e && e.message || '请稍后重试') + '</p><button class="bplay" data-feed-retry>' + ic('refresh') + '重试</button></div></div>';
-        $('[data-feed-retry]', el).onclick = function () { if (!aborted) feedPage(); };
+        if (!aborted) showFeedError(e);
       }
     }
     boot();
   }
-
   function playFail(msg) {
     title('播放');
     var el = $('#player');
@@ -3501,7 +3569,7 @@
       '<div class="ptop">' + ((standaloneTitlebar || feed) ? '' : '<button class="cbtn" data-a="close" title="返回 (Esc)" aria-label="返回">' + ic('back') + '</button>') + '<div class="title"><div class="title-row"><b class="tt"></b>' + (feed ? '' : '<button class="pfav" data-a="fav" title="收藏" aria-label="收藏">' + ic('heart') + '</button>') + '</div>' + (feed ? '' : '<span class="ee"></span>') + '</div>' +
       (LV.caps.download ? '<div class="ptop-acts"><button class="cbtn" data-a="dl" title="下载剧集" aria-label="下载剧集">' + ic('download') + '</button></div>' : '') +
       (feed ? '<span class="fd-hint">上下滑动 / ↑ ↓ 切换剧集</span>' : '') + '</div>' +
-      (feed ? '<div class="fd-nav"><button class="cbtn fd-up" data-a="fprev" title="上一部 (↑ / 滚轮上)" aria-label="上一部">' + ic('back') + '</button><button class="cbtn fd-ref" data-a="frefresh" title="换一批 (R)" aria-label="换一批">' + ic('refresh') + '</button><button class="cbtn fd-dn" data-a="fnext" title="下一部 (↓ / 滚轮下)" aria-label="下一部">' + ic('back') + '</button></div>' : '') +
+      (feed ? '<div class="fd-nav"><button class="cbtn fd-up" data-a="fprev" title="上一部 (↑ / 滚轮上)" aria-label="上一部">' + ic('back') + '</button><button class="cbtn fd-ch" data-a="fchannel" title="频道" aria-label="频道">' + ic('list') + '</button><button class="cbtn fd-ref" data-a="frefresh" title="换一批 (R)" aria-label="换一批">' + ic('refresh') + '</button><button class="cbtn fd-dn" data-a="fnext" title="下一部 (↓ / 滚轮下)" aria-label="下一部">' + ic('back') + '</button></div>' : '') +
       '<div class="mid"><button class="big" data-a="toggle" title="播放 (空格)" aria-label="播放">' + ic('play', 'play') + '</button></div>' +
       '<div class="pbot">' + (feed ? '<div class="fd-info"><div class="fd-title-row"><h2></h2><button class="pfav" data-a="fav" title="追剧" aria-label="追剧">' + ic('heart') + '</button></div><div class="fd-sub"></div><p class="fd-desc"></p></div>' : '') +
       '<div class="prog"><div class="r2"><div class="buf"></div><div class="fill"></div><div class="knob"></div></div><div class="tip">0:00</div></div>' +
@@ -4322,6 +4390,15 @@
       var up = $('.fd-up', el), dn = $('.fd-dn', el);
       if (up) up.disabled = S.feedIdx <= 0;
       if (dn) dn.disabled = S.feedIdx >= feed.items.length - 1 && !feed.hasMore();
+      if (feed.getSelection) {
+        var chBtn = $('.fd-ch', el);
+        if (chBtn) {
+          var sel = feed.getSelection();
+          var chLabel = '频道 · ' + feedOptionLabel(FEED_TYPES, sel.type, '全部') + ' / ' + feedOptionLabel(FEED_PLAYLISTS, sel.playlist, '推荐');
+          chBtn.title = chLabel + ' (C)';
+          chBtn.setAttribute('aria-label', chLabel);
+        }
+      }
     }
     function warmFeedDrama(targetIdx) {
       if (!feed || PL !== S || targetIdx < 0) return;
@@ -4369,17 +4446,26 @@
         return warm.promise;
       }).catch(function () {});
     }
-    async function feedSwitch(targetIdx, dir, skipped) {
+    async function feedSwitch(targetIdx, dir, skipped, preservePrev) {
       if (!feed || PL !== S) return;
       if (targetIdx < 0) return LV.toast('已经是第一部');
       skipped = skipped || 0;
       var navToken = ++S.feedNavToken;
-      var item = await feed.itemAt(targetIdx);
+      var item;
+      try { item = await feed.itemAt(targetIdx); }
+      catch (er) {
+        if (PL === S && navToken === S.feedNavToken) LV.toast((er && er.message) || '加载失败，请稍后重试');
+        return;
+      }
       if (PL !== S || navToken !== S.feedNavToken) return;
-      if (!item || !item.id) return LV.toast('暂时没有更多新剧');
-      if (d && d.id && item.id !== d.id) {
-        var quickSkip = S.i === 0 && (!v || v.currentTime < 20) && !S.fav;
-        if (feed.markSeen) feed.markSeen(d.id, quickSkip); else markFeedSeen(d.id, quickSkip);
+      if (!item || !item.id) return LV.toast('暂时没有更多了，可换一批或切换频道');
+      if (d && d.id) {
+        if (preservePrev) {
+          if (feed.markRecent) feed.markRecent(d.id);
+        } else if (item.id !== d.id) {
+          var quickSkip = S.i === 0 && (!v || v.currentTime < 20) && !S.fav;
+          if (feed.markSeen) feed.markSeen(d.id, quickSkip); else markFeedSeen(d.id, quickSkip);
+        }
       }
       persistSeriesProgress();
       var warm = S.feedWarms[item.id];
@@ -4407,7 +4493,7 @@
           if (PL === S && navToken === S.feedNavToken) {
             var stepDir = dir < 0 ? -1 : 1;
             if (skipped < 4 && (targetIdx + stepDir >= 0)) {
-              return feedSwitch(targetIdx + stepDir, stepDir, skipped + 1);
+              return feedSwitch(targetIdx + stepDir, stepDir, skipped + 1, preservePrev);
             }
             S.feedIdx = targetIdx; feed.index = targetIdx;
             LV.toast((e && e.message) || '加载失败，请重试');
@@ -4419,7 +4505,6 @@
       d = detail; S.d = d; S.browseDetail = d; S.browseSeasonID = d.id;
       S.seasonDetails = {}; S.seasonDetails[d.id] = d; S.seasons = undefined; S.seasonsPending = null;
       S.gi = null; S.fav = !!(fav || favIds.has(String(d.id))); S.feedIdx = targetIdx; feed.index = targetIdx;
-      markFeedSeen(d.id, false);
       S.feedHistoryEligible = epIdx >= 1 || !!progressOf(d.id);
       trimFeedWarms(targetIdx);
       return load(epIdx, startSec, dir, { slideDir: dir, feedWarm: warm });
@@ -5141,8 +5226,20 @@
     function positionMenu(m, kind) {
       var btn = $('[data-a=' + kind + ']', el);
       if (!btn) { m.style.right = '16px'; m.style.bottom = '84px'; return; }
-      var er = el.getBoundingClientRect(), r = btn.getBoundingClientRect();
+      var er = el.getBoundingClientRect();
       var mw = m.offsetWidth || 180, mh = m.offsetHeight || 160;
+      if (kind === 'fchannel') {
+        var nav = $('.fd-nav', el) || btn, nr = nav.getBoundingClientRect();
+        var left = Math.max(12, Math.min(Math.max(12, er.width - mw - 12), nr.left - er.left - mw - 12));
+        var top = (nr.top - er.top) + (nr.height - mh) / 2;
+        top = Math.max(12, Math.min(Math.max(12, er.height - mh - 12), top));
+        m.style.left = Math.round(left) + 'px';
+        m.style.right = 'auto';
+        m.style.top = Math.round(top) + 'px';
+        m.style.bottom = 'auto';
+        return;
+      }
+      var r = btn.getBoundingClientRect();
       var left = Math.max(12, Math.min(Math.max(12, er.width - mw - 12), (r.left - er.left) + r.width / 2 - mw / 2));
       var bottom = Math.max(12, Math.min(Math.max(12, er.height - mh - 12), (er.bottom - r.top) + 12));
       m.style.left = Math.round(left) + 'px';
@@ -5401,6 +5498,50 @@
         try { v.webkitEnterFullscreen(); } catch (_) {}
       }
     }
+    function channelPanel() {
+      if (!feed || !feed.getSelection) return;
+      var had = $('.pmenu[data-k=fchannel]', el); closePm(); if (had) return;
+      var sel = feed.getSelection();
+      var m = document.createElement('div');
+      m.className = 'pmenu feedp'; m.dataset.k = 'fchannel';
+      m.innerHTML =
+        '<div class="pm-title">类型</div><div class="pm-seg">' +
+        FEED_TYPES.map(function (o) {
+          var on = sel.type === o[0];
+          return '<button type="button" data-ft="' + esc(o[0]) + '" class="' + (on ? 'on' : '') + '"><span>' + esc(o[1]) + '</span>' + (on ? ic('check') : '') + '</button>';
+        }).join('') + '</div>' +
+        '<div class="pm-title">播放单</div><div class="pm-seg">' +
+        FEED_PLAYLISTS.map(function (o) {
+          var on = sel.playlist === o[0];
+          return '<button type="button" data-fp="' + esc(o[0]) + '" class="' + (on ? 'on' : '') + '"><span>' + esc(o[1]) + '</span>' + (on ? ic('check') : '') + '</button>';
+        }).join('') + '</div>';
+      m.addEventListener('click', function (e) {
+        e.stopPropagation();
+        var tb = e.target.closest('[data-ft]'), pb = e.target.closest('[data-fp]');
+        if (!tb && !pb) return;
+        var cur = feed.getSelection();
+        var nextType = tb ? tb.dataset.ft : cur.type;
+        var nextPlaylist = pb ? pb.dataset.fp : cur.playlist;
+        if (nextType === cur.type && nextPlaylist === cur.playlist) { closePm(); return; }
+        if (S.feedPicking) return;
+        S.feedPicking = true;
+        var chBtn = $('.fd-ch', el); if (chBtn) chBtn.classList.add('loading');
+        feed.select(nextType, nextPlaylist).then(function (res) {
+          if (PL !== S) return;
+          closePm();
+          if (!res || !res.changed) return;
+          return feedSwitch(0, 1, 0, true).then(function () {
+            if (PL === S) LV.toast('正在刷 · ' + feedOptionLabel(FEED_TYPES, nextType, '全部') + ' · ' + feedOptionLabel(FEED_PLAYLISTS, nextPlaylist, '推荐'));
+          });
+        }).catch(function (er) {
+          if (PL === S) LV.toast((er && er.message) || '切换频道失败，请稍后再试');
+        }).finally(function () {
+          S.feedPicking = false;
+          var b = $('.fd-ch', el); if (b) b.classList.remove('loading');
+        });
+      });
+      popAt(m, 'fchannel');
+    }
     function act(a) {
       switch (a) {
         case 'close':
@@ -5416,6 +5557,7 @@
         case 'next': closePm(); return step(1);
         case 'fprev': closePm(); return feedStep(-1);
         case 'fnext': closePm(); return feedStep(1);
+        case 'fchannel': showUI(); return channelPanel();
         case 'frefresh':
           closePm();
           if (!feed || S.feedRefreshing || !feed.refreshBatch) return;
@@ -5423,9 +5565,9 @@
           var refBtn = $('.fd-ref', el); if (refBtn) refBtn.classList.add('loading');
           feed.refreshBatch().then(function (nextIdx) {
             if (PL !== S) return;
-            if (nextIdx >= 0) return feedSwitch(nextIdx, 1).then(function () { if (PL === S) LV.toast('已换一批推荐'); });
+            if (nextIdx >= 0) return feedSwitch(nextIdx, 1, 0, true).then(function () { if (PL === S) LV.toast('已换一批'); });
             LV.toast('暂无更多新推荐');
-          }, function (er) {
+          }).catch(function (er) {
             if (PL === S) LV.toast((er && er.message) || '换一批失败');
           }).finally(function () {
             S.feedRefreshing = false;
@@ -5604,7 +5746,7 @@
       else if (k === 'ArrowUp') { e.preventDefault(); if (!e.repeat) { if (feed) feedStep(-1); else step(-1); } }
       else if (k === 'ArrowDown') { e.preventDefault(); if (!e.repeat) { if (feed) feedStep(1); else step(1); } }
       else if (k === 'n' || k === 'N') step(1); else if (k === 'p' || k === 'P') step(-1);
-      else if (k === 'f' || k === 'F') act('full'); else if (k === 'm' || k === 'M') act('mute'); else if (k === 'd' || k === 'D') act('dm'); else if (k === 't' || k === 'T') act('dock'); else if (feed && (k === 'r' || k === 'R') && !e.repeat) act('frefresh');
+      else if (k === 'f' || k === 'F') act('full'); else if (k === 'm' || k === 'M') act('mute'); else if (k === 'd' || k === 'D') act('dm'); else if (k === 't' || k === 'T') act('dock'); else if (feed && (k === 'r' || k === 'R') && !e.repeat) act('frefresh'); else if (feed && (k === 'c' || k === 'C') && !e.repeat) act('fchannel');
       else if (k === '[') { e.preventDefault(); setRate((+LV.get('rate') || 1) - 0.25, true); }
       else if (k === ']') { e.preventDefault(); setRate((+LV.get('rate') || 1) + 0.25, true); }
     }
@@ -5633,6 +5775,10 @@
       document.removeEventListener('keydown', key); document.removeEventListener('fullscreenchange', onFs); window.removeEventListener('resize', closePm); window.removeEventListener('popstate', onPop);
       clearTimeout(cur.preT); clearTimeout(cur.loadingTimer); clearTimeout(cur.recovery.timer); clearTimeout(cur.recovery.stall); clearTimeout(cur.recovery.stable); if (cur.frameCancel) cur.frameCancel();
       var savedProgress = persistSeriesProgress();
+      if (cur.feed && cur.feed.markSeen && d && d.id) {
+        var leaveQuick = cur.i === 0 && (!v || v.currentTime < 20) && !cur.fav;
+        cur.feed.markSeen(d.id, leaveQuick);
+      }
       if (typeof stopFpsMeter === 'function') stopFpsMeter();
       if (gpuFx) { gpuFx.destroy(); gpuFx = null; }
       var saved = rep.stop(); dropPre(); dropNextSeason(); dropFeedWarms(); $$('video', stage).forEach(function (x) { x.pause(); x.removeAttribute('src'); x.load(); }); dm.clear();

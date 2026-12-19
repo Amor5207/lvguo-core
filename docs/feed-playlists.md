@@ -137,6 +137,8 @@ AI 剧没有追更榜。
 
 ## 4. `feed.page` 接口
 
+Web 端通过 HTTP 路由 `POST /api/feed/page`（JSON 请求体，字段同下表）调用；其它宿主可直接调用 Core action `feed.page`。
+
 ### 请求参数
 
 | 字段 | 类型 | 说明 |
