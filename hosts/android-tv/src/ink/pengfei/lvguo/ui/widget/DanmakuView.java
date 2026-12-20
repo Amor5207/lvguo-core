@@ -37,7 +37,7 @@ public class DanmakuView extends View {
     public static final int[] MERGE_THRESHOLDS = {0, 2, 3, 5, 10};
     public static final String[] MERGE_LABELS = {"关闭", "×2 起", "×3 起", "×5 起", "×10 起"};
     public static final int[] LIKE_THRESHOLDS = {0, 5, 10, 20, 50};
-    public static final String[] LIKE_THRESHOLD_LABELS = {"无", "5", "10", "20", "50"};
+    public static final String[] LIKE_THRESHOLD_LABELS = {"全部", "大于5赞", "大于10赞", "大于20赞", "大于50赞"};
     private static final int[] DENSITY_CAPS = {12, 32, 64, 180};
     private static final long[] DENSITY_COOLDOWN_MS = {180L, 0L, 0L, 0L};
     private static final int MAX_DRAIN_PER_FRAME = 4;

@@ -92,6 +92,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private boolean restorePaused,keepRate;
     private int lastEpisodeTapKey=KeyEvent.KEYCODE_UNKNOWN;
     private long lastEpisodeTapAt;
+    private static boolean episodeTapHintShown;
     private GridView episodeGrid;
     private int lastControlId,episodePage;
     private TextView favoriteButton,commentButton,danmakuButton;
@@ -132,6 +133,8 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private StreamingSource stream;
     private StreamingSource pendingStream;
     private boolean surfaceReady, prepared, paused, chromeVisible, failed, foreground, resumeAfterPause;
+    /** 进入播放器时按当前「播放控制样式」确定一次：小暂停键放在进度条左侧，大暂停只保留中央键。 */
+    private boolean smallPauseStyle;
     /** 退到后台时释放播放器，避免与刷剧内嵌播放器/独立播放器争用单实例硬件解码器。 */
     private boolean releasedForBackground, backgroundWasPaused;
     private int backgroundResumePosition;
@@ -226,6 +229,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     /** 当前 surface 的 SurfaceView 视图；TextureView 模式下为 null。 */
     private SurfaceView surfaceView(){return surface instanceof SurfaceView?(SurfaceView)surface:null;}
     private void buildUi() {
+        smallPauseStyle=!feedMode && playbackCenterToggleHidden();
         root=new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         root.setFocusableInTouchMode(true);
@@ -263,26 +267,37 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         deck.setPadding(dp(48),dp(64),dp(48),dp(22));
         deck.setBackground(scrim(false));deck.setClipChildren(false);deck.setClipToPadding(false);
 
-        // 进度行：当前时间 ─── 进度条 ─── 剩余时间
+        // 进度行：小暂停样式为 [小暂停] [当前时间] ─── 进度条 ─── 剩余时间
         LinearLayout progressRow=Ui.row(this);progressRow.setGravity(Gravity.CENTER_VERTICAL);
+        if(smallPauseStyle){
+            playButton=addControl(progressRow,"",IconView.PAUSE,false,this::togglePause);
+            LinearLayout.LayoutParams plp=(LinearLayout.LayoutParams)playButton.getLayoutParams();
+            plp.width=dp(44);plp.height=dp(44);plp.leftMargin=0;plp.rightMargin=dp(10);
+            playButton.setMinHeight(dp(44));playButton.setMinWidth(dp(44));playButton.setPadding(dp(12),0,dp(12),0);playButton.setCompoundDrawablePadding(0);
+            playButton.setContentDescription("播放或暂停");
+        }
         time=text("00:00",13,0xE6FFFFFF,true);time.setFontFeatureSettings("tnum");time.setMinWidth(dp(52));
+        if(smallPauseStyle){
+            time.setGravity(Gravity.CENTER);
+            time.setMinWidth(dp(44));
+        }
         if(!feedMode)progressRow.addView(time);
         timeline=new ink.pengfei.lvguo.ui.widget.ProgressTrack(this);timeline.setMax(1000);timeline.setId(View.generateViewId());
         LinearLayout.LayoutParams tl=Ui.lp(0,dp(20),1);tl.leftMargin=dp(10);tl.rightMargin=dp(10);
         if(feedMode)progressRow.addView(new View(this),Ui.lp(0,1,1f));
         else progressRow.addView(timeline,tl);
         remain=text("-00:00",13,0xB3FFFFFF,true);remain.setFontFeatureSettings("tnum");remain.setMinWidth(dp(52));remain.setGravity(Gravity.RIGHT);
+        if(smallPauseStyle)remain.setMinWidth(dp(44));
         if(!feedMode){progressRow.addView(remain);deck.addView(progressRow,Ui.lp(-1,-2));}
         readyHint=text("",12,0xB3FFFFFF,false);
-        LinearLayout.LayoutParams hintLp=Ui.lp(-2,-2);hintLp.topMargin=dp(2);hintLp.leftMargin=dp(62);
+        LinearLayout.LayoutParams hintLp=Ui.lp(-2,-2);hintLp.topMargin=dp(2);hintLp.leftMargin=dp(smallPauseStyle?108:62);
         deck.addView(readyHint,hintLp);
 
         LinearLayout transport=Ui.row(this);transport.setGravity(Gravity.CENTER_VERTICAL);transport.setClipChildren(false);transport.setClipToPadding(false);
         previousButton=addControl(transport,"",IconView.PREVIOUS,false,()->playAt(index-1));
-        playButton=addControl(transport,"",IconView.PAUSE,false,this::togglePause);
         nextButton=addControl(transport,"",IconView.NEXT,false,this::nextEpisode);
         // 图标按钮：44dp 正圆，左右内边距 = (44-20)/2，图标严格居中；快进退直接走遥控器左右键与进度条
-        for(TextView button:new TextView[]{previousButton,playButton,nextButton}){
+        for(TextView button:new TextView[]{previousButton,nextButton}){
             LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)button.getLayoutParams();lp.width=dp(44);lp.height=dp(44);lp.leftMargin=0;lp.rightMargin=dp(10);
             button.setMinHeight(dp(44));button.setMinWidth(dp(44));button.setPadding(dp(12),0,dp(12),0);button.setCompoundDrawablePadding(0);
         }
@@ -430,8 +445,21 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         });
         return button;
     }
+    public static int playbackFocusStyle() {
+        return Math.max(0, Math.min(2, App.prefs().getInt("playback_focus_style", 0)));
+    }
     public static boolean playbackFocusOutline() {
-        return App.prefs().getInt("playback_focus_style", 0) == 1;
+        return playbackFocusStyle() == 1;
+    }
+    public static boolean playbackCenterToggleHidden() {
+        return playbackFocusStyle() == 2;
+    }
+    public static String playbackFocusStyleLabel() {
+        int style=playbackFocusStyle();
+        return style==1?"大暂停键+选中描边":style==2?"小暂停键+选中填充":"大暂停键+选中填充";
+    }
+    public static void resetEpisodeTapHint() {
+        episodeTapHintShown = false;
     }
     public static boolean okDirectPause() {
         return App.prefs().getBoolean("ok_direct_pause", false);
@@ -462,23 +490,39 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private void showChrome() {
         if(isEmbeddedPlaybackHost() && !embeddedActive)return;
         boolean opening=!chromeVisible;
+        boolean hideCenter=smallPauseStyle;
         chromeVisible=true;
         // 控制条出现时弹幕退到背景，不和顶部剧名、集数叠在一起
         if(danmaku!=null){danmaku.animate().cancel();danmaku.animate().alpha(.2f).setDuration(180).start();}
         deck.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
-        top.setVisibility((feedMode||feedReturn)?View.INVISIBLE:View.VISIBLE); if((feedMode||feedReturn) && feedLayer!=null)feedLayer.setVisibility(View.VISIBLE); deck.setVisibility(View.VISIBLE);centerToggle.setVisibility(loadingRequested?View.INVISIBLE:View.VISIBLE);
+        top.setVisibility((feedMode||feedReturn)?View.INVISIBLE:View.VISIBLE); if((feedMode||feedReturn) && feedLayer!=null)feedLayer.setVisibility(View.VISIBLE); deck.setVisibility(View.VISIBLE);centerToggle.setVisibility(hideCenter?View.GONE:(loadingRequested?View.INVISIBLE:View.VISIBLE));
         top.animate().cancel(); deck.animate().cancel();
         top.animate().alpha(1).setDuration(160).start();
         deck.animate().alpha(1).setDuration(160).start();
-        centerToggle.animate().cancel();if(opening){centerToggle.setAlpha(0f);centerToggle.animate().alpha(1f).setDuration(160).start();}else centerToggle.setAlpha(1f);
+        centerToggle.animate().cancel();
+        if(hideCenter)centerToggle.setVisibility(View.GONE);
+        else if(opening){centerToggle.setAlpha(0f);centerToggle.animate().alpha(1f).setDuration(160).start();}
+        else centerToggle.setAlpha(1f);
         refreshPlayerOverlays();
         scheduleHide();
     }
-    private void revealControls(){showChrome();refreshPauseState();if(centerToggle.getVisibility()==View.VISIBLE)centerToggle.requestFocus();else playButton.requestFocus();}
+    private void focusCenterOrPlay() {
+        if(!smallPauseStyle && centerToggle!=null && centerToggle.getVisibility()==View.VISIBLE)centerToggle.requestFocus();
+        else if(playButton!=null)playButton.requestFocus();
+    }
+    private void revealControls(){revealControls(null);}
+    private void revealControls(View focus){
+        showChrome();refreshPauseState();
+        if(focus!=null && focus!=centerToggle && focus.isFocusable() && focus.getVisibility()==View.VISIBLE)focus.requestFocus();
+        else focusCenterOrPlay();
+    }
     private void restoreChrome(boolean visible,View focus){
         if(isEmbeddedPlaybackHost() && !embeddedActive)return;
-        if(visible){showChrome();if(focus!=null && (controls.contains(focus)||focus==centerToggle))focus.requestFocus();else centerToggle.requestFocus();}
-        else hideChrome();
+        if(visible){
+            showChrome();
+            if(focus!=null && focus!=centerToggle && controls.contains(focus))focus.requestFocus();
+            else focusCenterOrPlay();
+        } else hideChrome();
     }
     private void scheduleHide() {
         ui.removeCallbacks(hideTask);
@@ -498,9 +542,14 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         deck.animate().alpha(0).setDuration(180).withEndAction(()->{
             if(!chromeVisible) deck.setVisibility(View.INVISIBLE);
         }).start();
-        centerToggle.animate().alpha(0).setDuration(180).withEndAction(()->{
-            if(!chromeVisible)centerToggle.setVisibility(View.INVISIBLE);
-        }).start();
+        if(smallPauseStyle){
+            centerToggle.animate().cancel();
+            centerToggle.setVisibility(View.GONE);
+        }else{
+            centerToggle.animate().alpha(0).setDuration(180).withEndAction(()->{
+                if(!chromeVisible)centerToggle.setVisibility(View.INVISIBLE);
+            }).start();
+        }
         refreshPlayerOverlays();
     }
     /** 正式播放页右上角实时时间与底部常驻迷你进度条，按播放设置开关控制显示。 */
@@ -1586,9 +1635,12 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             seekPreview=Math.max(0,Math.min(Math.max(0,duration-300),base+delta));
             timeline.setProgress((int)(seekPreview*1000L/Math.max(1,duration)));
             setTimes(seekPreview,duration);timeline.setActive(true);
-            readyHint.setText(delta<0?"快退 10 秒":"快进 10 秒");
+            int seconds=Math.max(1,Math.abs(delta)/1000);
+            String hint=(delta<0?"快退 ":"快进 ")+seconds+" 秒";
+            readyHint.setText(hint);
             ui.removeCallbacks(commitSeek);ui.postDelayed(commitSeek,450);
-            if(feedMode && !feedMasked)notice(delta<0?"快退 10 秒":"快进 10 秒",900);else showChrome();
+            if(feedMode && !feedMasked)notice(hint,900);
+            else showChrome();
         }catch(IllegalStateException ignored){}
     }
     /** 正式播放层顶部集数：连载中显示「更新至 N 集」，其余显示「全 N 集」。 */
@@ -1802,26 +1854,8 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private void options(String heading,List<String> labels,int selected,int focus,ChoiceAction action){options(heading,null,labels,selected,focus,action);}
     /** selected：打勾的当前值（-1 表示这是一级菜单，不打勾）；focus：打开时焦点所在项；hint：标题下的一行说明，null 不显示。 */
     private void options(String heading,String hint,List<String> labels,int selected,int focus,ChoiceAction action){
-        // 「氛围背景」在这一层追加、按 label 拦截；竖屏视频体验进阶关闭时不出现。
-        final List<String> items;final ChoiceAction chosen;
-        if("更多".equals(heading) && portraitAdvanced){
-            items=new ArrayList<>(labels);
-            final int ambientIndex=items.size();
-            boolean ambientOn=App.prefs().getBoolean("ambient_bg",false);
-            items.add("竖屏视频氛围背景\t"+(ambientOn?"开启":"关闭"));
-            final ChoiceAction delegate=action;
-            chosen=n->{
-                String label=n>=0 && n<items.size()?items.get(n):"";
-                if(!label.startsWith("竖屏视频氛围背景")){delegate.accept(n);return;}
-                boolean on=App.prefs().getBoolean("ambient_bg",false);
-                options("竖屏视频氛围背景",Arrays.asList("开启","关闭"),on?0:1,k->{
-                    boolean next=k==0;
-                    App.prefs().edit().putBoolean("ambient_bg",next).apply();
-                    if(ambientBackground!=null)ambientBackground.setEnabled(next);
-                    openPlaybackSettings(ambientIndex);
-                });
-            };
-        }else{items=labels;chosen=action;}
+        final List<String> items=labels;
+        final ChoiceAction chosen=action;
         if(settingsDialog!=null)settingsDialog.dismiss();
         final boolean visibleBefore=chromeVisible;final View focusedBefore=focusedView();
         ui.removeCallbacks(hideTask);
@@ -2001,11 +2035,10 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     /** 「更多」：一级菜单显示当前状态，进入后再选（二级），关闭后焦点回到「更多」。 */
     private void openPlaybackSettings(int focus){
         boolean auto=App.prefs().getBoolean("autoplay_next",true);
-        final String[] zoomNames={"完整画幅","2:3","3:4"};
         // 按 label 分发，条目是否出现不影响其它项的下标。
         final String comment="本集评论",review="整部剧的剧评",detail="查看详情",autoNext="自动连播下一集",
                 okKeyLabel="确定键行为",
-                advancedLabel="竖屏视频体验进阶",zoomLabel="竖屏视频放大裁切",remote="手机遥控";
+                portraitLabel="竖屏视频增强",remote="手机遥控";
         List<String> labels=new ArrayList<>(Arrays.asList(
                 comment,
                 review,
@@ -2014,8 +2047,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 okKeyLabel+"\t"+(okDirectPause()?"单击暂停":"先显菜单")));
         labels.add(remote+"\t扫码连接");
         if(seriesDetail!=null && seriesDetail.multiSeason)labels.add("切换季"+(seriesDetail.seasonIndex>0?"\t当前第 "+seriesDetail.seasonIndex+" 季":""));
-        labels.add(advancedLabel+"\t"+(portraitAdvanced?"开启":"关闭"));
-        if(portraitAdvanced)labels.add(zoomLabel+"\t"+zoomNames[portraitZoom]);
+        labels.add(portraitLabel+"\t"+ink.pengfei.lvguo.ui.page.SettingsPage.portraitModeSummary());
         options("更多",labels,-1,focus,n->{
             String label=n>=0 && n<labels.size()?labels.get(n):"";
             if(label.startsWith(comment))showComments(true);
@@ -2026,17 +2058,24 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 App.prefs().edit().putBoolean("ok_direct_pause",k==1).apply();
                 openPlaybackSettings(labelIndex(labels,okKeyLabel));
             });
-            else if(label.startsWith(advancedLabel)){
-                boolean on=portraitAdvanced;
-                options(advancedLabel,"开启放大画幅及氛围背景，会稍加性能负载",Arrays.asList("开启","关闭"),on?0:1,on?0:1,k->{
-                    boolean next=k==0;
-                    if(next==on)openPlaybackSettings(labelIndex(labels,advancedLabel));
-                    else restartWithAdvanced(next);
+            else if(label.startsWith(portraitLabel)){
+                final int mode=ink.pengfei.lvguo.ui.page.SettingsPage.portraitModeIndex();
+                options(portraitLabel,"开启放大画幅或氛围背景会改用 TextureView，略增性能开销",
+                        Arrays.asList(ink.pengfei.lvguo.ui.page.SettingsPage.PORTRAIT_MODE_LABELS),mode,mode,k->{
+                    boolean was=portraitAdvanced;
+                    ink.pengfei.lvguo.ui.page.SettingsPage.applyPortraitMode(k);
+                    boolean now=App.prefs().getBoolean("portrait_advanced",false);
+                    if(now!=was){
+                        restartForPortraitSurfaceChange();
+                    }else{
+                        portraitAdvanced=now;
+                        portraitZoom=now?Math.max(0,Math.min(2,App.prefs().getInt("portrait_zoom",0))):0;
+                        if(ambientBackground!=null)ambientBackground.setEnabled(now && App.prefs().getBoolean("ambient_bg",false));
+                        reapplyPortraitZoom();
+                        openPlaybackSettings(labelIndex(labels,portraitLabel));
+                    }
                 });
             }
-            else if(label.startsWith(zoomLabel))options("竖屏视频放大裁切",Arrays.asList("完整画幅","2:3","3:4"),portraitZoom,k->{
-                portraitZoom=k;App.prefs().edit().putInt("portrait_zoom",k).apply();
-                reapplyPortraitZoom();openPlaybackSettings(labelIndex(labels,zoomLabel));});
             else if(label.startsWith(remote))ink.pengfei.lvguo.remote.Pairing.show(this);
             else openSeasons();
         });
@@ -2046,15 +2085,10 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         return -1;
     }
     /**
-     * 播放器内切换「竖屏视频体验进阶」：SurfaceView ⇄ TextureView 无法原地换，用 recreate() 原地重建，
+     * 播放器内切换「竖屏视频增强」导致 SurfaceView ⇄ TextureView 切换时无法原地换，用 recreate() 原地重建，
      * 当前集与进度通过静态量交接；不 finish，避免退出到上一层页面。
      */
-    private void restartWithAdvanced(boolean on){
-        App.prefs().edit().putBoolean("portrait_advanced",on).apply();
-        if(on){
-            if(!App.prefs().contains("portrait_zoom"))App.prefs().edit().putInt("portrait_zoom",2).apply();
-            if(!App.prefs().contains("ambient_bg"))App.prefs().edit().putBoolean("ambient_bg",true).apply();
-        }
+    private void restartForPortraitSurfaceChange(){
         int position=0;
         try{if(prepared && player!=null)position=Math.max(0,player.getCurrentPosition());}catch(RuntimeException ignored){}
         savePlaybackPosition();
@@ -2728,30 +2762,39 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         if(key==KeyEvent.KEYCODE_MEDIA_PAUSE){if(!paused)togglePause();return true;}
         if(key==KeyEvent.KEYCODE_MEDIA_FAST_FORWARD || key==KeyEvent.KEYCODE_MEDIA_REWIND){seekBy(key==KeyEvent.KEYCODE_MEDIA_REWIND?-10000:10000);return true;}
         if(key==KeyEvent.KEYCODE_DPAD_LEFT || key==KeyEvent.KEYCODE_DPAD_RIGHT){
-            if(chromeVisible && controlFocused() && focusedView()!=centerToggle && event.getRepeatCount()==0){scheduleHide();return moveControlFocus(key==KeyEvent.KEYCODE_DPAD_LEFT?View.FOCUS_LEFT:View.FOCUS_RIGHT);}
+            View focused=focusedView();
+            boolean seekAnchor=focused==centerToggle || (smallPauseStyle && focused==playButton);
+            if(chromeVisible && controlFocused() && !seekAnchor && event.getRepeatCount()==0){scheduleHide();return moveControlFocus(key==KeyEvent.KEYCODE_DPAD_LEFT?View.FOCUS_LEFT:View.FOCUS_RIGHT);}
             int step=event.getRepeatCount()>8?30000:10000;seekBy(key==KeyEvent.KEYCODE_DPAD_LEFT?-step:step);return true;
         }
         if(key==KeyEvent.KEYCODE_DPAD_UP || key==KeyEvent.KEYCODE_DPAD_DOWN){
             if(event.getRepeatCount()>0)return true;
             long now=android.os.SystemClock.elapsedRealtime();
-            // Only a gesture begun with hidden controls may change episodes.
+            // 同一方向快速连按两次直接切集，控制栏显示与否都生效。
             if(lastEpisodeTapKey==key && now-lastEpisodeTapAt<=320){
                 lastEpisodeTapKey=KeyEvent.KEYCODE_UNKNOWN;
                 if(key==KeyEvent.KEYCODE_DPAD_UP)playAt(index-1);else nextEpisode();
                 return true;
             }
+            if(!chromeVisible){
+                lastEpisodeTapKey=key;lastEpisodeTapAt=now;
+                revealControls(key==KeyEvent.KEYCODE_DPAD_UP?previousButton:nextButton);
+                if(!episodeTapHintShown){episodeTapHintShown=true;notice("双击上/下键可直接换集",1500);}
+                return true;
+            }
             lastEpisodeTapKey=KeyEvent.KEYCODE_UNKNOWN;
-            if(!chromeVisible){lastEpisodeTapKey=key;lastEpisodeTapAt=now;revealControls();return true;}
             View current=focusedView();
-            if(current==centerToggle){if(key==KeyEvent.KEYCODE_DPAD_DOWN)playButton.requestFocus();}
-            else if(current==timeline){centerToggle.requestFocus();}
+            if(current==centerToggle){if(key==KeyEvent.KEYCODE_DPAD_DOWN && previousButton!=null)previousButton.requestFocus();}
+            else if(smallPauseStyle && current==playButton){if(key==KeyEvent.KEYCODE_DPAD_DOWN && previousButton!=null)previousButton.requestFocus();}
+            else if(current==timeline){focusCenterOrPlay();}
             else if(controls.contains(current)){
                 if(feedLayer!=null){
                     View next=FocusFinder.getInstance().findNextFocus(deck,current,key==KeyEvent.KEYCODE_DPAD_UP?View.FOCUS_UP:View.FOCUS_DOWN);
                     if(next!=null && (controls.contains(next)||next==timeline))next.requestFocus();
-                    else if(key==KeyEvent.KEYCODE_DPAD_UP)centerToggle.requestFocus();
-                }else if(key==KeyEvent.KEYCODE_DPAD_UP)centerToggle.requestFocus();
-            }else centerToggle.requestFocus();
+                    else if(key==KeyEvent.KEYCODE_DPAD_UP)focusCenterOrPlay();
+                }else if(key==KeyEvent.KEYCODE_DPAD_UP)focusCenterOrPlay();
+            }else focusCenterOrPlay();
+            lastEpisodeTapKey=key;lastEpisodeTapAt=now;
             scheduleHide();
             return true;
         }
@@ -2771,11 +2814,25 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         }
         return false;
     }
+    private View lastControl(){
+        for(int i=controls.size()-1;i>=0;i--){
+            View view=controls.get(i);
+            if(view!=null && view.getVisibility()==View.VISIBLE && view.isFocusable())return view;
+        }
+        return null;
+    }
     private boolean moveControlFocus(int direction){
         View current=focusedView();
         if(current==centerToggle)return true;
         if(isEmbeddedPlaybackHost() && !feedFullscreen && direction==View.FOCUS_LEFT && (current==previousButton || current==episodeButton)){
             exitEmbeddedToNavigation();return true;
+        }
+        View last=lastControl();
+        if(direction==View.FOCUS_LEFT && current==previousButton && last!=null && last!=current){
+            last.requestFocus(direction);return true;
+        }
+        if(direction==View.FOCUS_RIGHT && last!=null && current==last && previousButton!=null){
+            previousButton.requestFocus(direction);return true;
         }
         View next=FocusFinder.getInstance().findNextFocus(deck,current,direction);
         if(next!=null && controls.contains(next))next.requestFocus(direction);
@@ -2817,8 +2874,8 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         if(!show)loading.setVisibility(View.GONE);
         else if(failed || loading.getVisibility()==View.VISIBLE)delayedLoading.run();
         else if(foreground)ui.postDelayed(delayedLoading,Math.max(0,1000-(android.os.SystemClock.elapsedRealtime()-loadingStartedAt)));
-        if(centerToggle!=null){centerToggle.animate().cancel();centerToggle.setVisibility(!show&&chromeVisible?View.VISIBLE:View.INVISIBLE);
-            if(!show&&chromeVisible&&!feedMasked){centerToggle.setAlpha(1f);if(!controlFocused())centerToggle.requestFocus();}}
+        if(centerToggle!=null){centerToggle.animate().cancel();boolean hideCenter=smallPauseStyle;centerToggle.setVisibility(hideCenter?View.GONE:(!show&&chromeVisible?View.VISIBLE:View.INVISIBLE));
+            if(!show&&chromeVisible&&!feedMasked){if(!hideCenter)centerToggle.setAlpha(1f);if(!controlFocused())focusCenterOrPlay();}}
     }
     private final Runnable loadingTick=new Runnable(){public void run(){
         if(destroyed || !foreground || loading==null || loading.getVisibility()!=View.VISIBLE)return;
@@ -4538,7 +4595,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 "滚动速度\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.SPEED_LABELS[ink.pengfei.lvguo.ui.widget.DanmakuView.speedIndex()],
                 "文字大小\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.SIZE_LABELS[ink.pengfei.lvguo.ui.widget.DanmakuView.sizeIndex()],
                 "不透明度\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.ALPHAS[ink.pengfei.lvguo.ui.widget.DanmakuView.alphaIndex()]+"%",
-                "点赞阈值\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.LIKE_THRESHOLD_LABELS[ink.pengfei.lvguo.ui.widget.DanmakuView.likeThresholdIndex()]));
+                "点赞显示\t"+ink.pengfei.lvguo.ui.widget.DanmakuView.LIKE_THRESHOLD_LABELS[ink.pengfei.lvguo.ui.widget.DanmakuView.likeThresholdIndex()]));
         options("弹幕设置",labels,-1,focus,n->{
             if(n==0)options("弹幕开关",Arrays.asList("开启","关闭"),on?0:1,k->{
                 prefs.edit().putBoolean("dm_on",k==0).apply();
@@ -4554,7 +4611,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             else if(n==5)options("文字大小",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.SIZE_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.sizeIndex(),k->{prefs.edit().putInt("dm_size",k).apply();afterDanmakuChange(5);});
             else if(n==6){List<String> a=new ArrayList<>();for(int x:ink.pengfei.lvguo.ui.widget.DanmakuView.ALPHAS)a.add(x+"%");
                 options("不透明度",a,ink.pengfei.lvguo.ui.widget.DanmakuView.alphaIndex(),k->{prefs.edit().putInt("dm_alpha",k).apply();afterDanmakuChange(6);});}
-            else options("点赞显示阈值","低于阈值的弹幕不显示点赞图标和数量",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.LIKE_THRESHOLD_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.likeThresholdIndex(),ink.pengfei.lvguo.ui.widget.DanmakuView.likeThresholdIndex(),k->{
+            else options("点赞显示","低于阈值的弹幕不显示点赞图标和数量",Arrays.asList(ink.pengfei.lvguo.ui.widget.DanmakuView.LIKE_THRESHOLD_LABELS),ink.pengfei.lvguo.ui.widget.DanmakuView.likeThresholdIndex(),ink.pengfei.lvguo.ui.widget.DanmakuView.likeThresholdIndex(),k->{
                 prefs.edit().putInt("dm_like_threshold",k).apply();
                 bulletVid=null;if(episodes!=null && index>=0 && index<episodes.size())loadDanmaku(sequence,episodes.get(index));
                 afterDanmakuChange(7);});
