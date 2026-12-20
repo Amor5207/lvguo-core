@@ -446,6 +446,7 @@ fn fast_exit_app(
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
+#[allow(clippy::result_large_err)]
 fn run_native_window(
     url: &str,
     data_dir: &Path,
