@@ -87,12 +87,14 @@ public final class TvSettings {
         JSONObject focusStyle = choice("playback_focus_style", "播放控制样式",
                 new String[]{"大暂停键+选中填充", "大暂停键+选中描边", "小暂停键+选中填充"},
                 ink.pengfei.lvguo.PlaybackHostActivity.playbackFocusStyle(), "大暂停键在画面中央；小暂停键在进度条左侧");
+        JSONObject startupPicker = toggle("startup_account_picker", "启动时选择账号",
+                App.prefs().getBoolean("startup_account_picker", false), "打开应用时弹出选择账号页面");
         // 选了「按时间段」才出现「深色时间段」
         JSONObject look = Ui.savedMode() == Ui.MODE_SCHEDULE
                 ? group("偏好", null, theme,
                         time("dark_start", "深色开始", Ui.darkStart(), Ui.clock(Ui.darkStart()), null),
-                        time("dark_end", "深色结束", Ui.darkEnd(), (Ui.darkEnd() <= Ui.darkStart() ? "次日 " : "") + Ui.clock(Ui.darkEnd()), null), rail, focusStyle)
-                : group("偏好", null, theme, rail, focusStyle);
+                        time("dark_end", "深色结束", Ui.darkEnd(), (Ui.darkEnd() <= Ui.darkStart() ? "次日 " : "") + Ui.clock(Ui.darkEnd()), null), rail, focusStyle, startupPicker)
+                : group("偏好", null, theme, rail, focusStyle, startupPicker);
         java.util.List<Store.Item> historyItems = Store.history();
         java.util.List<String[]> historyFacts = new java.util.ArrayList<>();
         historyFacts.add(new String[]{"看过的剧", historyItems.size() + " 部"});
@@ -213,6 +215,7 @@ public final class TvSettings {
             }
             case "rail_labels": e.putBoolean("rail_labels", on).apply(); onTv(ink.pengfei.lvguo.ui.RootActivity::applyRailLabels); break;
             case "playback_focus_style": e.putInt("playback_focus_style", clamp(i, 3)).apply(); break;
+            case "startup_account_picker": e.putBoolean("startup_account_picker", on).apply(); break;
             case "history_clear": Store.clearHistory(); break;
             case "cache_clear":
                 ink.pengfei.lvguo.img.ImageLoader.clearDisk(); ink.pengfei.lvguo.img.ImageLoader.clearMemory();

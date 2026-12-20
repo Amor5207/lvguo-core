@@ -192,7 +192,7 @@ public class MePage extends Page {
         reserveAll = clearButton(reserveHead, "查看全部", -1, 0, () -> {
             boolean online = reserveTab == 0;
             List<Account.Entry> items = online ? onlineItems : offlineItems;
-            if (!items.isEmpty()) openAllReservations(online ? "我的预约 · 已上线" : "我的预约 · 待上线", items);
+            if (!items.isEmpty()) openAllReservations(online ? "我的预约 · 已上线" : "我的预约 · 待上线", items, online);
         });
         reserveAll.setVisibility(View.GONE);
         LinearLayout.LayoutParams rhl = Ui.lp(-1, Ui.dp(ctx, 44)); rhl.topMargin = Ui.dp(ctx, 30);
@@ -542,7 +542,7 @@ public class MePage extends Page {
         reserveRow.clear();
         int n = 0;
         for (Account.Entry e : items) {
-            if (n++ >= ROW_MAX) { reserveRow.add(reservationMore(online ? "我的预约 · 已上线" : "我的预约 · 待上线", items)); break; }
+            if (n++ >= ROW_MAX) { reserveRow.add(reservationMore(online ? "我的预约 · 已上线" : "我的预约 · 待上线", items, online)); break; }
             PosterCard card = new PosterCard(ctx, series(e.seriesId, e.title, e.cover, e.vid), Ui.CARD_W, Ui.CARD_H);
             if (online) {
                 card.setBadge(e.time > 0 ? date(e.time) : "已上线");
@@ -562,17 +562,25 @@ public class MePage extends Page {
         bindNav(navId);
     }
 
-    private void openAllReservations(String title, List<Account.Entry> items) {
+    private void openAllReservations(String title, List<Account.Entry> items, boolean online) {
         List<Series> all = new ArrayList<>();
-        for (Account.Entry e : items) all.add(series(e.seriesId, e.title, e.cover, e.vid));
-        host.openList(ListPage.of(title, all, null));
+        java.util.Map<String, String> badges = new java.util.HashMap<>();
+        String fallback = online ? "已上线" : "待上线";
+        for (Account.Entry e : items) {
+            all.add(series(e.seriesId, e.title, e.cover, e.vid));
+            if (e.seriesId != null) badges.put(e.seriesId, e.time > 0 ? date(e.time) : fallback);
+        }
+        host.openList(ListPage.of(title, all, (card, s) -> {
+            String badge = s != null ? badges.get(s.seriesId) : null;
+            if (badge != null && !badge.isEmpty()) card.setBadge(badge);
+        }));
     }
 
-    private View reservationMore(String title, List<Account.Entry> items) {
+    private View reservationMore(String title, List<Account.Entry> items, boolean online) {
         List<Series> all = new ArrayList<>();
         for (Account.Entry e : items) all.add(series(e.seriesId, e.title, e.cover, e.vid));
         return new ink.pengfei.lvguo.ui.widget.MoreTile(ctx, Ui.CARD_W, Ui.CARD_H, HomePage.coversAfter(all, ROW_MAX), items.size() - ROW_MAX,
-                () -> openAllReservations(title, items));
+                () -> openAllReservations(title, items, online));
     }
 
     private static String date(long t) {

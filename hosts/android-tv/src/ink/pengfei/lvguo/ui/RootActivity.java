@@ -111,6 +111,8 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
     private Runnable mRestoreOverlayPosition;
     private android.app.Dialog mExitDialog;
     private boolean startupFrameDrawn;
+    /** 每次冷启动最多弹出一次「谁在观看？」选号页（受设置项 startup_account_picker 控制）。 */
+    private static boolean sStartupAccountPickerShown;
     private boolean loginPromptChecked;
 
     // ------------------------------------------------------------ 生命周期
@@ -159,7 +161,22 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
             mPages[TAB_HOME].focusFirst();
         }
         reportStartupDrawn();
-        if(!toFeed)maybeShowLoginPrompt();
+        boolean afterRest=getIntent().getBooleanExtra(ink.pengfei.lvguo.care.RestActivity.EXTRA_AFTER_REST,false);
+        boolean launchedPicker=false;
+        if(!toFeed && !afterRest && !sStartupAccountPickerShown
+                && ink.pengfei.lvguo.App.prefs().getBoolean("startup_account_picker",false)
+                && ink.pengfei.lvguo.App.prefs().getBoolean("usage_consent",false)
+                && !ink.pengfei.lvguo.care.RestMode.isResting()){
+            sStartupAccountPickerShown=true;
+            loginPromptChecked=true;
+            launchedPicker=true;
+            mRoot.post(()->{
+                if(mResumed && !isFinishing() && !isDestroyed() && !ink.pengfei.lvguo.care.RestMode.isResting()){
+                    openAccountPicker();
+                }
+            });
+        }
+        if(!toFeed && !launchedPicker)maybeShowLoginPrompt();
         if(mPendingOpenDetail!=null){
             final DetailOpenRequest pending=mPendingOpenDetail;
             mPendingOpenDetail=null;
@@ -168,7 +185,7 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         }
         // 启动续播：上次没看完的剧（弹窗询问 / 直接续播 / 不提示，见设置 → 播放）
         // 强制休息结束回到首页时不续播（需求：休息结束不自动恢复之前的视频）
-        if(!getIntent().getBooleanExtra(ink.pengfei.lvguo.care.RestActivity.EXTRA_AFTER_REST,false))
+        if(!afterRest && !launchedPicker)
             mRoot.post(()->ink.pengfei.lvguo.ui.widget.ResumePrompt.afterHistoryReady(this,
                     ()->mResumed && mCur==TAB_HOME && !isOverlayOpen() && !ink.pengfei.lvguo.care.RestMode.isResting()));
     }
@@ -1140,6 +1157,10 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         }
     }
 
+    public void openAccountPicker() {
+        startActivity(new Intent(this, AccountPickerActivity.class));
+    }
+
     public int currentTab() {
         return mCur;
     }
@@ -1164,6 +1185,7 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
             ink.pengfei.lvguo.img.ImageLoader.clearMemory();
             ink.pengfei.lvguo.ui.widget.ResumePrompt.reset();
             ink.pengfei.lvguo.PlaybackHostActivity.resetEpisodeTapHint();
+            sStartupAccountPickerShown = false;
         }
     }
 }

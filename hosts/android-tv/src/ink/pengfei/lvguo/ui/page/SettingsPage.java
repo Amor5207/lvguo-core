@@ -294,6 +294,11 @@ public class SettingsPage extends Page {
                             host.invalidateSearchPage();
                             refreshRows();
                         })));
+        look.items.add(new Item("startup_account_picker", "启动时选择账号",
+                () -> App.prefs().getBoolean("startup_account_picker", false) ? "开启" : "关闭", row ->
+                choiceOnOff(row, "启动时选择账号", "每次打开应用时弹出「谁在观看？」选择账号页面，方便家庭多人切换",
+                        App.prefs().getBoolean("startup_account_picker", false), on ->
+                                App.prefs().edit().putBoolean("startup_account_picker", on).apply())));
         look.items.add(new Item("detail_related", "详情同 IP 推荐", () -> RELATED_MODE_LABELS[relatedModeIndex()], row ->
                 TvDialog.choose(host, "详情同 IP 推荐", "控制详情页原著与同系列内容的显示方式",
                         RELATED_MODE_LABELS, relatedModeIndex(), row, i -> {

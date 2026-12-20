@@ -63,11 +63,14 @@ public class HomePage extends Page {
         FrameLayout.LayoutParams infoLp = new FrameLayout.LayoutParams(infoW, Ui.dp(ctx, BILLBOARD_DP));   // 文字留在封面渐隐区内，不压到人脸
         root.addView(info, infoLp);
 
-        // 右上角：搜索 / 手机遥控（图标 + 文字，含义一眼能看懂）；看板文字收窄到 560dp，不会被挡住
+        // 右上角：搜索 / 切换账号 / 手机遥控（图标 + 文字，含义一眼能看懂）；看板文字收窄到 560dp，不会被挡住
         LinearLayout tools = Ui.row(ctx);
         searchButton = topButton("搜索短剧", IconView.SEARCH, v -> host.openSearch());
+        TextView accountBtn = topButton("切换账号", IconView.USER, v -> host.openAccountPicker());
         TextView phone = topButton("手机遥控", IconView.PHONE, v -> ink.pengfei.lvguo.remote.Pairing.show(host));
         tools.addView(searchButton, Ui.lp(-2, -2));
+        LinearLayout.LayoutParams al = Ui.lp(-2, -2); al.leftMargin = Ui.dp(ctx, 12);
+        tools.addView(accountBtn, al);
         LinearLayout.LayoutParams pl = Ui.lp(-2, -2); pl.leftMargin = Ui.dp(ctx, 12);
         tools.addView(phone, pl);
         FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP | android.view.Gravity.END);
@@ -75,8 +78,14 @@ public class HomePage extends Page {
         tlp.topMargin = Ui.dp(ctx, 24); tlp.rightMargin = Ui.dp(ctx, 48);
         root.addView(tools, tlp);
         // 首行海报往上 → 右上角按钮；按钮往下 → 回到海报
-        searchButton.setNextFocusRightId(phone.getId()); phone.setNextFocusLeftId(searchButton.getId());
-        phone.setNextFocusRightId(phone.getId()); phone.setNextFocusUpId(phone.getId()); searchButton.setNextFocusUpId(searchButton.getId());
+        searchButton.setNextFocusRightId(accountBtn.getId());
+        accountBtn.setNextFocusLeftId(searchButton.getId());
+        accountBtn.setNextFocusRightId(phone.getId());
+        phone.setNextFocusLeftId(accountBtn.getId());
+        phone.setNextFocusRightId(phone.getId());
+        phone.setNextFocusUpId(phone.getId());
+        accountBtn.setNextFocusUpId(accountBtn.getId());
+        searchButton.setNextFocusUpId(searchButton.getId());
         first = null;
 
         // ---------- 可滚动内容
