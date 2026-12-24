@@ -283,6 +283,8 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
     }
 
     private void buildShell() {
+        if(mRail!=null){mRail.animate().cancel();}
+        mRailAnimToken++;
         mRoot = new FrameLayout(this);
         mRoot.setBackgroundColor(Ui.BG);
         mCoverBackdrop=new ink.pengfei.lvguo.ui.widget.CoverBackdrop(this);mRoot.addView(mCoverBackdrop,new FrameLayout.LayoutParams(-1,-1));
@@ -363,6 +365,7 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
     private View mLogoRow;
     private boolean mRailOpen;
     private android.animation.ValueAnimator mRailAnim;
+    private int mRailAnimToken;
 
     /** 收起：只露图标；展开：图标 + 文字，宽度动画到 RAIL_OPEN_W 并压上左侧渐变。 */
     private void setRailOpen(boolean open) {
@@ -455,7 +458,7 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
             box.addView(navContent(icon, label), new FrameLayout.LayoutParams(-1, -1));
 
             box.setOnFocusChangeListener((v, has) -> {
-                if (has && intentionalRailFocus) switchTab(idx, false);
+                if (has && intentionalRailFocus) { if (idx == TAB_FEED) leaveCategoryFeedForStandard(); switchTab(idx, false); }
                 paintNav(it, it.index == navIndex(mCur));
             });
             box.setOnTouchListener((v,event)->{
@@ -464,6 +467,7 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
             });
             box.setOnClickListener(v -> {
                 closeOverlaysForNavigation();
+                if (idx == TAB_FEED) leaveCategoryFeedForStandard();
                 switchTab(idx, false);
                 if (idx == TAB_FEED) focusFeed();
             });
@@ -966,6 +970,14 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         startActivity(intent);
     }
 
+    /** 分类页“一键刷剧”：按当前榜单与筛选条件进入分类刷剧。 */
+    public void openCategoryFeed(ink.pengfei.lvguo.feed.FeedChannel channel) {
+        if (channel == null) return;
+        prepareFeedCategoryChannel(channel);
+        switchTab(TAB_FEED, false);
+        focusFeed();
+    }
+
     public boolean isOverlayOpen() {
         return mOverlay.getVisibility() == View.VISIBLE;
     }
@@ -1134,10 +1146,46 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         if(mCoverBackdrop!=null)mCoverBackdrop.setVisibility(View.VISIBLE);
     }
     public void focusFeed(){focusEmbeddedPlayback();}
-    @Override protected void focusPlaybackNavigation(){focusNav(TAB_FEED);}
+    @Override protected void focusPlaybackNavigation(){
+        if(feedIsCategoryChannel()){
+            switchTab(TAB_FILTER,false);
+            focusPageRemembered();
+            return;
+        }
+        focusNav(TAB_FEED);
+    }
     @Override protected void onPlaybackFullscreenChanged(boolean fullscreen){
-        mRail.setVisibility(fullscreen?View.GONE:View.VISIBLE);
+        animateRailVisibility(fullscreen);
         applyContentInset();
+    }
+    /** 进入刷剧全屏隐藏整列导航，退出恢复；整列导航横向滑出/滑入，不做透明度渐变。 */
+    private void animateRailVisibility(boolean hidden){
+        if(mRail==null)return;
+        final int token=++mRailAnimToken;
+        mRail.animate().cancel();
+        final float w=Ui.dp(this,Ui.RAIL_W);
+        if(hidden){
+            mRail.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+            if(mRail.getVisibility()!=View.VISIBLE || mRail.getTranslationX()<=-w+0.5f){
+                mRail.setVisibility(View.GONE);
+                mRail.setTranslationX(0f);
+                return;
+            }
+            mRail.animate().translationX(-w).setDuration(180).withEndAction(()->{
+                if(token!=mRailAnimToken)return;
+                mRail.setVisibility(View.GONE);
+                mRail.setTranslationX(0f);
+            }).start();
+        }else{
+            boolean wasHidden=mRail.getVisibility()!=View.VISIBLE;
+            if(wasHidden)mRail.setTranslationX(-w);
+            mRail.setVisibility(View.VISIBLE);
+            mRail.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
+            if(!wasHidden && Math.abs(mRail.getTranslationX())<0.5f)return;
+            mRail.animate().translationX(0f).setDuration(180).withEndAction(()->{
+                if(token==mRailAnimToken)mRail.setTranslationX(0f);
+            }).start();
+        }
     }
     /** 刷剧 tab 内容铺满整宽，侧边栏直接盖在画面左侧；其他 tab 仍给导航让出宽度。 */
     private void applyContentInset(){
@@ -1187,6 +1235,8 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
 
     @Override
     protected void onDestroy() {
+        mRailAnimToken++;
+        if(mRail!=null)mRail.animate().cancel();
         ink.pengfei.lvguo.net.Session.unlisten(sessionWatcher);
         super.onDestroy();
         if (isFinishing()) {
