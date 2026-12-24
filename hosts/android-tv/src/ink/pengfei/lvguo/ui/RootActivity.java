@@ -966,6 +966,37 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         startActivity(intent);
     }
 
+    /** 卡片「播放」动作：有观看进度则续播，否则从第 1 集开始。 */
+    public void playSeries(ink.pengfei.lvguo.model.Series s) {
+        if (s == null || s.seriesId == null || s.seriesId.isEmpty()) return;
+        android.content.Intent intent = new android.content.Intent(this, ink.pengfei.lvguo.PlayerActivity.class);
+        intent.putExtra(ink.pengfei.lvguo.PlaybackHostActivity.EXTRA_SERIES, s.seriesId);
+        intent.putExtra(ink.pengfei.lvguo.PlaybackHostActivity.EXTRA_TITLE,
+                s.title == null ? "" : s.title);
+        if (s.cover != null && !s.cover.isEmpty()) {
+            intent.putExtra(ink.pengfei.lvguo.PlaybackHostActivity.EXTRA_COVER, s.cover);
+        }
+        ink.pengfei.lvguo.store.Store.Item seen = ink.pengfei.lvguo.store.Store.watched(s.seriesId);
+        if (seen != null) {
+            int pos = seen.positionMs;
+            if (seen.durationMs > 0 && pos >= seen.durationMs - 1500) pos = 0;
+            intent.putExtra(ink.pengfei.lvguo.PlaybackHostActivity.EXTRA_INDEX, seen.episodeIndex);
+            if (seen.vid != null && !seen.vid.isEmpty()) {
+                intent.putExtra(ink.pengfei.lvguo.PlaybackHostActivity.EXTRA_VID, seen.vid);
+                intent.putExtra(ink.pengfei.lvguo.PlaybackHostActivity.EXTRA_EPISODE_NO, seen.lastEpisode);
+            }
+            intent.putExtra("position_ms", pos);
+        } else {
+            intent.putExtra(ink.pengfei.lvguo.PlaybackHostActivity.EXTRA_INDEX, 0);
+            if (s.firstVid != null && !s.firstVid.isEmpty()) {
+                intent.putExtra(ink.pengfei.lvguo.PlaybackHostActivity.EXTRA_VID, s.firstVid);
+                intent.putExtra(ink.pengfei.lvguo.PlaybackHostActivity.EXTRA_EPISODE_NO, 1);
+            }
+        }
+        releaseForExternalPlayback();
+        startPlayerFromDetail(intent);
+    }
+
     public boolean isOverlayOpen() {
         return mOverlay.getVisibility() == View.VISIBLE;
     }
@@ -1068,14 +1099,15 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
             if(event.getRepeatCount()==0)handleBack();return true;
         }
         if (keyCode == KeyEvent.KEYCODE_MENU) {
-            openSettings();
+            View focused = currentFocus();
+            if (isDescendant(mRail, focused)) openSettings();
             return true;
         }
         return super.onKeyDown(keyCode, event);
     }
 
     @Override public void onBackPressed(){if(mRoot==null)finish();else handleBack();}
-    /** 打开设置页（从「我的」或遥控器菜单键进入），焦点落在分类上。 */
+    /** 打开设置页（焦点在左侧 tab 导航栏按菜单键，或从「我的」进入），焦点落在分类上。 */
     /** 设置：和「关于」一样是单独的整页（覆盖层），返回回到打开它的地方（「我的」里的设置入口）。 */
     private ink.pengfei.lvguo.ui.page.SettingsPage mSettings;
     public void openSettings(){

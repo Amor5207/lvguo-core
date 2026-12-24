@@ -30,6 +30,7 @@ import ink.pengfei.lvguo.model.Series;
 import ink.pengfei.lvguo.net.Browse;
 import ink.pengfei.lvguo.ui.Page;
 import ink.pengfei.lvguo.ui.Ui;
+import ink.pengfei.lvguo.ui.widget.CardActions;
 import ink.pengfei.lvguo.ui.widget.CardGrid;
 import ink.pengfei.lvguo.ui.widget.FocusScrollView;
 import ink.pengfei.lvguo.ui.widget.SkeletonView;
@@ -130,7 +131,10 @@ public final class CategoryPage extends Page {
         grid = new CardGrid(ctx, Ui.GRID_CARD_W, Ui.GRID_CARD_H, 18);
         grid.setLeftAligned(true);
         grid.setOnPick(host::openDetail);
-        grid.setOnBindCard((card, s) -> card.setOnHighlighted(() -> ink.pengfei.lvguo.media.PlaybackWarmup.schedule(s.seriesId)));
+        grid.setOnBindCard((card, s) -> {
+            card.setOnHighlighted(() -> ink.pengfei.lvguo.media.PlaybackWarmup.schedule(s.seriesId));
+            CardActions.playAndReview(host, card, s);
+        });
         LinearLayout.LayoutParams gridLp = Ui.lp(-1, -2);
         gridLp.topMargin = Ui.dp(ctx, 18);
         col.addView(grid, gridLp);
