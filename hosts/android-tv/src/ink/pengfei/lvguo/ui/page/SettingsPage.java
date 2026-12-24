@@ -9,6 +9,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import ink.pengfei.lvguo.App;
+import ink.pengfei.lvguo.feed.CategoryFilterState;
+import ink.pengfei.lvguo.feed.CategorySettingsStore;
 import ink.pengfei.lvguo.img.ImageLoader;
 import ink.pengfei.lvguo.media.VideoCache;
 import ink.pengfei.lvguo.net.Session;
@@ -257,7 +259,6 @@ public class SettingsPage extends Page {
                     Ui.saveMode(i);
                     host.applyThemeInPlace("theme");
                 })));
-
         look.items.add(new Item("rail_labels", "导航文字", () -> ink.pengfei.lvguo.ui.RootActivity.railLabels() ? "显示" : "隐藏", row ->
                 TvDialog.choose(host, "导航文字", null, new String[]{"显示", "隐藏"}, ink.pengfei.lvguo.ui.RootActivity.railLabels() ? 0 : 1, row, i -> {
                     App.prefs().edit().putBoolean("rail_labels", i == 0).apply();
@@ -285,6 +286,14 @@ public class SettingsPage extends Page {
                         App.prefs().getBoolean("show_season_badge", false), on -> {
                             App.prefs().edit().putBoolean("show_season_badge", on).apply();
                             host.invalidateCardPages();
+                        })));
+        look.items.add(new Item("category_settings", "分类筛选设置", () -> {
+                    CategoryFilterState st = CategorySettingsStore.load();
+                    return st.contentModeLabel() + " · " + st.enabledCount() + " 项开启";
+                }, row -> CategorySettingsDialog.open(host, row, CategorySettingsStore.load(),
+                        "分类筛选设置", () -> {
+                            host.invalidateFilterPage();
+                            refreshRows();
                         })));
         look.items.add(new Item("search_page", "搜索页键盘", () ->
                         App.prefs().getInt("search_page", 0) == 1 ? "快搜键盘" : "系统键盘", row ->

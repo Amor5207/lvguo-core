@@ -18,6 +18,8 @@ public final class Series {
     public String firstVid;
     /** 全剧总时长（秒，榜单带出） */
     public int durationSec;
+    /** landpage/v video_data.vertical：true=竖屏，false=横屏 */
+    public boolean vertical;
 
     public String playText() {
         if (playCount <= 0) return "";

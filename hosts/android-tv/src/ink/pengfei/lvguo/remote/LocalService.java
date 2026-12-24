@@ -95,7 +95,7 @@ public final class LocalService extends Service {
                     json(socket,423,new JSONObject().put("error","休息时段内暂不可用").put("rest",true));return;}
             }
             final String renew=RemoteAuth.hasPassword()?RemoteAuth.renewCookie(cookie):null;   // 授权自动续期
-            if(Arrays.asList("/api/home","/api/browse","/api/category/options","/api/category/page","/api/search","/api/hot","/api/suggest","/api/detail","/api/seasons","/api/comments","/api/reservations","/api/play","/api/favorite","/api/diagnostics").contains(path)){
+            if(Arrays.asList("/api/home","/api/category/options","/api/category/page","/api/search","/api/hot","/api/suggest","/api/detail","/api/seasons","/api/comments","/api/reservations","/api/play","/api/favorite","/api/diagnostics").contains(path)){
                 contentWorkers.execute(()->serveApi(client,path,query,method,payload,renew));
                 handedOff=true;
             }else{serveApi(client,path,query,method,payload,renew);handedOff=true;}
@@ -126,7 +126,6 @@ public final class LocalService extends Service {
                 Browse.Result page=Browse.categoryPage(type,board,selected,Math.max(0,Integer.parseInt(query.containsKey("offset")?query.get("offset"):"0")),query.get("session"));
                 result.put("items",series(page.items)).put("offset",page.next).put("more",page.more).put("session",page.session);
             }
-            else if("/api/filters".equals(path))result.put("groups",Browse.cachedFilters());
             else if("/api/history/clear".equals(path)&&"POST".equals(method)){long id=Store.clearHistory();if(id<0)throw new IOException("账号已切换，请重试");result.put("operation",id);}
             else if("/api/history/clear/status".equals(path)){long id=Long.parseLong(query.containsKey("operation")?query.get("operation"):"-1");result.put("status",ink.pengfei.lvguo.net.LibrarySync.historyClearStatus(id));}
             else if("/api/profile".equals(path)){
@@ -160,7 +159,7 @@ public final class LocalService extends Service {
                 result.put("items",items).put("total",onlineCount+offlineCount)
                     .put("onlineTotal",onlineCount).put("offlineTotal",offlineCount);
             }
-            else if("/api/home".equals(path) || "/api/browse".equals(path)){
+            else if("/api/home".equals(path)){
                 String board=query.containsKey("board")?query.get("board"):Repo.BOARD_RECOMMEND;
                 if(!Arrays.asList(Repo.BOARD_RECOMMEND,Repo.BOARD_HOT,Repo.BOARD_NEW).contains(board))throw new IOException("榜单不存在");
                 String filter=query.containsKey("filter")?query.get("filter"):"";
@@ -168,7 +167,6 @@ public final class LocalService extends Service {
                 int offset=Math.max(0,Integer.parseInt(query.containsKey("offset")?query.get("offset"):"0"));
                 Browse.Result page=Browse.page(board,filter,offset,query.get("session"));
                 result.put("items",series(page.items)).put("offset",page.next).put("more",page.more).put("session",page.session);
-                if("/api/browse".equals(path))result.put("groups",Browse.filters(page.selector,board));
             }else if("/api/hot".equals(path)){
                 // 热搜榜：手机搜索页的「大家在搜」
                 result.put("items",series(ink.pengfei.lvguo.net.Repo.rank("ranklist_hot_search_sc",null,20)));
