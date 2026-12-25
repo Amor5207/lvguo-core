@@ -336,15 +336,21 @@
       Array.from(t.content.children).forEach((x) => x.classList.add('sk-tail')); h.appendChild(t.content);
     }
     function untail() { if (opt.host) opt.host.querySelectorAll(':scope > .sk-tail').forEach((x) => x.remove()); }
+    sentinel.hidden = false;
     var io = new IntersectionObserver(async (es) => {
       if (!es[0].isIntersecting || busy || done) return;
       busy = true; tail();
       try {
-        var ok = await more(); untail();
+        var ok = await more();
+        if (done) return;
+        untail();
         if (!ok) { done = true; io.disconnect(); sentinel.hidden = true; return; }
         // 哨兵可能仍在视口内（内容还没把页面撑满）：重新观察以便立刻续载
         busy = false; io.unobserve(sentinel); io.observe(sentinel);
-      } catch (e) { untail(); LV.toast(e.message); done = true; io.disconnect(); sentinel.hidden = true; } finally { busy = false; }
+      } catch (e) {
+        if (done) return;
+        untail(); LV.toast(e.message); done = true; io.disconnect(); sentinel.hidden = true;
+      } finally { busy = false; }
     }, { rootMargin: '900px 0px' });
     io.observe(sentinel);
     return { stop: () => { done = true; io.disconnect(); untail(); }, poke: () => { if (!busy && !done) { io.unobserve(sentinel); io.observe(sentinel); } } };

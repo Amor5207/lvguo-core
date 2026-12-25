@@ -1161,59 +1161,259 @@
     load(cur);
   }
 
-  // ------------------------------------------------------------ 分类
+  // ------------------------------------------------------------ 筛选设置弹窗
+  function openFilterSettingsDialog(state, onChanged, title) {
+    var dialogTitle = title || '筛选设置';
+    var rows = [['genre', '体裁'], ['orient', '画幅'], ['content', '内容'], ['sort', '推荐'], ['status', '状态'], ['gender', '受众'], ['days', '时间']];
+    var w = document.createElement('div');
+    w.className = 'cfm';
+    w.innerHTML = '<div class="cfm-card" role="dialog" aria-modal="true" aria-label="' + esc(dialogTitle) + '">' +
+      '<h3>' + esc(dialogTitle) + '</h3><p>显示或隐藏筛选项，切换剧集内容的划分类型</p>' +
+      '<div class="fs-list">' +
+      rows.map(function (r) {
+        if (r[0] === 'content') {
+          return '<button type="button" class="fs-row" data-fs-content><b>' + r[1] + '</b><span class="fs-val"></span></button>';
+        }
+        return '<button type="button" class="fs-row" data-fs-group="' + r[0] + '"><b>' + r[1] + '</b><span class="fs-switch" aria-hidden="true"></span></button>';
+      }).join('') +
+      '</div><div class="cfm-acts"><button type="button" class="btn ghost" data-fs-close>完成</button></div></div>';
+    document.body.appendChild(w);
+    requestAnimationFrame(function () { w.classList.add('on'); });
+    function close() {
+      w.classList.remove('on');
+      setTimeout(function () { if (w.parentNode) w.parentNode.removeChild(w); }, 200);
+    }
+    function paint() {
+      $$('[data-fs-group]', w).forEach(function (row) {
+        row.classList.toggle('on', LV.Landpage.isEnabled(state, row.dataset.fsGroup));
+      });
+      var val = $('[data-fs-content] .fs-val', w);
+      if (val) val.textContent = state.contentMode === LV.Landpage.CONTENT_DETAILED ? '精细主题/设定/背景' : '精选题材';
+    }
+    function openContentChoice() {
+      var c = document.createElement('div');
+      c.className = 'cfm';
+      c.style.zIndex = '421';
+      c.innerHTML = '<div class="cfm-card" role="dialog" aria-modal="true" aria-label="内容">' +
+        '<h3>内容</h3><p>选择分类页展示方式</p><div class="fs-list">' +
+        '<button type="button" class="fs-row" data-fs-mode="curated"><b>精选题材</b><span class="fs-val"></span></button>' +
+        '<button type="button" class="fs-row" data-fs-mode="detailed"><b>精细主题/设定/背景</b><span class="fs-val"></span></button>' +
+        '</div><div class="cfm-acts"><button type="button" class="btn ghost" data-fs-choice-close>取消</button></div></div>';
+      document.body.appendChild(c);
+      requestAnimationFrame(function () { c.classList.add('on'); });
+      function closeChoice() {
+        c.classList.remove('on');
+        setTimeout(function () { if (c.parentNode) c.parentNode.removeChild(c); }, 200);
+      }
+      function paintChoice() {
+        $$('[data-fs-mode]', c).forEach(function (row) {
+          var on = row.dataset.fsMode === state.contentMode;
+          row.classList.toggle('on', on);
+          $('.fs-val', row).textContent = on ? '当前' : '';
+        });
+      }
+      paintChoice();
+      c.addEventListener('click', function (e) {
+        if (e.target === c || e.target.closest('[data-fs-choice-close]')) { closeChoice(); return; }
+        var row = e.target.closest('[data-fs-mode]');
+        if (!row) return;
+        LV.Landpage.setContentMode(state, row.dataset.fsMode);
+        paintChoice();
+        closeChoice();
+        paint();
+        if (onChanged) onChanged();
+      });
+    }
+    paint();
+    w.addEventListener('click', function (e) {
+      if (e.target === w || e.target.closest('[data-fs-close]')) { close(); return; }
+      if (e.target.closest('[data-fs-content]')) { openContentChoice(); return; }
+      var row = e.target.closest('[data-fs-group]');
+      if (!row) return;
+      LV.Landpage.toggleGroup(state, row.dataset.fsGroup);
+      paint();
+      if (onChanged) onChanged();
+    });
+  }
+
   async function category() {
+    var st = LV.Landpage.createState(LV.Landpage.loadSettings());
     title('分类');
-    var st = { type: 'all', board: '', sel: {} };
-    var root = mount('<div class="page-top"><h1 class="lt">分类</h1><button type="button" class="btn sm ghost" id="cat-reset" hidden>' + ic('refresh') + '<span>重置筛选</span></button></div>' +
+    var root = mount('<div class="page-top"><h1 class="lt">分类</h1><div style="display:flex;gap:8px;align-items:center"><button type="button" class="btn sm ghost" id="cat-reset" hidden>' + ic('refresh') + '<span>重置筛选</span></button><button type="button" class="btn sm ghost" id="cat-settings">' + ic('sliders') + '<span>筛选设置</span></button></div></div>' +
       '<div class="filters cat-filters" id="fl">' + [180, 520, 760, 760].map(function (w) { return '<div class="frow"><div class="skel t" style="width:36px;flex:none;margin-right:28px"></div><div class="skel" style="width:' + w + 'px;height:36px;border-radius:99px"></div></div>'; }).join('') + '</div>' +
       '<div class="grid" id="g" style="margin-top:24px">' + gridSk(3) + '</div><div class="sentinel" id="sent"></div>');
-    var inf, opts;
+    var inf, gridGen = 0, loadedGenre = st.genre;
+    var GENRES = [['all', '全部'], ['comic_series', '漫剧'], ['ai_series', 'AI剧'], ['short_play', '真人剧']];
+    var GROUP_LABEL = { status: '状态', days: '时间', sort: '推荐', theme: '主题', background: '背景', setting: '设定', art_style: '画风', gender: '受众' };
+
+    function activeGenres() { return LV.Landpage.genresFor(st); }
+    function groupByKey(key) {
+      var gs = st.merged.groups || [];
+      for (var i = 0; i < gs.length; i++) if (gs[i].key === key) return gs[i];
+      return null;
+    }
+    function availableChannelIds() {
+      var m = {};
+      activeGenres().forEach(function (g) {
+        (st.resolvedByGenre[g] || []).forEach(function (c) { m[c.id] = c; });
+      });
+      return m;
+    }
+    function effectiveChannel() {
+      if (!st.channel) return '';
+      return availableChannelIds()[st.channel] ? st.channel : '';
+    }
     async function loadOpts() {
-      var keep = {}; $$('.fchips', root).forEach(function (f, i) { keep[i] = f.scrollLeft; });
-      opts = await api('/api/category/options', { query: { type: st.type }, ttl: 600000 });
-      if (!st.board || !opts.boards.some(function (b) { return b.id === st.board; })) st.board = opts.boards[0] ? opts.boards[0].id : '';
-      var cur = opts.boards.find(function (b) { return b.id === st.board; });
-      var NAME = { '综合': '受众', '时代背景': '背景', '主题情节': '题材', '角色设定': '人设' };
+      var gs = activeGenres();
+      var arr = await Promise.all(gs.map(function (g) {
+        return api('/api/landpage/options', { query: { genre: g }, ttl: 600000 });
+      }));
+      st.optByGenre = {};
+      st.resolvedByGenre = {};
+      gs.forEach(function (g, i) {
+        st.optByGenre[g] = arr[i];
+        st.resolvedByGenre[g] = LV.Landpage.resolveChannels(arr[i]);
+      });
+      st.merged = LV.Landpage.mergeOptions(arr);
+      loadedGenre = st.genre;
+    }
+    function chip(label, attrs, on) {
+      return '<button class="chip' + (on ? ' on' : '') + '" ' + attrs + '>' + esc(label) + '</button>';
+    }
+    function filterRow(title, chips) {
+      return '<div class="frow"><h4>' + esc(title) + '</h4><div class="fchips">' + chips + '</div></div>';
+    }
+    function groupRow(key) {
+      var g = groupByKey(key);
+      if (!g || !g.options || !g.options.length) return '';
+      var cur = st.selected[key] || '';
+      var html = g.options.map(function (o) {
+        var val = o.id || '';
+        return chip(o.label, 'data-g="' + esc(key) + '" data-o="' + esc(val) + '"', cur === val);
+      }).join('');
+      return filterRow(GROUP_LABEL[key] || key, html);
+    }
+    function channelRow(title, cat, includeAll) {
+      var avail = availableChannelIds();
+      var defs = LV.Landpage.CHANNELS.filter(function (c) { return c.category === cat && avail[c.id]; });
+      if (!defs.length) return '';
+      var eff = effectiveChannel();
+      var html = includeAll ? chip('全部', 'data-ch=""', !eff) : '';
+      html += defs.map(function (c) {
+        return chip(c.label, 'data-ch="' + esc(c.id) + '"', eff === c.id);
+      }).join('');
+      return filterRow(title, html);
+    }
+    function drawFilters() {
+      var keep = {};
+      $$('.fchips', root).forEach(function (f, i) { keep[i] = f.scrollLeft; });
       var html = '';
-      // 分类页不放类型（漫剧 / 真人剧 / AI剧）：类型只在榜单页区分
-      html += (cur ? cur.groups.map(function (g) {
-          return '<div class="frow"><h4>' + esc(NAME[g.name] || g.name) + '</h4><div class="fchips"><button class="chip' + (!st.sel[g.name] ? ' on' : '') + '" data-g="' + esc(g.name) + '" data-o="">全部</button>' +
-            g.items.map(function (o) { return '<button class="chip' + (st.sel[g.name] === o.id ? ' on' : '') + '" data-g="' + esc(g.name) + '" data-o="' + o.id + '">' + esc(o.label) + '</button>'; }).join('') + '</div></div>';
-        }).join('') : '');
+      if (LV.Landpage.isEnabled(st, 'genre')) {
+        html += filterRow('体裁', GENRES.map(function (x) {
+          return chip(x[1], 'data-gt="' + x[0] + '"', st.genre === x[0]);
+        }).join(''));
+      }
+      if (LV.Landpage.isEnabled(st, 'orient')) {
+        var orOpts = [['all', '全部'], ['horizontal', '横屏'], ['vertical', '竖屏']];
+        html += filterRow('画幅', orOpts.map(function (x) {
+          return chip(x[1], 'data-or="' + x[0] + '"', (st.orient || 'all') === x[0]);
+        }).join(''));
+      }
+      if (st.contentMode === LV.Landpage.CONTENT_DETAILED) {
+        html += groupRow('theme');
+        html += groupRow('setting');
+        html += groupRow('background');
+      } else {
+        html += channelRow('选题', '题材向', true);
+        html += channelRow('', '人设向', false);
+        html += channelRow('', '场景向', false);
+      }
+      if (LV.Landpage.isEnabled(st, 'sort')) html += groupRow('sort');
+      if (LV.Landpage.isEnabled(st, 'status')) html += groupRow('status');
+      if (LV.Landpage.isEnabled(st, 'gender')) html += groupRow('gender');
+      if (LV.Landpage.isEnabled(st, 'days')) html += groupRow('days');
       $('#fl', root).innerHTML = html;
-      var hasSel = Object.keys(st.sel).some(function (k) { return !!st.sel[k]; });
+      var hasSel = Object.keys(st.selected).some(function (k) { return !!st.selected[k]; }) || !!st.channel || (st.orient && st.orient !== 'all');
       var resetBtn = $('#cat-reset', root);
       if (resetBtn) resetBtn.hidden = !hasSel;
       $$('.fchips', root).forEach(function (f, i) { if (keep[i]) f.scrollLeft = keep[i]; });
       placeSeg(root);
     }
+    function buildPager() {
+      var orient = st.orient || 'all';
+      var filterFn = function (item) {
+        if (orient === 'all') return true;
+        if (orient === 'vertical') return item.vertical === true;
+        if (orient === 'horizontal') return item.vertical === false;
+        return true;
+      };
+      var queries = LV.Landpage.buildQueries(st, st.optByGenre, st.resolvedByGenre, activeGenres());
+      return new LV.Landpage.MergePager(queries, filterFn);
+    }
     function loadGrid() {
-      if (inf) inf.stop(); var g = $('#g', root);
+      if (inf) inf.stop();
+      var g = $('#g', root);
       if (!g.classList.contains('grid')) { g.outerHTML = '<div class="grid" id="g" style="margin-top:26px"></div>'; g = $('#g', root); }
       g.innerHTML = gridSk(2); $('#sent', root).hidden = false;
-      var off = 0, sess = '', seen = {}, first = true, tok = JSON.stringify(st);
-      var sel = Object.keys(st.sel).filter(function (k) { return st.sel[k]; }).map(function (k) { return k + ':' + st.sel[k]; });
+      var pager = buildPager();
+      var tok = ++gridGen;
+      var first = true;
       inf = LV.infinite($('#sent', root), async function () {
-        var r = await api('/api/category', { query: { type: st.type, board: st.board, offset: off, session: sess, sel: sel } }); if (tok !== JSON.stringify(st)) return false;
-        remember(r.items); var h = '', k = 0; r.items.forEach(function (s) { if (!seen[s.id]) { seen[s.id] = 1; h += card(s, { i: k++ }); } });
-        if (first) { g.innerHTML = ''; first = false; ready(); }
+        var r = await pager.loadPage(24);
+        if (tok !== gridGen || !root.isConnected) return false;
+        remember(r.items);
+        var h = '', k = 0;
+        (r.items || []).forEach(function (s) { if (s && s.id) h += card(s, { i: k++ }); });
+        if (first) {
+          first = false;
+          g.innerHTML = '';
+          ready();
+        }
         if (h) g.insertAdjacentHTML('beforeend', h);
-        if (!r.more && !Object.keys(seen).length) { g.outerHTML = '<div id="g">' + empty('grid', '没有符合条件的剧', '换个条件试试') + '</div>'; return false; }
-        off = r.next; sess = r.session; return !!r.more;
+        if (!r.more && !g.querySelector('.card')) {
+          g.outerHTML = '<div id="g">' + empty('grid', '没有符合条件的剧', '换个条件试试') + '</div>';
+          return false;
+        }
+        return !!r.more;
       }, { host: g, skel: cardSk });
       cleanups.push(inf.stop);
     }
     var applyGen = 0;
-    async function apply() { var gen = ++applyGen; try { await loadOpts(); if (gen !== applyGen || !root.isConnected) return; loadGrid(); } catch (er) { if (gen === applyGen && root.isConnected) LV.toast(er.message); } }
+    async function apply() {
+      var gen = ++applyGen;
+      try {
+        await loadOpts();
+        if (gen !== applyGen || !root.isConnected) return;
+        drawFilters();
+        loadGrid();
+      } catch (er) {
+        if (gen === applyGen && root.isConnected) LV.toast(er.message);
+      }
+    }
     root.addEventListener('click', function (e) {
-      if (e.target.closest('#cat-reset')) { st.sel = {}; apply(); return; }
-      var t = e.target.closest('[data-t]'), b = e.target.closest('[data-bd]'), c = e.target.closest('[data-g]');
-      if (t && t.dataset.t !== st.type) { st.type = t.dataset.t; st.board = ''; st.sel = {}; apply(); }
-      else if (b && b.dataset.bd !== st.board) { st.board = b.dataset.bd; st.sel = {}; apply(); }
-      else if (c && (st.sel[c.dataset.g] || '') !== c.dataset.o) { st.sel[c.dataset.g] = c.dataset.o; apply(); }
+      if (e.target.closest('#cat-settings')) {
+        openFilterSettingsDialog(st, function () {
+          if (loadedGenre !== st.genre) { apply(); return; }
+          drawFilters(); loadGrid();
+        });
+        return;
+      }
+      if (e.target.closest('#cat-reset')) {
+        st.selected = {}; st.channel = ''; st.orient = 'all';
+        drawFilters(); loadGrid(); return;
+      }
+      var gt = e.target.closest('[data-gt]'), ch = e.target.closest('[data-ch]'), or = e.target.closest('[data-or]'), gb = e.target.closest('[data-g]');
+      if (gt && gt.dataset.gt !== st.genre) { st.genre = gt.dataset.gt; apply(); return; }
+      if (or && or.dataset.or !== st.orient) { st.orient = or.dataset.or; drawFilters(); loadGrid(); return; }
+      if (ch && (ch.dataset.ch || '') !== (st.channel || '')) { st.channel = ch.dataset.ch || ''; drawFilters(); loadGrid(); return; }
+      if (gb) {
+        var key = gb.dataset.g, val = gb.dataset.o || '';
+        if ((st.selected[key] || '') === val) return;
+        if (val) st.selected[key] = val; else delete st.selected[key];
+        drawFilters(); loadGrid();
+      }
     });
-    try { await loadOpts(); loadGrid(); } catch (e) { $('#g', root).outerHTML = '<div id="g">' + failed(e.message) + '</div>'; }
+    try { await loadOpts(); drawFilters(); loadGrid(); } catch (e) { $('#g', root).outerHTML = '<div id="g">' + failed(e.message) + '</div>'; }
   }
 
   // ------------------------------------------------------------ 搜索：关键词联想 + 热门搜索词 + 独立搜索结果页
@@ -2912,7 +3112,8 @@
           sw('dmDedup', '弹幕去重', '短时间内相同内容的刷屏弹幕仅保留首条（仅前端去重）');
       }
       if (k === 'diag') return diagBody();
-      if (k === 'look') return pick('theme', '主题', '', [['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']]);
+      if (k === 'look') return pick('theme', '主题', '', [['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']]) +
+        row('分类筛选设置', '显示或隐藏筛选项，切换剧集内容的划分类型', '<button class="btn ghost" data-cat-settings>调整</button>');
       if (k === 'keys') return '<div class="skeys">' + [['/', '搜索'], ['空格 / K', '播放 / 暂停'], ['← →', '后退 / 前进 10 秒'], ['↑ ↓', '上一集 / 下一集'], ['滚轮', '切换剧集'], ['F', '全屏'], ['M', '静音'], ['D', '弹幕开关'], ['T', '选集弹窗'], ['Esc', '关闭弹窗 / 退出播放']].map(function (x) { return '<div><span>' + x[1] + '</span><kbd>' + x[0] + '</kbd></div>'; }).join('') + '</div>';
       var appVer = LV.caps.appVersion || (appUpdate && appUpdate.currentVersion) || '';
       var verTxt = (appVer ? 'App ' + appVer + ' · ' : '') + (LV.caps.coreVersion ? ('Core ' + LV.caps.coreVersion + (LV.caps.target ? ' · ' + LV.caps.target : '')) : '简洁、轻量的短剧播放器');
@@ -2943,7 +3144,12 @@
     runDiagnostics();
     root.addEventListener('click', function (e) {
       var flt = e.target.closest('[data-sflt]');
+      var cs = e.target.closest('[data-cat-settings]');
       var s = e.target.closest('[data-sw]'), pk = e.target.closest('.seg button'), cm = e.target.closest('[data-coremode]'), co = e.target.closest('[data-core]'), ac = e.target.closest('[data-appcheck]'), ai = e.target.closest('[data-appinstall]');
+      if (cs) {
+        openFilterSettingsDialog(LV.Landpage.createState(LV.Landpage.loadSettings()), function () { redraw('look'); }, '分类筛选设置');
+        return;
+      }
       if (flt) {
         activeFlt = flt.dataset.sflt;
         $$('.set-pill', root).forEach(function (b) { b.classList.toggle('on', b.dataset.sflt === activeFlt); });
