@@ -187,6 +187,7 @@ public final class Repo {
             s.firstVid = o.optString("firstVid");
             s.rank = o.optInt("rank");
             s.showRank = s.rank > 0;
+            s.vertical = o.optBoolean("vertical", false);
             if (!s.seriesId.isEmpty()) out.add(s);
         }
         return out;

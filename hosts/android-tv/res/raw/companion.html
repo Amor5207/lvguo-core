@@ -958,7 +958,6 @@ body.has-mini .dock::before{display:none}
   <span class="tab-lens" id="tabLens" aria-hidden="true"></span>
   <button data-tab="home"><svg class="i"><use href="#i-house"/></svg><span>首页</span></button>
   <button data-tab="rank"><svg class="i"><use href="#i-rank"/></svg><span>榜单</span></button>
-  <button data-tab="browse"><svg class="i"><use href="#i-grid"/></svg><span>分类</span></button>
   <button data-tab="remote"><svg class="i"><use href="#i-remote"/></svg><span>遥控</span></button>
   <button data-tab="me"><svg class="i"><use href="#i-person"/></svg><span>我的</span></button>
 </nav>
@@ -1388,32 +1387,24 @@ function BoardPage(route){
 function openBoard(board){navigate({page:'board',board})}
 
 const categoryOptions={value:null,promise:null};
-/* 榜单 / 分类拆成两个页面：榜单页只有榜单页签；分类页只有题材筛选（以推荐榜为底） */
-function BrowsePage(rankMode){
-  const tabs=h('div',{class:'tabs',role:'tablist'}),filters=h('div');
-  const bar=h('div',{class:'filter-bar'},rankMode?tabs:filters);   // 页签 / 筛选跟随页面滚动
-  let board='',selected={};
-  const feed=pagedGrid({fetch:(st,signal)=>api('/api/category/page?type=all&board='+encodeURIComponent(board)+'&selected='+encodeURIComponent(JSON.stringify(selected))+'&offset='+st.offset+'&session='+encodeURIComponent(st.session),null,signal),empty:'没有符合条件的短剧，换个条件试试'});
-  const title=rankMode?'榜单':'分类';
-  const el=h('section',{class:'page'},navbar({title,right:[searchBtn()]}),bar,h('div',{style:'height:12px'}),feed.el);
-  const LABEL={受众:'受众',综合:'受众',主题:'题材',设定:'人设',背景:'背景',体裁:'体裁'};
+/* 榜单页：榜单页签 + 榜单内容。 */
+function RankPage(){
+  const tabs=h('div',{class:'tabs',role:'tablist'});
+  let board='';
+  const feed=pagedGrid({fetch:(st,signal)=>api('/api/category/page?type=all&board='+encodeURIComponent(board)+'&offset='+st.offset+'&session='+encodeURIComponent(st.session),null,signal),empty:'没有符合条件的短剧，换个条件试试'});
+  const el=h('section',{class:'page'},navbar({title:'榜单',right:[searchBtn()]}),tabs,h('div',{style:'height:12px'}),feed.el);
   function render(){
     const o=categoryOptions.value;if(!o)return;
     const b=o.boards.find(x=>x.id===board)||o.boards[0];board=b?.id||'';
-    if(rankMode)tabs.replaceChildren(...o.boards.map(x=>h('button',{class:x.id===board?'on':'',role:'tab',text:x.label,onclick:()=>{if(board===x.id)return;board=x.id;selected={};render();feed.reset();scrollTo(0,0)}})));
-    if(!rankMode)filters.replaceChildren(...(b?.groups||[]).filter(g=>!['画风','剧集画风','体裁','剧集体裁'].includes(g.name)).map(g=>{
-      const cur=selected[g.name]||'';
-      const chips=h('div',{class:'chips'},[{id:'',label:'全部'},...g.items].map(it=>h('button',{class:'chip'+(it.id===cur?' on':''),text:it.label,onclick:()=>{if(it.id===cur)return;selected={...selected};if(it.id)selected[g.name]=it.id;else delete selected[g.name];render();feed.reset()}})));
-      return h('div',{class:'filter-group'},h('span',{text:LABEL[g.name]||g.name}),chips);
-    }));
-    requestAnimationFrame(()=>{for(const row of [tabs,...filters.querySelectorAll('.chips')]){const on=row.querySelector('.on');if(on&&on.offsetLeft+on.offsetWidth>row.clientWidth)row.scrollLeft=on.offsetLeft-row.clientWidth/2+on.offsetWidth/2}});
+    tabs.replaceChildren(...o.boards.map(x=>h('button',{class:x.id===board?'on':'',role:'tab',text:x.label,onclick:()=>{if(board===x.id)return;board=x.id;render();feed.reset();scrollTo(0,0)}})));
+    requestAnimationFrame(()=>{const on=tabs.querySelector('.on');if(on&&on.offsetLeft+on.offsetWidth>tabs.clientWidth)tabs.scrollLeft=on.offsetLeft-tabs.clientWidth/2+on.offsetWidth/2});
   }
   async function load(){
     tabs.replaceChildren(...Array.from({length:5},()=>h('span',{class:'sk-line',style:'width:52px;height:18px;margin:10px 0 11px;flex:none'})));feed.placeholder();
     try{categoryOptions.value??=await(categoryOptions.promise??=api('/api/category/options?type=all'));render();feed.reset()}
-    catch(e){categoryOptions.promise=null;tabs.replaceChildren(h('button',{class:'chip',text:'分类加载失败，点此重试',onclick:load}))}
+    catch(e){categoryOptions.promise=null;tabs.replaceChildren(h('button',{class:'chip',text:'榜单加载失败，点此重试',onclick:load}))}
   }
-  let started=false;return {el,tab:rankMode?'rank':'browse',title,show(){if(!started){started=true;load()}}};
+  let started=false;return {el,tab:'rank',title:'榜单',show(){if(!started){started=true;load()}}};
 }
 
 function SearchPage(){
@@ -1842,7 +1833,7 @@ async function diagnostics(){
 /* ==========================================================================
    Router — tab roots are cached; pushed pages are rebuilt from history state.
    ========================================================================== */
-const FACTORY={home:HomePage,browse:()=>BrowsePage(false),rank:()=>BrowsePage(true),remote:RemotePage,me:MePage,detail:DetailPage,search:SearchPage,settings:SettingsPage,board:BoardPage};
+const FACTORY={home:HomePage,rank:()=>RankPage(),remote:RemotePage,me:MePage,detail:DetailPage,search:SearchPage,settings:SettingsPage,board:BoardPage};
 const roots={};let stack=[],tab='home';
 function makePage(route){const p=FACTORY[route.page](route);p.route=route;p.scroll=0;p.el.hidden=true;$('views').append(p.el);return p}
 function topPage(){return stack[stack.length-1]}

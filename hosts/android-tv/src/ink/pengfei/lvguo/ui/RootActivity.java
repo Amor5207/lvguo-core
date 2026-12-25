@@ -146,7 +146,6 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         if(isFinishing() || isDestroyed() || mRoot!=null)return;
         ink.pengfei.lvguo.net.LibrarySync.preloadHistory();
         buildShell();
-        ink.pengfei.lvguo.net.Browse.preloadFilters();
         startService(new Intent(this,ink.pengfei.lvguo.remote.LocalService.class));
         boolean toFeed=sRecreateToFeed;
         sRecreateToFeed=false;
@@ -598,6 +597,15 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         if (mDetail != null && mDetail.root.getParent() == null) mDetail = null;
     }
 
+    /** 筛选设置变化后调用：下次打开分类页时按新的筛选设置重建（不用重启 App）。 */
+    public void invalidateFilterPage() {
+        if (mPages[TAB_FILTER] != null && mCur != TAB_FILTER) {
+            try { mPages[TAB_FILTER].onHide(); } catch (Throwable ignored) {}
+            mContent.removeView(mPages[TAB_FILTER].root);
+            mPages[TAB_FILTER] = null;
+        }
+    }
+
     /** 搜索页键盘设置变化后调用：下次打开搜索页时按新设置重建（不用重启 App）。 */
     public void invalidateSearchPage() {
         mSearchDirty = true;
@@ -608,9 +616,9 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
             case TAB_FEED:
                 return new ink.pengfei.lvguo.ui.page.FeedPage();
             case TAB_RANK:
-                return new FilterPage(true);
+                return new FilterPage();
             case TAB_FILTER:
-                return new FilterPage(false);
+                return new ink.pengfei.lvguo.ui.page.CategoryPage();
             case TAB_SEARCH:
                 return ink.pengfei.lvguo.App.prefs().getInt("search_page", 0) == 1
                         ? new ink.pengfei.lvguo.ui.page.FastSearchPage() : new SearchPage();

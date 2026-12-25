@@ -18,7 +18,6 @@ public final class Browse {
 
     public static final String CH_RECOMMEND = "16";
 
-    private static volatile JSONArray cachedFilterGroups = new JSONArray();
     private static volatile List<String[]> cachedChannels = new ArrayList<>();
     private static final long DM_CACHE_TTL_MS = 300_000L;
     private static final long CM_CACHE_TTL_MS = 120_000L;
@@ -72,18 +71,6 @@ public final class Browse {
         public String session = "";
         public String cell = "";
         public JSONObject selector;
-    }
-
-    public static synchronized JSONArray cachedFilters() {
-        return cachedFilterGroups;
-    }
-
-    public static void preloadFilters() {
-        ink.pengfei.lvguo.App.io().execute(() -> {
-            try {
-                categoryOptions("all");
-            } catch (Exception ignored) {}
-        });
     }
 
     public static synchronized List<String[]> feedChannels() {
@@ -159,16 +146,8 @@ public final class Browse {
     }
 
     public static JSONObject categoryOptions(String type) throws Exception {
-        JSONObject res = CoreBridge.call("category.options", new JSONObject()
+        return CoreBridge.call("category.options", new JSONObject()
                 .put("type", type == null || type.isEmpty() ? "all" : type));
-        JSONArray boards = res.optJSONArray("boards");
-        if (boards != null && boards.length() > 0) {
-            JSONObject b0 = boards.optJSONObject(0);
-            if (b0 != null && b0.optJSONArray("groups") != null) {
-                cachedFilterGroups = b0.optJSONArray("groups");
-            }
-        }
-        return res;
     }
 
     public static Result categoryPage(String type, String board, JSONObject selected, int offset, String session) throws Exception {
@@ -182,8 +161,31 @@ public final class Browse {
         return parseResult(res);
     }
 
-    public static JSONArray filters(JSONObject selector, String board) throws JSONException {
-        return cachedFilterGroups;
+    /** landpage/v 归一化筛选项（genre：short_play / comic_series / ai_series）。 */
+    public static JSONObject landpageOptions(String genre) throws Exception {
+        JSONObject p = new JSONObject()
+                .put("genre", genre == null || genre.isEmpty() ? "short_play" : genre);
+        return CoreBridge.call("landpage.options", p);
+    }
+
+    /** landpage/v 筛选列表；selected 支持单值字符串或 ID 数组（同字段 OR、字段间 AND）。 */
+    public static Result landpagePage(String genre, JSONObject selected, int offset, String session,
+                                      List<String> seenIds, int limit) throws Exception {
+        JSONObject p = new JSONObject()
+                .put("genre", genre == null || genre.isEmpty() ? "short_play" : genre)
+                .put("selected", selected == null ? new JSONObject() : selected)
+                .put("offset", Math.max(0, offset))
+                .put("session", session == null ? "" : session)
+                .put("limit", Math.max(1, Math.min(30, limit)));
+        if (seenIds != null && !seenIds.isEmpty()) {
+            JSONArray arr = new JSONArray();
+            for (String id : seenIds) {
+                if (id != null && !id.isEmpty()) arr.put(id);
+            }
+            if (arr.length() > 0) p.put("filterIds", arr);
+        }
+        JSONObject res = CoreBridge.call("landpage.list", p);
+        return parseResult(res);
     }
 
     /** 拉取分集原生时间轴弹幕（TV 端只读，返回 items 含 text/offsetMs/likes）。 */
