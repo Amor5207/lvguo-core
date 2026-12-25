@@ -73,12 +73,61 @@ pub struct LocalProgressRow {
     pub deleted: bool,
 }
 
+/// 本地加密库（`library.json`）持久化结构。
+///
+/// 兼容旧版顶层 `seriesId -> LocalProgressRow` 纯映射格式：
+/// 读取时若发现 `history/favorites/reservations` 字段则按新结构解析，否则按旧结构迁移到 `history`。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalLibrary {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    history: HashMap<String, LocalProgressRow>,
+    #[serde(default)]
+    favorites: Vec<Entry>,
+    #[serde(default)]
+    reservations: Vec<Reservation>,
+}
+
+fn parse_library_bytes(bytes: &[u8]) -> (LocalLibrary, bool) {
+    let mut is_new = false;
+    let mut lib = LocalLibrary::default();
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) {
+        if let Some(obj) = v.as_object() {
+            if obj.contains_key("history")
+                || obj.contains_key("favorites")
+                || obj.contains_key("reservations")
+            {
+                if let Ok(mut parsed) = serde_json::from_value::<LocalLibrary>(v.clone()) {
+                    if parsed.version == 0 {
+                        parsed.version = 2;
+                    }
+                    lib = parsed;
+                    is_new = true;
+                }
+            }
+        }
+        if !is_new {
+            if let Ok(rows) = serde_json::from_value::<HashMap<String, LocalProgressRow>>(v) {
+                lib = LocalLibrary {
+                    version: 2,
+                    history: rows,
+                    favorites: Vec::new(),
+                    reservations: Vec::new(),
+                };
+            }
+        }
+    }
+    (lib, is_new)
+}
+
 pub struct Account {
     pub http: Client,
     pub devices: Arc<DeviceStore>,
     pub user: Arc<UserJar>,
     lib_path: PathBuf,
-    lib_rows: Mutex<HashMap<String, LocalProgressRow>>,
+    lib: Mutex<LocalLibrary>,
 }
 
 fn norm_ms(t: i64) -> i64 {
@@ -98,16 +147,16 @@ impl Account {
         user: Arc<UserJar>,
     ) -> Arc<Self> {
         let lib_path = data_dir.join("library.json");
-        // 历史/进度本地库加密落盘；旧明文读取后下次写入自动迁移。
-        let lib_rows = crate::secret::read(&lib_path)
-            .and_then(|b| serde_json::from_slice::<HashMap<String, LocalProgressRow>>(&b).ok())
+        // 历史/进度/收藏/预约本地库加密落盘；旧明文与旧映射格式读取后下次写入自动迁移。
+        let lib = crate::secret::read(&lib_path)
+            .map(|b| parse_library_bytes(&b).0)
             .unwrap_or_default();
         Arc::new(Self {
             http,
             devices,
             user,
             lib_path,
-            lib_rows: Mutex::new(lib_rows),
+            lib: Mutex::new(lib),
         })
     }
 
@@ -433,9 +482,9 @@ impl Account {
         h.sort_by_key(|a| std::cmp::Reverse(norm_ms(a.time)));
         // Reload disk state so writes from standalone player processes are visible.
         let local: Vec<LocalProgressRow> = {
-            let mut g = self.lib_rows.lock().unwrap();
+            let mut g = self.lib.lock().unwrap();
             self.reload_lib_locked(&mut g);
-            g.values().cloned().collect()
+            g.history.values().cloned().collect()
         };
         let mut by_id: HashMap<String, Entry> = h
             .into_iter()
@@ -482,9 +531,10 @@ impl Account {
     }
 
     pub fn local_history(&self, limit: usize) -> Vec<Entry> {
-        let mut g = self.lib_rows.lock().unwrap();
+        let mut g = self.lib.lock().unwrap();
         self.reload_lib_locked(&mut g);
         let mut list: Vec<Entry> = g
+            .history
             .values()
             .filter(|r| !r.deleted)
             .map(|r| Entry {
@@ -504,22 +554,22 @@ impl Account {
     }
 
     pub fn save_local_progress(&self, row: LocalProgressRow) {
-        let mut g = self.lib_rows.lock().unwrap();
+        let mut g = self.lib.lock().unwrap();
         self.reload_lib_locked(&mut g);
-        g.insert(row.series_id.clone(), row);
+        g.history.insert(row.series_id.clone(), row);
         self.save_lib_locked(&g);
     }
 
     pub fn forget_local_history(&self, series_id: &str) -> i64 {
         let now = now_ms();
-        let mut g = self.lib_rows.lock().unwrap();
+        let mut g = self.lib.lock().unwrap();
         self.reload_lib_locked(&mut g);
-        if let Some(r) = g.get_mut(series_id) {
+        if let Some(r) = g.history.get_mut(series_id) {
             r.deleted = true;
             r.dirty = true;
             r.ts = now;
         } else {
-            g.insert(
+            g.history.insert(
                 series_id.to_string(),
                 LocalProgressRow {
                     series_id: series_id.to_string(),
@@ -534,15 +584,13 @@ impl Account {
         now
     }
 
-    fn reload_lib_locked(&self, g: &mut HashMap<String, LocalProgressRow>) {
+    fn reload_lib_locked(&self, lib: &mut LocalLibrary) {
         let Some(bytes) = crate::secret::read(&self.lib_path) else {
             return;
         };
-        let Ok(disk) = serde_json::from_slice::<HashMap<String, LocalProgressRow>>(&bytes) else {
-            return;
-        };
-        for (k, row) in disk {
-            let take = match g.get(&k) {
+        let (disk, is_new) = parse_library_bytes(&bytes);
+        for (k, row) in disk.history {
+            let take = match lib.history.get(&k) {
                 None => true,
                 Some(cur) => {
                     norm_ms(row.ts) > norm_ms(cur.ts)
@@ -550,20 +598,221 @@ impl Account {
                 }
             };
             if take {
-                g.insert(k, row);
+                lib.history.insert(k, row);
             }
+        }
+        if is_new {
+            lib.version = disk.version.max(2);
+            lib.favorites = disk.favorites;
+            lib.reservations = disk.reservations;
         }
     }
 
     pub fn clear_local_library(&self) {
-        let mut g = self.lib_rows.lock().unwrap();
-        g.clear();
+        let mut g = self.lib.lock().unwrap();
+        g.history.clear();
+        g.favorites.clear();
+        g.reservations.clear();
         let _ = std::fs::remove_file(&self.lib_path);
     }
 
-    fn save_lib_locked(&self, g: &HashMap<String, LocalProgressRow>) {
-        if let Ok(json) = serde_json::to_vec(g) {
+    fn save_lib_locked(&self, lib: &LocalLibrary) {
+        let mut to_save = lib.clone();
+        to_save.version = 2;
+        if let Ok(json) = serde_json::to_vec(&to_save) {
             let _ = crate::secret::write(&self.lib_path, &json);
+        }
+    }
+
+    // ---------------- 游客本地收藏 / 预约（复用加密 library.json） ----------------
+
+    /// 读取本地收藏（游客或登录后尚未上传成功的待同步记录）。
+    pub fn local_favorites(&self) -> Vec<Entry> {
+        let mut g = self.lib.lock().unwrap();
+        self.reload_lib_locked(&mut g);
+        let mut list = g.favorites.clone();
+        list.sort_by_key(|a| std::cmp::Reverse(a.time));
+        list
+    }
+
+    pub fn set_local_favorite(
+        &self,
+        series_id: &str,
+        add: bool,
+        title: &str,
+        cover: &str,
+    ) -> Result<(), String> {
+        if !is_digits(series_id) {
+            return Err("剧集编号无效".into());
+        }
+        let mut g = self.lib.lock().unwrap();
+        self.reload_lib_locked(&mut g);
+        if add {
+            let now = now_ms();
+            if let Some(cur) = g.favorites.iter_mut().find(|f| f.series_id == series_id) {
+                if !title.trim().is_empty() {
+                    cur.title = title.trim().to_string();
+                }
+                if !cover.trim().is_empty() {
+                    cur.cover = cover.trim().to_string();
+                }
+                cur.time = now;
+            } else {
+                g.favorites.push(Entry {
+                    series_id: series_id.to_string(),
+                    title: title.trim().to_string(),
+                    cover: cover.trim().to_string(),
+                    vid: String::new(),
+                    episode_index: 0,
+                    episode_count: 0,
+                    position_ms: 0,
+                    time: now,
+                });
+            }
+        } else {
+            g.favorites.retain(|f| f.series_id != series_id);
+        }
+        self.save_lib_locked(&g);
+        Ok(())
+    }
+
+    pub fn remove_local_favorite(&self, series_id: &str) {
+        let mut g = self.lib.lock().unwrap();
+        self.reload_lib_locked(&mut g);
+        let before = g.favorites.len();
+        g.favorites.retain(|f| f.series_id != series_id);
+        if g.favorites.len() != before {
+            self.save_lib_locked(&g);
+        }
+    }
+
+    /// 读取本地预约；`online` 为 `None` 时不过滤在线/待上线。
+    pub fn local_reservations(&self, online: Option<bool>) -> Vec<Reservation> {
+        let mut g = self.lib.lock().unwrap();
+        self.reload_lib_locked(&mut g);
+        let mut list: Vec<Reservation> = g
+            .reservations
+            .iter()
+            .filter(|r| online.map(|on| r.online == on).unwrap_or(true))
+            .cloned()
+            .collect();
+        list.sort_by_key(|r| std::cmp::Reverse(r.time));
+        list
+    }
+
+    pub fn set_local_reservation(&self, rv: Reservation, add: bool) -> Result<(), String> {
+        if !is_digits(&rv.series_id) {
+            return Err("剧集编号无效".into());
+        }
+        let mut g = self.lib.lock().unwrap();
+        self.reload_lib_locked(&mut g);
+        if add {
+            let mut rv = rv;
+            if rv.time <= 0 {
+                rv.time = now_ms();
+            }
+            if let Some(cur) = g
+                .reservations
+                .iter_mut()
+                .find(|r| r.series_id == rv.series_id)
+            {
+                *cur = rv;
+            } else {
+                g.reservations.push(rv);
+            }
+        } else {
+            g.reservations.retain(|r| r.series_id != rv.series_id);
+        }
+        self.save_lib_locked(&g);
+        Ok(())
+    }
+
+    pub fn remove_local_reservation(&self, series_id: &str) {
+        let mut g = self.lib.lock().unwrap();
+        self.reload_lib_locked(&mut g);
+        let before = g.reservations.len();
+        g.reservations.retain(|r| r.series_id != series_id);
+        if g.reservations.len() != before {
+            self.save_lib_locked(&g);
+        }
+    }
+
+    /// 用户从游客态登录时，把游客本地收藏/预约迁移到目标账号的本地待上传队列。
+    /// 先写入目标库再清空游客库；不会触发任何网络请求。
+    pub fn import_local_extras_from(&self, src: &Account) {
+        if std::ptr::eq(self, src) {
+            return;
+        }
+        let (favs, reservations) = {
+            let mut slib = src.lib.lock().unwrap();
+            src.reload_lib_locked(&mut slib);
+            let favs = std::mem::take(&mut slib.favorites);
+            let reservations = std::mem::take(&mut slib.reservations);
+            if !favs.is_empty() || !reservations.is_empty() {
+                src.save_lib_locked(&slib);
+            }
+            (favs, reservations)
+        };
+        if favs.is_empty() && reservations.is_empty() {
+            return;
+        }
+        let mut lib = self.lib.lock().unwrap();
+        self.reload_lib_locked(&mut lib);
+        for f in favs {
+            if let Some(cur) = lib.favorites.iter_mut().find(|x| x.series_id == f.series_id) {
+                if cur.title.is_empty() && !f.title.is_empty() {
+                    cur.title = f.title;
+                }
+                if cur.cover.is_empty() && !f.cover.is_empty() {
+                    cur.cover = f.cover;
+                }
+                cur.time = cur.time.max(f.time);
+            } else {
+                lib.favorites.push(f);
+            }
+        }
+        for r in reservations {
+            if let Some(cur) = lib.reservations.iter_mut().find(|x| x.series_id == r.series_id) {
+                *cur = r;
+            } else {
+                lib.reservations.push(r);
+            }
+        }
+        self.save_lib_locked(&lib);
+    }
+
+    /// 登录态下把本地待同步收藏/预约尝试合并上传云端；失败的保留在本地待后续重试。
+    pub async fn upload_pending_local_extras(&self) {
+        if !self.user.logged_in() {
+            return;
+        }
+        let favs = self.local_favorites();
+        for f in favs {
+            let uploaded = matches!(
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(8),
+                    self.set_favorite(&f.series_id, true)
+                )
+                .await,
+                Ok(Ok(()))
+            );
+            if uploaded {
+                self.remove_local_favorite(&f.series_id);
+            }
+        }
+        let reservations = self.local_reservations(None);
+        for r in reservations {
+            let uploaded = matches!(
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(8),
+                    self.set_reservation(&r.series_id, true)
+                )
+                .await,
+                Ok(Ok(()))
+            );
+            if uploaded {
+                self.remove_local_reservation(&r.series_id);
+            }
         }
     }
 
@@ -598,9 +847,9 @@ impl Account {
         self.save_local_progress(row.clone());
         if upload_now && self.user.logged_in() {
             self.upload_progress_rows(std::slice::from_ref(&row)).await?;
-            let mut g = self.lib_rows.lock().unwrap();
+            let mut g = self.lib.lock().unwrap();
             self.reload_lib_locked(&mut g);
-            if let Some(cur) = g.get_mut(&row.series_id) {
+            if let Some(cur) = g.history.get_mut(&row.series_id) {
                 if cur.ts == row.ts {
                     cur.dirty = false;
                 }
@@ -615,11 +864,11 @@ impl Account {
             return;
         }
         let (dirty_watch, dirty_del): (Vec<LocalProgressRow>, Vec<LocalProgressRow>) = {
-            let mut g = self.lib_rows.lock().unwrap();
+            let mut g = self.lib.lock().unwrap();
             self.reload_lib_locked(&mut g);
             let mut w = Vec::new();
             let mut d = Vec::new();
-            for r in g.values() {
+            for r in g.history.values() {
                 if !r.dirty {
                     continue;
                 }
@@ -640,10 +889,10 @@ impl Account {
     }
 
     fn clear_dirty_flags(&self, rows: &[LocalProgressRow]) {
-        let mut g = self.lib_rows.lock().unwrap();
+        let mut g = self.lib.lock().unwrap();
         self.reload_lib_locked(&mut g);
         for r in rows {
-            if let Some(cur) = g.get_mut(&r.series_id) {
+            if let Some(cur) = g.history.get_mut(&r.series_id) {
                 if cur.ts == r.ts {
                     cur.dirty = false;
                 }
@@ -1015,5 +1264,175 @@ fn publish_label(ms: i64, text: &str) -> String {
         t.to_string()
     } else {
         String::new()
+    }
+}
+
+
+#[cfg(test)]
+mod local_library_tests {
+    use super::*;
+    use crate::upstream::device::{build_http_client, DeviceStore, UserJar};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!(
+            "lvguo_account_local_{}_{}",
+            tag,
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::create_dir_all(&p);
+        p
+    }
+
+    fn make_account(dir: &Path) -> Arc<Account> {
+        let http = build_http_client(10);
+        let devices = Arc::new(DeviceStore::new(dir, http.clone()));
+        let user = Arc::new(UserJar::new(dir));
+        Account::new(dir, http, devices, user)
+    }
+
+    #[test]
+    fn old_history_only_library_is_readable_and_migrates_to_extended_format() {
+        let dir = temp_dir("oldformat");
+        let mut old: HashMap<String, LocalProgressRow> = HashMap::new();
+        old.insert(
+            "1001".to_string(),
+            LocalProgressRow {
+                series_id: "1001".into(),
+                vid: "9001".into(),
+                index: 2,
+                pos: 12345,
+                title: "旧剧".into(),
+                cover: "https://example.com/c.jpg".into(),
+                episode_count: 10,
+                ts: now_ms(),
+                dirty: false,
+                deleted: false,
+            },
+        );
+        let raw = serde_json::to_vec(&old).unwrap();
+        assert!(crate::secret::write(&dir.join("library.json"), &raw));
+        assert!(std::fs::read(dir.join("library.json")).unwrap().starts_with(b"LVG1:"));
+
+        let acct = make_account(&dir);
+        let hist = acct.local_history(10);
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0].series_id, "1001");
+        assert!(acct.local_favorites().is_empty());
+
+        // 新增收藏后写回新结构：旧历史仍保留且文件仍为密文
+        acct.set_local_favorite("2002", true, "新收藏", "https://example.com/f.jpg")
+            .unwrap();
+        let disk = std::fs::read(dir.join("library.json")).unwrap();
+        assert!(disk.starts_with(b"LVG1:"));
+        assert!(!String::from_utf8_lossy(&disk).contains("2002"));
+
+        // 重新加载后新旧字段都在
+        let acct2 = make_account(&dir);
+        assert_eq!(acct2.local_history(10).len(), 1);
+        assert_eq!(acct2.local_favorites().len(), 1);
+        assert_eq!(acct2.local_favorites()[0].series_id, "2002");
+
+        // 旧明文映射格式（未加密）也可读取并在写入后加密
+        let dir2 = temp_dir("plainold");
+        std::fs::write(dir2.join("library.json"), &raw).unwrap();
+        let acct_plain = make_account(&dir2);
+        assert_eq!(acct_plain.local_history(10).len(), 1);
+        acct_plain.remove_local_favorite("nope");
+        acct_plain
+            .set_local_favorite("3003", true, "新收藏", "")
+            .unwrap();
+        assert!(std::fs::read(dir2.join("library.json")).unwrap().starts_with(b"LVG1:"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn guest_favorites_and_reservations_add_list_remove_encrypted() {
+        let dir = temp_dir("guest");
+        let acct = make_account(&dir);
+        assert!(acct.set_local_favorite("bad", true, "", "").is_err());
+        acct.set_local_favorite("1001", true, "剧A", "https://example.com/a.jpg")
+            .unwrap();
+        acct.set_local_favorite("1002", true, "剧B", "")
+            .unwrap();
+        // 重复添加更新标题与时间，不重复
+        acct.set_local_favorite("1001", true, "剧A改", "")
+            .unwrap();
+        let favs = acct.local_favorites();
+        assert_eq!(favs.len(), 2);
+        assert_eq!(favs.iter().find(|f| f.series_id == "1001").unwrap().title, "剧A改");
+        acct.set_local_favorite("1002", false, "", "").unwrap();
+        assert_eq!(acct.local_favorites().len(), 1);
+        acct.remove_local_favorite("1001");
+        assert!(acct.local_favorites().is_empty());
+
+        let rv = Reservation {
+            series_id: "5001".into(),
+            title: "待上线".into(),
+            cover: "https://example.com/r.jpg".into(),
+            online: false,
+            desc: "desc".into(),
+            episode_count: 0,
+            publish_text: "12月31日 上线".into(),
+            time: 0,
+        };
+        acct.set_local_reservation(rv.clone(), true).unwrap();
+        assert_eq!(acct.local_reservations(Some(false)).len(), 1);
+        assert!(acct.local_reservations(Some(true)).is_empty());
+        assert_eq!(acct.local_reservations(None).len(), 1);
+        let stored = &acct.local_reservations(None)[0];
+        assert!(stored.time > 0);
+        acct.set_local_reservation(rv, false).unwrap();
+        assert!(acct.local_reservations(None).is_empty());
+
+        let disk = std::fs::read(dir.join("library.json")).unwrap();
+        assert!(disk.starts_with(b"LVG1:"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_local_extras_moves_guest_entries_into_target_account() {
+        let guest_dir = temp_dir("guest-src");
+        let target_dir = temp_dir("target");
+        let guest = make_account(&guest_dir);
+        let target = make_account(&target_dir);
+        guest
+            .set_local_favorite("1001", true, "游客收藏", "https://example.com/a.jpg")
+            .unwrap();
+        guest
+            .set_local_reservation(
+                Reservation {
+                    series_id: "5001".into(),
+                    title: "游客预约".into(),
+                    online: false,
+                    ..Default::default()
+                },
+                true,
+            )
+            .unwrap();
+
+        target.import_local_extras_from(&guest);
+        assert!(guest.local_favorites().is_empty());
+        assert!(guest.local_reservations(None).is_empty());
+        assert_eq!(target.local_favorites().len(), 1);
+        assert_eq!(target.local_favorites()[0].series_id, "1001");
+        assert_eq!(target.local_reservations(None).len(), 1);
+        assert_eq!(target.local_reservations(None)[0].series_id, "5001");
+
+        // 重新加载目标库仍可读到迁移后的待上传记录
+        let reloaded = make_account(&target_dir);
+        assert_eq!(reloaded.local_favorites().len(), 1);
+        assert_eq!(reloaded.local_reservations(Some(false)).len(), 1);
+
+        // 未登录时尝试上传应保持本地记录不变
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            reloaded.upload_pending_local_extras().await;
+        });
+        assert_eq!(reloaded.local_favorites().len(), 1);
+        assert_eq!(reloaded.local_reservations(None).len(), 1);
+
+        let _ = std::fs::remove_dir_all(&guest_dir);
+        let _ = std::fs::remove_dir_all(&target_dir);
     }
 }

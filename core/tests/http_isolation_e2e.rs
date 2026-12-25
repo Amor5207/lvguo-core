@@ -74,7 +74,14 @@ fn web_session_isolation_blocks_host_routes_and_redacts_metadata() {
     let (addr, stop_tx) = http_server::start(core, "127.0.0.1:0").expect("start http server");
 
     // 1. /api/call 受保护 Action 必须返回 403 Forbidden
-    for action in ["core.set_options", "download.open", "dns.probe", "core.update.channel"] {
+    for action in [
+        "core.set_options",
+        "download.open",
+        "dns.probe",
+        "core.update.channel",
+        "core.selfcheck",
+        "app.update.status",
+    ] {
         let payload = json!({ "action": action, "params": {} }).to_string();
         let (status, line, _) = send_http(&addr, "POST", "/api/call", Some(&payload));
         assert_eq!(status, 403, "action {action} should be 403, got {line}");
@@ -89,6 +96,7 @@ fn web_session_isolation_blocks_host_routes_and_redacts_metadata() {
         ("POST", "/api/core/update/check", Some("{}")),
         ("GET", "/api/app/update/check", None),
         ("POST", "/api/app/update/download", Some("{}")),
+        ("GET", "/api/app/update/status", None),
     ] {
         let (status, line, _) = send_http(&addr, method, path, body);
         assert_eq!(status, 403, "{method} {path} should be 403, got {line}");
@@ -116,6 +124,18 @@ fn web_session_isolation_blocks_host_routes_and_redacts_metadata() {
     assert_eq!(status, 200, "/api/diagnostics should succeed: {diag_body}");
     assert_eq!(diag_body["network"]["probed"].as_bool(), Some(false));
     assert_eq!(diag_body["downloads"]["total"].as_u64(), Some(0));
+    assert!(diag_body["memory"].is_null(), "memory should be redacted in isolation: {diag_body}");
+    assert_eq!(diag_body["device"]["registered"].as_bool(), Some(false));
+
+    // 5.1 core.diagnostics 允许但返回与 /api/diagnostics 一致的脱敏结果
+    let diag_req = json!({ "action": "core.diagnostics", "params": { "probe": true } }).to_string();
+    let (status, _, diag_call) = send_http(&addr, "POST", "/api/call", Some(&diag_req));
+    assert_eq!(status, 200, "core.diagnostics should succeed: {diag_call}");
+    let diag_data = &diag_call["data"];
+    assert_eq!(diag_data["network"]["probed"].as_bool(), Some(false));
+    assert_eq!(diag_data["downloads"]["total"].as_u64(), Some(0));
+    assert!(diag_data["memory"].is_null(), "memory should be redacted in isolation: {diag_data}");
+    assert_eq!(diag_data["core"]["hostKind"].as_str(), Some("web"));
 
     let _ = stop_tx.send(true);
     shutdown_core();

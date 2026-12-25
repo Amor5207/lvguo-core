@@ -434,6 +434,14 @@ pub struct Content {
     web_suggest_cb: Mutex<(u32, Option<Instant>)>,
     danmaku_cache: Mutex<HashMap<String, (Instant, DanmakuPage)>>,
     danmaku_pool: tokio::sync::Mutex<Option<Vec<Device>>>,
+    /// 播放空响应/限流/签名失败的短时冷却（vid -> 冷却状态）。
+    play_cooldown: Mutex<HashMap<String, PlayCooldown>>,
+}
+
+#[derive(Clone)]
+struct PlayCooldown {
+    until: Instant,
+    code: &'static str,
 }
 
 impl Content {
@@ -465,6 +473,7 @@ impl Content {
             web_suggest_cb: Mutex::new((0, None)),
             danmaku_cache: Mutex::new(HashMap::new()),
             danmaku_pool: tokio::sync::Mutex::new(None),
+            play_cooldown: Mutex::new(HashMap::new()),
         })
     }
 
@@ -3799,6 +3808,42 @@ impl Content {
         }
     }
 
+    /// 带内容类型过滤的搜索：先执行完整搜索（保持原有逻辑与缓存），再按可用的类型字段过滤；
+    /// 若过滤后无结果则回退为未过滤结果，避免因上游缺少类型标注导致搜索不可用。
+    pub async fn search_with_type(
+        &self,
+        acct: &Account,
+        query: &str,
+        page: i32,
+        content_type: &str,
+    ) -> Result<SearchResult, String> {
+        let res = self.search(acct, query, page).await?;
+        let ct = content_type.trim();
+        if ct.is_empty() {
+            return Ok(res);
+        }
+        Ok(self.apply_content_type_filter(res, ct))
+    }
+
+    fn apply_content_type_filter(&self, mut res: SearchResult, content_type: &str) -> SearchResult {
+        if content_type_keywords(content_type).is_empty() {
+            return res;
+        }
+        let mut tags: HashMap<String, String> = HashMap::new();
+        for s in &res.items {
+            if let Some(CacheVal::Detail(d)) = self.get_cached(&format!("detail:{}", s.id)) {
+                if !d.tag.is_empty() {
+                    tags.insert(s.id.clone(), d.tag.clone());
+                }
+            }
+        }
+        if let Some(filtered) = filter_series_by_content_type(&res.items, &tags, content_type) {
+            res.total = filtered.len() as i32;
+            res.items = filtered;
+        }
+        res
+    }
+
     async fn app_search(&self, acct: &Account, query: &str, page: i32) -> Result<SearchResult, String> {
         let login = if acct.user.logged_in() { "1" } else { "0" };
         let profile = acct.devices.profile();
@@ -4313,8 +4358,30 @@ impl Content {
         }
         if fresh {
             self.forget_play(vid);
-        } else if let Some(CacheVal::Gears(g)) = self.get_cached(&format!("play|{vid}")) {
-            return Ok(g);
+        } else {
+            {
+                let mut cd = self
+                    .play_cooldown
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(entry) = cd.get(vid).cloned() {
+                    if Instant::now() < entry.until {
+                        let remain = entry
+                            .until
+                            .duration_since(Instant::now())
+                            .as_millis()
+                            .max(1) as u64;
+                        return Err(format!(
+                            "播放请求冷却中，请稍后重试（errorCode={}, retryAfterMs={remain}）",
+                            entry.code
+                        ));
+                    }
+                    cd.remove(vid);
+                }
+            }
+            if let Some(CacheVal::Gears(g)) = self.get_cached(&format!("play|{vid}")) {
+                return Ok(g);
+            }
         }
 
         let mut routes = self.cfg.routes.clone();
@@ -4339,6 +4406,7 @@ impl Content {
                     match parse_play_gears(&self.http, &env, vid).await {
                         Ok(gears) if has_compatible_gear(&gears) => {
                             *self.last_route.lock().unwrap() = Some((route, Instant::now()));
+                            self.clear_play_cooldown(vid);
                             self.put_cached(
                                 format!("play|{vid}"),
                                 CacheVal::Gears(gears.clone()),
@@ -4354,7 +4422,40 @@ impl Content {
             }
         }
 
-        Err(if failures.is_empty() { "没有已配置的可识别播放线路".into() } else { failures.join("；") })
+        let err = if failures.is_empty() {
+            "没有已配置的可识别播放线路".to_string()
+        } else {
+            failures.join("；")
+        };
+        if let Some((code, retry_ms)) = classify_upstream_error(&err) {
+            let mut cd = self
+                .play_cooldown
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if cd.len() > 256 {
+                let now = Instant::now();
+                cd.retain(|_, v| now < v.until);
+            }
+            cd.insert(
+                vid.to_string(),
+                PlayCooldown {
+                    until: Instant::now() + Duration::from_millis(retry_ms),
+                    code,
+                },
+            );
+            return Err(format!(
+                "{}（errorCode={code}, retryAfterMs={retry_ms}）",
+                err
+            ));
+        }
+        Err(err)
+    }
+
+    fn clear_play_cooldown(&self, vid: &str) {
+        self.play_cooldown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(vid);
     }
 
     async fn play_single(&self, vid: &str) -> Result<Value, String> {
@@ -5780,6 +5881,28 @@ fn clean_book_name(raw: &str) -> String {
     text.to_string()
 }
 
+fn category_list_names(v: &Value) -> String {
+    let Some(arr) = v.as_array() else {
+        return String::new();
+    };
+    let mut names = Vec::new();
+    for c in arr {
+        let n = if c.is_object() {
+            jstr(&c["name"])
+        } else {
+            jstr(c)
+        };
+        let n = n.trim().to_string();
+        if !n.is_empty() && n != "null" {
+            names.push(n);
+        }
+        if names.len() >= 3 {
+            break;
+        }
+    }
+    names.join(",")
+}
+
 fn collect_series(v: &Value, out: &mut Vec<Series>, seen: &mut HashSet<String>) {
     match v {
         Value::Array(arr) => {
@@ -5797,6 +5920,16 @@ fn collect_series(v: &Value, out: &mut Vec<Series>, seen: &mut HashSet<String>) 
                 ),
             );
             if !sid.is_empty() && sid != "0" && !title.is_empty() && seen.insert(sid.clone()) {
+                let category = {
+                    let from_schema = category_names(&jstr(
+                        map.get("category_schema").unwrap_or(&Value::Null),
+                    ));
+                    if !from_schema.is_empty() {
+                        from_schema
+                    } else {
+                        category_list_names(map.get("category_list").unwrap_or(&Value::Null))
+                    }
+                };
                 out.push(Series {
                     id: sid,
                     title,
@@ -5814,9 +5947,7 @@ fn collect_series(v: &Value, out: &mut Vec<Series>, seen: &mut HashSet<String>) 
                         jstr(map.get("video_desc").unwrap_or(&Value::Null)),
                         jstr(map.get("series_intro").unwrap_or(&Value::Null)),
                     ),
-                    category: category_names(&jstr(
-                        map.get("category_schema").unwrap_or(&Value::Null),
-                    )),
+                    category,
                     rank: 0,
                     vertical: map
                         .get("vertical")
@@ -5851,6 +5982,24 @@ fn collect_app_cell(cell: &Value, out: &mut Vec<Series>, seen: &mut HashSet<Stri
             if id.is_empty() || title.is_empty() || !seen.insert(id.clone()) {
                 continue;
             }
+            let category = {
+                let a = category_names(&jstr(&vo["category_schema"]));
+                if !a.is_empty() {
+                    a
+                } else {
+                    let b = category_names(&jstr(&cell["category_schema"]));
+                    if !b.is_empty() {
+                        b
+                    } else {
+                        let c = category_list_names(&vo["category_list"]);
+                        if !c.is_empty() {
+                            c
+                        } else {
+                            category_list_names(&cell["category_list"])
+                        }
+                    }
+                }
+            };
             out.push(Series {
                 id,
                 title,
@@ -5859,7 +6008,7 @@ fn collect_app_cell(cell: &Value, out: &mut Vec<Series>, seen: &mut HashSet<Stri
                 episodes: jnum(&vo["episode_cnt"]) as i32,
                 first_vid: jstr(&vo["vid"]),
                 plays: 0,
-                category: String::new(),
+                category,
                 rank: 0,
                 ..Default::default()
             });
@@ -6240,6 +6389,129 @@ fn is_pinyin_like(q: &str) -> bool {
         }
     }
     has_ascii_alpha
+}
+
+/// 将对外 `contentType` 取值/别名归一化为匹配关键词（用于结果侧类型字段过滤）。
+///
+/// 上游 App 搜索接口本身固定 `tab_type=11`，没有内容类型参数，因此这里不会向上游编造参数，
+/// 仅基于结果中可用的标题/简介/分类/详情标签做过滤；无命中时上层回退不过滤。
+pub fn content_type_keywords(raw: &str) -> Vec<String> {
+    let t = raw.trim().to_ascii_lowercase();
+    if t.is_empty() {
+        return Vec::new();
+    }
+    match t.as_str() {
+        "short_play" | "short-play" | "shortplay" | "短剧" => {
+            vec!["短剧".into(), "short_play".into()]
+        }
+        "ai_playlet" | "ai-playlet" | "ai_play" | "ai-play" | "aigc" | "ai短剧"
+        | "ai真人" | "ai漫剧" => vec![
+            "ai短剧".into(),
+            "ai真人".into(),
+            "ai漫剧".into(),
+            "ai生成".into(),
+            "ai漫".into(),
+            "ai_playlet".into(),
+            "ai-playlet".into(),
+            "aigc".into(),
+        ],
+        "comic" | "comic_series_rank" | "comic-series-rank" | "漫剧" | "动漫" | "漫画" => vec![
+            "漫剧".into(),
+            "动漫".into(),
+            "漫画".into(),
+            "二次元".into(),
+            "comic_series_rank".into(),
+            "comic".into(),
+        ],
+        "human" | "真人" | "真人剧" => vec!["真人".into(), "真人剧".into(), "human".into()],
+        other => vec![other.to_string()],
+    }
+}
+
+fn contains_keyword(hay: &str, kw: &str) -> bool {
+    if kw.is_empty() {
+        return false;
+    }
+    let ascii_short = kw.len() <= 3 && kw.bytes().all(|b| b.is_ascii_alphanumeric());
+    if !ascii_short {
+        return hay.contains(kw);
+    }
+    let bytes = hay.as_bytes();
+    let mut start = 0usize;
+    while let Some(pos) = hay[start..].find(kw) {
+        let i = start + pos;
+        let before_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        let end = i + kw.len();
+        let after_ok = end >= bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        start = end;
+        if start >= hay.len() {
+            break;
+        }
+    }
+    false
+}
+
+/// 按搜索结果中可用的类型字段（标题/简介/分类/详情标签）过滤；无命中返回 `None` 表示回退不过滤。
+pub fn filter_series_by_content_type(
+    items: &[Series],
+    tags: &HashMap<String, String>,
+    content_type: &str,
+) -> Option<Vec<Series>> {
+    let kws: Vec<String> = content_type_keywords(content_type)
+        .into_iter()
+        .map(|k| k.to_lowercase())
+        .collect();
+    if kws.is_empty() {
+        return None;
+    }
+    let filtered: Vec<Series> = items
+        .iter()
+        .filter(|s| {
+            let tag = tags.get(&s.id).map(String::as_str).unwrap_or("");
+            let hay = format!("{} {} {} {}", s.title, s.intro, s.category, tag).to_lowercase();
+            kws.iter().any(|k| contains_keyword(&hay, k))
+        })
+        .cloned()
+        .collect();
+    if filtered.is_empty() {
+        None
+    } else {
+        Some(filtered)
+    }
+}
+
+/// 上游错误分级：仅对可识别的空响应 / 限流 / 签名失败返回 `(errorCode, retryAfterMs)`。
+pub fn classify_upstream_error(msg: &str) -> Option<(&'static str, u64)> {
+    let lower = msg.to_ascii_lowercase();
+    if msg.contains("空响应") || lower.contains("empty response") {
+        return Some(("empty_response", 3000));
+    }
+    if msg.contains("限流")
+        || msg.contains("频繁")
+        || msg.contains("429")
+        || lower.contains("rate limit")
+        || lower.contains("too many requests")
+    {
+        return Some(("rate_limited", 5000));
+    }
+    if msg.contains("签名") || lower.contains("signature") || lower.contains("sign fail") {
+        return Some(("signature_failed", 3000));
+    }
+    None
+}
+
+/// 为错误字符串追加结构化分级后缀（已包含 `errorCode=` 时保持不变）。
+pub fn annotate_upstream_error(msg: &str) -> String {
+    if msg.contains("errorCode=") {
+        return msg.to_string();
+    }
+    match classify_upstream_error(msg) {
+        Some((code, ms)) => format!("{msg}（errorCode={code}, retryAfterMs={ms}）"),
+        None => msg.to_string(),
+    }
 }
 
 fn matches_query_any(items: &[Series], query: &str) -> bool {
@@ -8050,5 +8322,79 @@ mod serial_status_tests {
         };
         let v = serde_json::to_value(&d).unwrap();
         assert_eq!(v["collectCount"], 1855780);
+    }
+}
+
+#[cfg(test)]
+mod content_type_and_error_tests {
+    use super::*;
+
+    fn series(id: &str, title: &str, intro: &str, category: &str) -> Series {
+        Series {
+            id: id.to_string(),
+            title: title.to_string(),
+            intro: intro.to_string(),
+            category: category.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn content_type_keywords_cover_aliases_and_unknown_strings() {
+        assert!(content_type_keywords("").is_empty());
+        assert!(content_type_keywords("ai_playlet").iter().any(|k| k == "ai短剧"));
+        assert!(content_type_keywords("comic_series_rank").iter().any(|k| k == "漫剧"));
+        assert!(content_type_keywords("human").iter().any(|k| k == "真人"));
+        assert!(content_type_keywords("short_play").iter().any(|k| k == "短剧"));
+        assert_eq!(content_type_keywords("custom-id"), vec!["custom-id".to_string()]);
+    }
+
+    #[test]
+    fn filter_by_content_type_uses_available_fields_and_falls_back() {
+        let items = vec![
+            series("1", "逆袭之漫剧", "", "都市,漫剧"),
+            series("2", "逆袭真人剧", "", "都市"),
+            series("3", "王者归来", "AI短剧 热门", ""),
+        ];
+        let tags = HashMap::new();
+        let comic = filter_series_by_content_type(&items, &tags, "comic").unwrap();
+        assert_eq!(comic.len(), 1);
+        assert_eq!(comic[0].id, "1");
+        let human = filter_series_by_content_type(&items, &tags, "human").unwrap();
+        assert_eq!(human.len(), 1);
+        assert_eq!(human[0].id, "2");
+        let ai = filter_series_by_content_type(&items, &tags, "ai_playlet").unwrap();
+        assert_eq!(ai.len(), 1);
+        assert_eq!(ai[0].id, "3");
+
+        // 详情标签作为可用类型字段参与匹配
+        let mut tags2 = HashMap::new();
+        tags2.insert("2".to_string(), "漫剧改编".to_string());
+        let comic2 = filter_series_by_content_type(&items, &tags2, "comic").unwrap();
+        assert_eq!(comic2.len(), 2);
+
+        // 无命中回退 None（上层返回未过滤结果）
+        assert!(filter_series_by_content_type(&items, &tags, "不存在的类型").is_none());
+        assert!(filter_series_by_content_type(&items, &tags, "").is_none());
+    }
+
+    #[test]
+    fn ascii_keyword_short_tokens_require_boundaries() {
+        assert!(!contains_keyword("main detail", "ai"));
+        assert!(contains_keyword("真人 ai短剧", "ai短剧"));
+        assert!(contains_keyword("都市 漫剧", "漫剧"));
+    }
+
+    #[test]
+    fn upstream_error_classification_and_annotation() {
+        assert_eq!(classify_upstream_error("single: 空响应"), Some(("empty_response", 3000)));
+        assert_eq!(classify_upstream_error("请求过于频繁，触发限流"), Some(("rate_limited", 5000)));
+        assert_eq!(classify_upstream_error("签名失败"), Some(("signature_failed", 3000)));
+        assert_eq!(classify_upstream_error("普通网络错误"), None);
+        let ann = annotate_upstream_error("single: 空响应");
+        assert!(ann.contains("errorCode=empty_response"));
+        assert!(ann.contains("retryAfterMs=3000"));
+        // 已带后缀的不重复追加
+        assert_eq!(annotate_upstream_error(&ann), ann);
     }
 }

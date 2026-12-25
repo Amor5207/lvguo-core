@@ -7,30 +7,23 @@
 //! - `/media/:vid.mp4`：优先流式分块读取已下载的本地 MP4，其次自动拉流解密并提供 Range 拖动；
 //! - `/*`：优先从宿主内置静态资产读取，支持 SPA 路由回退至 `/pc/index.html`。
 
-use crate::config::{UpdateChannelMode, CORE_ABI_VERSION, CORE_VERSION, DEFAULT_CORE_UPDATE_URL};
+use crate::config::{UpdateChannelMode, CORE_ABI_VERSION, CORE_VERSION};
 use crate::media_server::parse_byte_range;
 use crate::runtime::AppCore;
 use crate::upstream::content::{pick_gear, Gear};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::SeekFrom;
-use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use uuid::Uuid;
 use tokio::sync::watch;
 use url::form_urlencoded;
 
-static STARTED_AT: OnceLock<Instant> = OnceLock::new();
-
-fn uptime_secs() -> u64 {
-    STARTED_AT.get_or_init(Instant::now).elapsed().as_secs()
-}
-
 /// 启动内嵌 HTTP 服务，返回真实绑定地址（`ip:port`）与停止信号发送端。
 pub fn start(core: Arc<AppCore>, bind_addr: &str) -> Result<(String, watch::Sender<bool>), String> {
-    let _ = STARTED_AT.get_or_init(Instant::now);
+    crate::diagnostics::mark_started();
     let std_listener = std::net::TcpListener::bind(bind_addr)
         .map_err(|e| format!("HTTP 服务绑定 {bind_addr} 失败: {e}"))?;
     std_listener
@@ -369,6 +362,8 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
                         | "core.update.rollback"
                         | "app.update.check"
                         | "app.update.download"
+                        | "app.update.status"
+                        | "core.selfcheck"
                         | "download.list"
                         | "download.summary"
                         | "download.add"
@@ -555,7 +550,11 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
             200,
             core.dispatch_session(sid, 
                 "search",
-                json!({ "q": qstr("q"), "page": qint("page").max(1) }),
+                json!({
+                    "q": qstr("q"),
+                    "page": qint("page").max(1),
+                    "contentType": qstr("contentType"),
+                }),
             )
             .await
             .map_err(map_err)?,
@@ -1159,6 +1158,17 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
                     .map_err(map_err)?,
             ))
         }
+        ("GET", "/api/app/update/status") => {
+            if core.session_isolation() {
+                return Err((403, "多用户模式下禁止远程访问宿主更新状态".into()));
+            }
+            Ok((
+                200,
+                core.dispatch_session(sid, "app.update.status", json!({}))
+                    .await
+                    .map_err(map_err)?,
+            ))
+        }
         ("POST", "/api/native/play") => {
             if core.session_isolation() {
                 return Err((403, "多用户模式下禁止远程拉起宿主机播放器".into()));
@@ -1168,7 +1178,7 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
         }
         ("GET", "/api/diagnostics") => {
             let probe = qstr("probe") == "1" || qstr("probe").eq_ignore_ascii_case("true");
-            Ok((200, build_diagnostics(core, probe).await))
+            Ok((200, crate::diagnostics::build_diagnostics(core, probe).await))
         }
 
         _ => match Box::pin(handle_extended_api(req, core, sid, &q)).await {
@@ -1654,117 +1664,9 @@ async fn write_bytes_with_cache(
 #[allow(dead_code)]
 fn _unused(_: Gear) {}
 
-#[allow(dead_code)]
-fn parse_proc_status_kb(text: &str) -> Option<(u64, u64)> {
-    let mut rss_kb = None;
-    let mut vm_kb = None;
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("VmRSS:") {
-            rss_kb = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok());
-        } else if let Some(rest) = line.strip_prefix("VmSize:") {
-            vm_kb = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok());
-        }
-    }
-    match (rss_kb, vm_kb) {
-        (Some(r), Some(v)) => Some((r, v)),
-        (Some(r), None) => Some((r, r)),
-        _ => None,
-    }
-}
-
-fn read_process_memory() -> Value {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
-        if let Some((rss_kb, vm_size_kb)) = parse_proc_status_kb(&status) {
-            return json!({
-                "rssKb": rss_kb,
-                "vmSizeKb": vm_size_kb,
-            });
-        }
-    }
-    Value::Null
-}
-
-async fn probe_url(client: &reqwest::Client, url: &str) -> (bool, Option<u64>, Option<u16>) {
-    let t0 = Instant::now();
-    match client.head(url).timeout(Duration::from_secs(3)).send().await {
-        Ok(resp) => (
-            true,
-            Some(t0.elapsed().as_millis() as u64),
-            Some(resp.status().as_u16()),
-        ),
-        Err(_) => (false, None, None),
-    }
-}
-
-async fn build_diagnostics(core: &AppCore, probe: bool) -> Value {
-    let caps = core.capabilities();
-    let isolated = core.session_isolation();
-    let downloads = if isolated {
-        json!({
-            "total": 0,
-            "active": 0,
-            "completed": 0,
-            "failed": 0,
-        })
-    } else {
-        let tasks = core.downloader.list_slim();
-        let mut active = 0usize;
-        let mut completed = 0usize;
-        let mut failed = 0usize;
-        for t in &tasks {
-            match t.get("status").and_then(|v| v.as_str()).unwrap_or("") {
-                "queued" | "downloading" => active += 1,
-                "completed" => completed += 1,
-                "failed" => failed += 1,
-                _ => {}
-            }
-        }
-        json!({
-            "total": tasks.len(),
-            "active": active,
-            "completed": completed,
-            "failed": failed,
-        })
-    };
-    let network = if probe && !isolated {
-        let (up_fut, upd_fut) = (
-            probe_url(&core.http, "https://api5-normal-sinfonlinea.fqnovel.com/"),
-            probe_url(&core.http, DEFAULT_CORE_UPDATE_URL),
-        );
-        let ((up_ok, up_ms, up_code), (upd_ok, upd_ms, upd_code)) = tokio::join!(up_fut, upd_fut);
-        json!({
-            "probed": true,
-            "upstreamOk": up_ok,
-            "upstreamMs": up_ms,
-            "upstreamStatus": up_code,
-            "updateOk": upd_ok,
-            "updateMs": upd_ms,
-            "updateStatus": upd_code,
-        })
-    } else {
-        json!({ "probed": false })
-    };
-
-    json!({
-        "core": {
-            "version": CORE_VERSION,
-            "abiVersion": CORE_ABI_VERSION,
-            "target": crate::config::current_target_id(),
-            "platform": std::env::consts::OS,
-            "arch": std::env::consts::ARCH,
-            "hostKind": if caps.desktop { "pc" } else { "web" },
-            "uptimeSec": uptime_secs(),
-        },
-        "memory": read_process_memory(),
-        "downloads": downloads,
-        "network": network,
-    })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{build_http_head, emoji_etag, etag_matches, is_immutable_cdn_asset, parse_proc_status_kb};
+    use super::{build_http_head, emoji_etag, etag_matches, is_immutable_cdn_asset};
 
     #[test]
     fn immutable_cdn_matcher_covers_emoji_and_ai_assets() {
@@ -1772,18 +1674,6 @@ mod tests {
         assert!(is_immutable_cdn_asset("/shared/ai/websr.js"));
         assert!(is_immutable_cdn_asset("/shared/ai/cnn-m.bin"));
         assert!(!is_immutable_cdn_asset("/pc/app.js"));
-    }
-
-    #[test]
-    fn proc_status_parser_extracts_rss_and_vmsize() {
-        let sample = "Name:\tlvguo-web\nVmSize:\t  123456 kB\nVmRSS:\t   24680 kB\nThreads:\t8\n";
-        assert_eq!(parse_proc_status_kb(sample), Some((24680, 123456)));
-        assert_eq!(parse_proc_status_kb("Name:\tx\n"), None);
-        #[cfg(target_os = "linux")]
-        {
-            let m = super::read_process_memory();
-            assert!(m["rssKb"].as_u64().unwrap_or(0) > 0);
-        }
     }
 
     #[test]

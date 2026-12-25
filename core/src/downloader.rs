@@ -45,6 +45,82 @@ pub struct UpstreamSourceResolver {
     content: Arc<Content>,
 }
 
+/// 下载存储配额换算为字节数；0 表示不限制。
+pub fn quota_limit_bytes(storage_quota_mb: u64) -> u64 {
+    storage_quota_mb.saturating_mul(1024 * 1024)
+}
+
+/// 估算单个任务已占用/预计占用的磁盘字节数：
+/// - 已完成任务优先取落盘文件实际大小，缺失时回退 `total_bytes/downloadedBytes`；
+/// - 运行/排队/暂停/失败任务按 `total_bytes` 预估（探测前为 0，则用已下载字节）；
+/// - 取消任务不计入。
+pub fn estimate_task_footprint(task: &DownloadTask) -> u64 {
+    match task.status {
+        TaskStatus::Canceled => 0,
+        TaskStatus::Completed => {
+            let disk = if task.save_path.is_empty() {
+                0
+            } else {
+                std::fs::metadata(&task.save_path)
+                    .map(|m| m.len())
+                    .unwrap_or(0)
+            };
+            if disk > 0 {
+                disk
+            } else {
+                task.total_bytes.max(task.downloaded_bytes)
+            }
+        }
+        _ => task.total_bytes.max(task.downloaded_bytes),
+    }
+}
+
+pub fn quota_usage_bytes<'a, I: IntoIterator<Item = &'a DownloadTask>>(tasks: I) -> u64 {
+    tasks
+        .into_iter()
+        .map(estimate_task_footprint)
+        .fold(0u64, |acc, n| acc.saturating_add(n))
+}
+
+/// 配额校验：已用 + 新增预估 > 上限（>0 时）返回可读错误。
+pub fn quota_error_if_exceeded(
+    used_bytes: u64,
+    additional_bytes: u64,
+    storage_quota_mb: u64,
+) -> Option<String> {
+    if storage_quota_mb == 0 {
+        return None;
+    }
+    let limit = quota_limit_bytes(storage_quota_mb);
+    let projected = used_bytes.saturating_add(additional_bytes);
+    if projected > limit {
+        Some(format!(
+            "超出下载存储配额（已用/预计 {} MB，上限 {} MB）",
+            projected / (1024 * 1024),
+            storage_quota_mb
+        ))
+    } else {
+        None
+    }
+}
+
+/// 新任务排队前校验（新任务体积尚未探测，仅当已有占用达到/超过上限时拒绝）。
+pub fn quota_exceeded_for_new(used_bytes: u64, storage_quota_mb: u64) -> Option<String> {
+    if storage_quota_mb == 0 {
+        return None;
+    }
+    let limit = quota_limit_bytes(storage_quota_mb);
+    if used_bytes >= limit {
+        Some(format!(
+            "超出下载存储配额（已用 {} MB，上限 {} MB）",
+            used_bytes / (1024 * 1024),
+            storage_quota_mb
+        ))
+    } else {
+        None
+    }
+}
+
 impl UpstreamSourceResolver {
     pub fn new(content: Arc<Content>) -> Self {
         Self { content }
@@ -691,6 +767,15 @@ impl DownloadManager {
 
         // Player process writes a single atomic batch file into download_inbox so the main process picks up all tasks cleanly.
         if !worker_enabled {
+            {
+                let guard = self.inner.lock().unwrap();
+                let used = quota_usage_bytes(guard.tasks.values());
+                if let Some(err) =
+                    quota_exceeded_for_new(used, guard.settings.storage_quota_mb)
+                {
+                    return Err(err);
+                }
+            }
             let inbox = Self::inbox_dir(&data_dir);
             std::fs::create_dir_all(&inbox).map_err(|e| e.to_string())?;
             let fname = format!("{}_{}.json", Utc::now().timestamp_millis(), Uuid::new_v4().simple());
@@ -715,6 +800,10 @@ impl DownloadManager {
 
         {
             let mut guard = self.inner.lock().unwrap();
+            let used = quota_usage_bytes(guard.tasks.values());
+            if let Some(err) = quota_exceeded_for_new(used, guard.settings.storage_quota_mb) {
+                return Err(err);
+            }
             let mut existing_by_key: HashMap<(String, String), String> = HashMap::new();
             for id in &guard.order {
                 if let Some(t) = guard.tasks.get(id) {
@@ -1557,6 +1646,18 @@ impl DownloadManager {
             }
         })?;
         let total = probe.total_bytes;
+        {
+            let guard = self.inner.lock().unwrap();
+            let quota_mb = guard.settings.storage_quota_mb;
+            if quota_mb > 0 {
+                let used_others = quota_usage_bytes(
+                    guard.tasks.iter().filter(|(k, _)| k.as_str() != id).map(|(_, t)| t),
+                );
+                if let Some(err) = quota_error_if_exceeded(used_others, total, quota_mb) {
+                    return Err(err);
+                }
+            }
+        }
 
         if total == 0 || !probe.accept_ranges {
             self.download_single_stream(id, &media_url, &part_path, total, cancel_rx.clone())
@@ -2580,5 +2681,91 @@ mod tests {
 
         mgr.shutdown();
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+
+#[cfg(test)]
+mod quota_tests {
+    use super::*;
+
+    fn task(status: TaskStatus, total: u64, downloaded: u64, save_path: &str) -> DownloadTask {
+        let now = Utc::now();
+        DownloadTask {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            series_id: "1".into(),
+            series_title: "t".into(),
+            cover: String::new(),
+            vid: "v".into(),
+            episode_index: 1,
+            episode_title: String::new(),
+            definition: "1080p".into(),
+            total_bytes: total,
+            downloaded_bytes: downloaded,
+            speed_bytes_per_sec: 0,
+            chunks: Vec::new(),
+            status,
+            save_path: save_path.to_string(),
+            part_path: String::new(),
+            error: String::new(),
+            created_at: now,
+            updated_at: now,
+            etag: String::new(),
+            encrypted: false,
+            spade_a: String::new(),
+        }
+    }
+
+    #[test]
+    fn quota_limit_and_estimation() {
+        assert_eq!(quota_limit_bytes(0), 0);
+        assert_eq!(quota_limit_bytes(2), 2 * 1024 * 1024);
+        assert_eq!(
+            estimate_task_footprint(&task(TaskStatus::Canceled, 1000, 500, "")),
+            0
+        );
+        assert_eq!(
+            estimate_task_footprint(&task(TaskStatus::Downloading, 1000, 400, "")),
+            1000
+        );
+        assert_eq!(
+            estimate_task_footprint(&task(TaskStatus::Paused, 0, 400, "")),
+            400
+        );
+        assert_eq!(
+            estimate_task_footprint(&task(TaskStatus::Completed, 1000, 900, "")),
+            1000
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "lvguo_quota_file_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::write(&dir, vec![0u8; 4096]).unwrap();
+        let p = dir.to_string_lossy().to_string();
+        assert_eq!(
+            estimate_task_footprint(&task(TaskStatus::Completed, 1000, 900, &p)),
+            4096
+        );
+        let _ = std::fs::remove_file(&dir);
+    }
+
+    #[test]
+    fn quota_validation_rejects_over_limit() {
+        // 0 表示不限制
+        assert!(quota_error_if_exceeded(u64::MAX, 1, 0).is_none());
+        assert!(quota_exceeded_for_new(u64::MAX, 0).is_none());
+        let limit = quota_limit_bytes(1);
+        assert!(quota_error_if_exceeded(limit - 1, 1, 1).is_none());
+        let msg = quota_error_if_exceeded(limit, 1, 1).unwrap();
+        assert!(msg.contains("超出下载存储配额"), "unexpected: {msg}");
+        assert!(quota_exceeded_for_new(limit - 1, 1).is_none());
+        assert!(quota_exceeded_for_new(limit, 1).is_some());
+        let tasks = [
+            task(TaskStatus::Completed, 600 * 1024, 600 * 1024, ""),
+            task(TaskStatus::Downloading, 500 * 1024, 100 * 1024, ""),
+            task(TaskStatus::Canceled, 9999, 9999, ""),
+        ];
+        assert_eq!(quota_usage_bytes(tasks.iter()), 1100 * 1024);
+        assert!(quota_error_if_exceeded(quota_usage_bytes(tasks.iter()), 1, 1).is_some());
     }
 }

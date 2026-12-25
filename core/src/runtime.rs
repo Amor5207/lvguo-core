@@ -155,7 +155,11 @@ fn optimal_worker_threads(cfg: &CoreInitConfig) -> usize {
     let cpus = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(2);
-    let is_android = cfg!(target_os = "android") || cfg.low_memory || cfg.host_kind == "android-tv";
+    let low_memory_host = matches!(
+        cfg.host_kind.trim(),
+        "android-tv" | "android-car" | "android-phone" | "android-tablet"
+    );
+    let is_android = cfg!(target_os = "android") || cfg.low_memory || low_memory_host;
     if is_android {
         cpus.clamp(2, 4)
     } else {
@@ -163,8 +167,41 @@ fn optimal_worker_threads(cfg: &CoreInitConfig) -> usize {
     }
 }
 
+/// 依据初始化配置推导默认宿主能力（宿主未通过 `lvguo_start_http` 注入 caps JSON 时使用）。
+fn default_capabilities(cfg: &CoreInitConfig) -> HostCapabilities {
+    let host = cfg.host_kind.trim();
+    let low_memory = cfg.low_memory
+        || cfg!(target_os = "android")
+        || matches!(host, "android-tv" | "android-car");
+    let (form_factor, input_mode) = match host {
+        "pc" => ("desktop", "mouse_keyboard"),
+        "web" => ("web", "mouse_keyboard"),
+        "android-tv" => ("tv", "remote"),
+        "android-car" => ("car", "touch"),
+        "android-phone" => ("phone", "touch"),
+        "android-tablet" => ("tablet", "touch"),
+        _ => ("", ""),
+    };
+    let mut caps = HostCapabilities {
+        host_kind: cfg.host_kind.clone(),
+        form_factor: form_factor.to_string(),
+        input_mode: input_mode.to_string(),
+        low_memory,
+        core_version: CORE_VERSION.to_string(),
+        target: crate::config::current_target_id().to_string(),
+        core_update: true,
+        ..Default::default()
+    };
+    if host == "pc" {
+        caps.desktop = true;
+        caps.download = true;
+    }
+    caps
+}
+
 /// 初始化或复用核心单实例（支持 C-ABI 与 Android JNI）。
 pub fn init_core(cfg: CoreInitConfig) -> Result<Arc<AppCore>, String> {
+    crate::diagnostics::mark_started();
     let data_dir = if cfg.data_dir.trim().is_empty() {
         dirs::data_local_dir()
             .unwrap_or_else(std::env::temp_dir)
@@ -303,16 +340,7 @@ pub fn init_core(cfg: CoreInitConfig) -> Result<Arc<AppCore>, String> {
         None
     };
 
-    let mut caps = HostCapabilities {
-        core_version: CORE_VERSION.to_string(),
-        target: crate::config::current_target_id().to_string(),
-        core_update: true,
-        ..Default::default()
-    };
-    if cfg.host_kind == "pc" {
-        caps.desktop = true;
-        caps.download = true;
-    }
+    let caps = default_capabilities(&cfg);
 
     let core = Arc::new(AppCore {
         rt,
@@ -727,6 +755,13 @@ impl AppCore {
                 }))
             }
             "core.set_options" | "core.options.set" => self.act_set_options(&params),
+            "core.diagnostics" => {
+                let probe = pbool(&params, "probe");
+                Ok(crate::diagnostics::build_diagnostics(self, probe).await)
+            }
+            "core.selfcheck" => {
+                Ok(Box::pin(crate::diagnostics::run_selfcheck(self)).await)
+            }
 
             // ---------------- 账号与多账号管理（无强制登录门槛） ----------------
             "me" => self.act_me(vault, &slot_id, &acct).await,
@@ -734,10 +769,10 @@ impl AppCore {
             "accounts.switch" => self.act_accounts_switch(vault, &params).await,
             "accounts.remove" => self.act_accounts_remove(vault, &params).await,
             "login.qr.start" => self.act_qr_start(sid).await,
-            "login.qr.poll" => self.act_qr_poll(vault, sid, &params).await,
+            "login.qr.poll" => self.act_qr_poll(vault, sid, &slot_id, &params).await,
             "login.phone.send" => self.act_phone_send(sid, &params).await,
-            "login.phone.login" => self.act_phone_login(vault, sid, &params).await,
-            "login.phone.verify" => self.act_phone_verify(vault, sid, &params).await,
+            "login.phone.login" => self.act_phone_login(vault, sid, &slot_id, &params).await,
+            "login.phone.verify" => self.act_phone_verify(vault, sid, &slot_id, &params).await,
             "logout" => self.act_logout(vault, &slot_id, &acct).await,
 
             // ---------------- 内容浏览、解析与弹幕 ----------------
@@ -798,6 +833,10 @@ impl AppCore {
             "download.merge" | "downloads.merge" => self.act_download_merge(&params).await,
             "download.merge.status" | "downloads.merge.status" => self.act_download_merge_status(&params),
 
+            // ---------------- 本地媒体预热与状态查询 ----------------
+            "media.prefetch" => self.act_media_prefetch(&params),
+            "media.prefetch.status" => self.act_media_prefetch_status(&params).await,
+
             // ---------------- 单文件 Core 自更新插槽 ----------------
             "core.update.status" => {
                 let mut st = self.updater.status();
@@ -845,8 +884,12 @@ impl AppCore {
             "app.update.download" => {
                 let url = pstr(&params, "url");
                 let asset_name = pstr(&params, "assetName");
-                self.updater.download_app_installer(&url, &asset_name).await
+                let sha256 = pstr(&params, "sha256");
+                self.updater
+                    .download_app_installer_with_sha256(&url, &asset_name, &sha256)
+                    .await
             }
+            "app.update.status" => Ok(serde_json::to_value(self.updater.app_update_status()).unwrap()),
 
             _ => match Box::pin(self.dispatch_extended(&acct, action, &params)).await {
                 Some(res) => res,
@@ -1024,33 +1067,56 @@ impl AppCore {
         }))
     }
 
+    /// 登录提交成功后：合并游客本地收藏/预约到目标账号待上传队列，
+    /// 刷新待上传进度，并尝试把本地收藏/预约合并上传（失败静默保留本地待后续重试）。
+    async fn post_login_commit(
+        &self,
+        vault: &Arc<AccountVault>,
+        prev_slot: &str,
+        acct: &Arc<Account>,
+    ) {
+        if prev_slot == GUEST_ACCOUNT_ID {
+            let guest = vault.guest_account();
+            acct.import_local_extras_from(&guest);
+        }
+        acct.flush_dirty_progress().await;
+        acct.upload_pending_local_extras().await;
+    }
+
     async fn act_qr_poll(
         &self,
         vault: &Arc<AccountVault>,
         owner: &str,
+        prev_slot: &str,
         params: &Value,
     ) -> Result<Value, String> {
         let token = pstr(params, "token");
         let add_account = params["addAccount"].as_bool().unwrap_or(false);
-        let mut map = self.qr_sessions.lock().await;
-        // 只允许轮询本会话自己发起的二维码；不带 token 时也只找本会话的
-        let key = if token.is_empty() {
-            map.iter()
-                .find(|(_, (o, _))| o == owner)
-                .map(|(k, _)| k.clone())
-        } else {
-            match map.get(&token) {
-                Some((o, _)) if o == owner => Some(token),
-                _ => None,
+        let (state, jar) = {
+            let mut map = self.qr_sessions.lock().await;
+            // 只允许轮询本会话自己发起的二维码；不带 token 时也只找本会话的
+            let key = if token.is_empty() {
+                map.iter()
+                    .find(|(_, (o, _))| o == owner)
+                    .map(|(k, _)| k.clone())
+            } else {
+                match map.get(&token) {
+                    Some((o, _)) if o == owner => Some(token),
+                    _ => None,
+                }
+            };
+            let Some(key) = key else {
+                return Ok(json!({ "state": "expired" }));
+            };
+            let Some((_, sess)) = map.get_mut(&key) else {
+                return Ok(json!({ "state": "expired" }));
+            };
+            let out = sess.poll().await?;
+            if out.0 == "confirmed" {
+                map.retain(|_, (o, _)| o != owner);
             }
+            out
         };
-        let Some(key) = key else {
-            return Ok(json!({ "state": "expired" }));
-        };
-        let Some((_, sess)) = map.get_mut(&key) else {
-            return Ok(json!({ "state": "expired" }));
-        };
-        let (state, jar) = sess.poll().await?;
         let mut account_id = String::new();
         if state == "confirmed" {
             if let Some(cookies) = jar {
@@ -1059,10 +1125,9 @@ impl AppCore {
                     sid_new = vault.sync_profile(&sid_new, &profile);
                 }
                 let final_acct = vault.account_by_id(&sid_new).unwrap_or(acct);
-                final_acct.flush_dirty_progress().await;
+                self.post_login_commit(vault, prev_slot, &final_acct).await;
                 account_id = sid_new;
             }
-            map.retain(|_, (o, _)| o != owner);
         }
         Ok(json!({ "state": state, "accountId": account_id }))
     }
@@ -1101,6 +1166,7 @@ impl AppCore {
         &self,
         vault: &Arc<AccountVault>,
         owner: &str,
+        prev_slot: &str,
         params: &Value,
     ) -> Result<Value, String> {
         let sid = pstr(params, "sessionId");
@@ -1114,13 +1180,14 @@ impl AppCore {
             };
             sess.login(&code).await?
         };
-        self.finish_phone_outcome(vault, &sid, add_account, outcome).await
+        self.finish_phone_outcome(vault, &sid, prev_slot, add_account, outcome).await
     }
 
     async fn act_phone_verify(
         &self,
         vault: &Arc<AccountVault>,
         owner: &str,
+        prev_slot: &str,
         params: &Value,
     ) -> Result<Value, String> {
         let sid = pstr(params, "sessionId");
@@ -1133,13 +1200,14 @@ impl AppCore {
             };
             sess.verify_mfa().await?
         };
-        self.finish_phone_outcome(vault, &sid, add_account, outcome).await
+        self.finish_phone_outcome(vault, &sid, prev_slot, add_account, outcome).await
     }
 
     async fn finish_phone_outcome(
         &self,
         vault: &Arc<AccountVault>,
         sid: &str,
+        prev_slot: &str,
         add_account: bool,
         outcome: PhoneLoginOutcome,
     ) -> Result<Value, String> {
@@ -1151,7 +1219,7 @@ impl AppCore {
                     slot_id = vault.sync_profile(&slot_id, &profile);
                 }
                 let final_acct = vault.account_by_id(&slot_id).unwrap_or(acct);
-                final_acct.flush_dirty_progress().await;
+                self.post_login_commit(vault, prev_slot, &final_acct).await;
                 self.phone_sessions.lock().await.remove(sid);
                 Ok(json!({ "status": "ok", "accountId": slot_id }))
             }
@@ -1317,7 +1385,12 @@ impl AppCore {
     async fn act_search(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
         let q = pstr(params, "q");
         let page = params["page"].as_i64().unwrap_or(1) as i32;
-        let res = self.content.search(acct, &q, page).await?;
+        let content_type = pstr(params, "contentType");
+        let res = self
+            .content
+            .search_with_type(acct, &q, page, &content_type)
+            .await
+            .map_err(|e| crate::upstream::content::annotate_upstream_error(&e))?;
         Ok(serde_json::to_value(res).unwrap())
     }
 
@@ -1831,10 +1904,16 @@ impl AppCore {
             if acct.user.logged_in() {
                 let (favs_res, hist_res) =
                     tokio::join!(acct.favorites(), acct.cloud_history(200));
+                let local_favs = acct.local_favorites();
                 if let Ok(favs) = favs_res {
                     if favs.iter().any(|f| f.series_id == id) {
                         out["favorite"] = json!(true);
                     }
+                }
+                if out.get("favorite").is_none()
+                    && local_favs.iter().any(|f| f.series_id == id)
+                {
+                    out["favorite"] = json!(true);
                 }
                 if let Ok(hist) = hist_res {
                     if let Some(p) = hist.into_iter().find(|h| h.series_id == id) {
@@ -1846,24 +1925,45 @@ impl AppCore {
                         acct.reservations(false),
                         acct.reservations(true)
                     );
-                    let found = r0
+                    let mut found = r0
                         .ok()
                         .and_then(|v| v.into_iter().find(|r| r.series_id == id))
                         .or_else(|| {
                             r1.ok()
                                 .and_then(|v| v.into_iter().find(|r| r.series_id == id))
                         });
+                    if found.is_none() {
+                        found = acct
+                            .local_reservations(None)
+                            .into_iter()
+                            .find(|r| r.series_id == id);
+                    }
                     if let Some(rv) = found {
                         out["reserved"] = json!(true);
                         out["reservation"] = serde_json::to_value(rv).unwrap();
                     }
                 }
-            } else if let Some(p) = acct
-                .local_history(200)
-                .into_iter()
-                .find(|h| h.series_id == id)
-            {
-                out["progress"] = serde_json::to_value(p).unwrap();
+            } else {
+                if let Some(p) = acct
+                    .local_history(200)
+                    .into_iter()
+                    .find(|h| h.series_id == id)
+                {
+                    out["progress"] = serde_json::to_value(p).unwrap();
+                }
+                if acct.local_favorites().iter().any(|f| f.series_id == id) {
+                    out["favorite"] = json!(true);
+                }
+                if detail.episodes.is_empty() {
+                    if let Some(rv) = acct
+                        .local_reservations(None)
+                        .into_iter()
+                        .find(|r| r.series_id == id)
+                    {
+                        out["reserved"] = json!(true);
+                        out["reservation"] = serde_json::to_value(rv).unwrap();
+                    }
+                }
             }
         }
         Ok(out)
@@ -2591,38 +2691,100 @@ impl AppCore {
 
     async fn act_favorites_list(&self, acct: &Arc<Account>) -> Result<Value, String> {
         if !acct.user.logged_in() {
-            return Ok(json!({ "items": [] }));
+            let items = acct.local_favorites();
+            let pending = items.len();
+            return Ok(json!({ "items": items, "local": true, "pendingLocal": pending }));
         }
-        let items = acct.favorites().await?;
-        Ok(json!({ "items": items }))
+        let mut items = acct.favorites().await?;
+        let pending = acct.local_favorites();
+        let pending_count = pending.len();
+        for lf in pending {
+            if let Some(cur) = items.iter_mut().find(|f| f.series_id == lf.series_id) {
+                if cur.title.is_empty() && !lf.title.is_empty() {
+                    cur.title = lf.title;
+                }
+                if cur.cover.is_empty() && !lf.cover.is_empty() {
+                    cur.cover = lf.cover;
+                }
+            } else {
+                items.push(lf);
+            }
+        }
+        items.sort_by_key(|a| std::cmp::Reverse(a.time));
+        Ok(json!({ "items": items, "local": false, "pendingLocal": pending_count }))
     }
 
     async fn act_favorite_set(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
-        if !acct.user.logged_in() {
-            return Err("请先登录后再收藏".into());
-        }
         let series_id = pstr(params, "seriesId");
         let add = params["add"].as_bool().unwrap_or(true);
+        if !acct.user.logged_in() {
+            let title = {
+                let t = pstr(params, "title");
+                if t.is_empty() { pstr(params, "seriesTitle") } else { t }
+            };
+            let cover = {
+                let c = pstr(params, "cover");
+                if c.is_empty() { pstr(params, "seriesCover") } else { c }
+            };
+            acct.set_local_favorite(&series_id, add, &title, &cover)?;
+            return Ok(json!({ "ok": true, "local": true, "favorite": add }));
+        }
         acct.set_favorite(&series_id, add).await?;
+        acct.remove_local_favorite(&series_id);
         Ok(json!({ "ok": true }))
     }
 
     async fn act_reservations_list(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        let online_filter = params.get("online").and_then(|v| v.as_bool());
         if !acct.user.logged_in() {
-            return Ok(json!({ "items": [] }));
+            let items = acct.local_reservations(online_filter);
+            let pending = items.len();
+            return Ok(json!({ "items": items, "local": true, "pendingLocal": pending }));
         }
-        let online = params["online"].as_bool().unwrap_or(false);
-        let items = acct.reservations(online).await?;
-        Ok(json!({ "items": items }))
+        let online = online_filter.unwrap_or(false);
+        let mut items = acct.reservations(online).await?;
+        let pending = acct.local_reservations(Some(online));
+        let pending_count = pending.len();
+        for lr in pending {
+            if let Some(cur) = items.iter_mut().find(|r| r.series_id == lr.series_id) {
+                if cur.title.is_empty() && !lr.title.is_empty() {
+                    cur.title = lr.title;
+                }
+                if cur.cover.is_empty() && !lr.cover.is_empty() {
+                    cur.cover = lr.cover;
+                }
+            } else {
+                items.push(lr);
+            }
+        }
+        Ok(json!({ "items": items, "local": false, "pendingLocal": pending_count }))
     }
 
     async fn act_reservation_set(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
-        if !acct.user.logged_in() {
-            return Err("请先登录后再预约".into());
-        }
         let series_id = pstr(params, "seriesId");
         let add = params["add"].as_bool().unwrap_or(true);
+        if !acct.user.logged_in() {
+            let rv = crate::upstream::account::Reservation {
+                series_id: series_id.clone(),
+                title: {
+                    let t = pstr(params, "title");
+                    if t.is_empty() { pstr(params, "seriesTitle") } else { t }
+                },
+                cover: {
+                    let c = pstr(params, "cover");
+                    if c.is_empty() { pstr(params, "seriesCover") } else { c }
+                },
+                online: params["online"].as_bool().unwrap_or(false),
+                desc: pstr(params, "desc"),
+                episode_count: params["episodeCount"].as_i64().unwrap_or(0) as i32,
+                publish_text: pstr(params, "publishText"),
+                time: params["time"].as_i64().unwrap_or(0),
+            };
+            acct.set_local_reservation(rv, add)?;
+            return Ok(json!({ "ok": true, "local": true, "reserved": add }));
+        }
         acct.set_reservation(&series_id, add).await?;
+        acct.remove_local_reservation(&series_id);
         Ok(json!({ "ok": true }))
     }
 
@@ -2698,6 +2860,40 @@ impl AppCore {
             other => return Err(format!("不支持的下载操作: {other}")),
         }
         Ok(json!({ "items": self.downloader.list_slim() }))
+    }
+
+    fn act_media_prefetch(&self, params: &Value) -> Result<Value, String> {
+        let Some(ref ms) = self.media_server else {
+            return Ok(json!({ "accepted": 0, "items": [], "enabled": false }));
+        };
+        let items = parse_prefetch_items(params);
+        let mut out = Vec::with_capacity(items.len());
+        for (vid, q) in &items {
+            ms.prefetch(vid.clone(), q.clone(), self.rt.handle());
+            out.push(json!({ "vid": vid, "q": q }));
+        }
+        Ok(json!({
+            "accepted": out.len(),
+            "items": out,
+            "enabled": true,
+        }))
+    }
+
+    async fn act_media_prefetch_status(&self, params: &Value) -> Result<Value, String> {
+        let vid = pstr(params, "vid");
+        let q = normalize_prefetch_quality(&pstr(params, "q"));
+        if vid.is_empty() {
+            return Err("缺少视频编号".into());
+        }
+        let ready = match &self.media_server {
+            Some(ms) => ms.has_meta(&vid, &q).await,
+            None => false,
+        };
+        Ok(json!({
+            "vid": vid,
+            "q": q,
+            "ready": ready,
+        }))
     }
 
     fn act_download_settings_set(&self, params: &Value) -> Result<Value, String> {
@@ -2829,6 +3025,50 @@ fn pstr(v: &Value, key: &str) -> String {
         .to_string()
 }
 
+/// 预热清晰度归一化：空值走默认 `1080p`。
+pub fn normalize_prefetch_quality(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        "1080p".to_string()
+    } else {
+        t.to_string()
+    }
+}
+
+/// 解析 `media.prefetch` 参数：支持 `items:[{vid,q}]` 批量或单个 `{vid,q}`；
+/// 过滤空 vid 并对相同 `(vid,q)` 去重，q 为空时使用默认档 `1080p`。
+pub fn parse_prefetch_items(params: &Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut push = |vid: &str, q: &str| {
+        let vid = vid.trim();
+        if vid.is_empty() {
+            return;
+        }
+        let q = normalize_prefetch_quality(q);
+        let key = (vid.to_string(), q);
+        if seen.insert(key.clone()) {
+            out.push(key);
+        }
+    };
+    if let Some(arr) = params.get("items").and_then(|v| v.as_array()) {
+        for it in arr {
+            let vid = it
+                .get("vid")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let q = it.get("q").and_then(|v| v.as_str()).unwrap_or("");
+            push(vid, q);
+        }
+    } else {
+        let vid = pstr(params, "vid");
+        let q = pstr(params, "q");
+        push(&vid, &q);
+    }
+    out
+}
+
 fn pbool(v: &Value, key: &str) -> bool {
     opt_bool(v, key).unwrap_or(false)
 }
@@ -2952,5 +3192,86 @@ mod review_page_tests {
         assert_eq!(review_page_params(&json!({ "offset": "30", "count": "0" })), (30, 20));
         assert_eq!(review_page_params(&json!({ "offset": "-5", "count": "99" })), (0, 30));
         assert_eq!(review_page_params(&json!({})), (0, 20));
+    }
+}
+
+#[cfg(test)]
+mod runtime_capability_tests {
+    use super::*;
+
+    #[test]
+    fn default_capabilities_maps_host_kind_and_low_memory() {
+        let cfg: CoreInitConfig = serde_json::from_str(r#"{"hostKind":"pc"}"#).unwrap();
+        let caps = default_capabilities(&cfg);
+        assert_eq!(caps.host_kind, "pc");
+        assert_eq!(caps.form_factor, "desktop");
+        assert_eq!(caps.input_mode, "mouse_keyboard");
+        assert!(caps.desktop);
+        assert!(caps.download);
+        assert_eq!(caps.low_memory, cfg!(target_os = "android"));
+
+        let car: CoreInitConfig = serde_json::from_str(r#"{"hostKind":"android-car"}"#).unwrap();
+        let caps = default_capabilities(&car);
+        assert_eq!(caps.host_kind, "android-car");
+        assert_eq!(caps.form_factor, "car");
+        assert_eq!(caps.input_mode, "touch");
+        assert!(caps.low_memory);
+        assert!(!caps.desktop);
+
+        let tv: CoreInitConfig = serde_json::from_str(r#"{"hostKind":"android-tv"}"#).unwrap();
+        let caps = default_capabilities(&tv);
+        assert_eq!(caps.form_factor, "tv");
+        assert_eq!(caps.input_mode, "remote");
+        assert!(caps.low_memory);
+
+        let phone: CoreInitConfig = serde_json::from_str(r#"{"hostKind":"custom"}"#).unwrap();
+        let caps = default_capabilities(&phone);
+        assert_eq!(caps.host_kind, "custom");
+        assert_eq!(caps.form_factor, "");
+        assert!(!caps.desktop && !caps.download);
+        assert_eq!(caps.low_memory, cfg!(target_os = "android"));
+    }
+
+    #[test]
+    fn android_car_and_tv_use_low_memory_worker_profile() {
+        for host in ["android-tv", "android-car", "android-phone", "android-tablet"] {
+            let cfg: CoreInitConfig =
+                serde_json::from_str(&format!(r#"{{"hostKind":"{host}"}}"#)).unwrap();
+            let n = optimal_worker_threads(&cfg);
+            assert!((2..=4).contains(&n), "{host} workers {n} should clamp to 2..=4");
+        }
+        let cfg: CoreInitConfig = serde_json::from_str(r#"{"hostKind":"pc","lowMemory":true}"#).unwrap();
+        assert!((2..=4).contains(&optimal_worker_threads(&cfg)));
+        let pc: CoreInitConfig = serde_json::from_str(r#"{"hostKind":"pc"}"#).unwrap();
+        assert!((2..=8).contains(&optimal_worker_threads(&pc)));
+    }
+
+    #[test]
+    fn prefetch_params_support_batch_and_single_with_default_quality() {
+        let single = json!({"vid": "8801", "q": ""});
+        assert_eq!(
+            parse_prefetch_items(&single),
+            vec![("8801".to_string(), "1080p".to_string())]
+        );
+        let batch = json!({
+            "items": [
+                {"vid": "8801", "q": ""},
+                {"vid": "8802", "q": "720p"},
+                {"vid": "8801", "q": "1080p"},
+                {"vid": "  ", "q": "1080p"},
+                {"vid": "8803"}
+            ]
+        });
+        assert_eq!(
+            parse_prefetch_items(&batch),
+            vec![
+                ("8801".to_string(), "1080p".to_string()),
+                ("8802".to_string(), "720p".to_string()),
+                ("8803".to_string(), "1080p".to_string()),
+            ]
+        );
+        assert!(parse_prefetch_items(&json!({})).is_empty());
+        assert_eq!(normalize_prefetch_quality(" "), "1080p");
+        assert_eq!(normalize_prefetch_quality(" 720p "), "720p");
     }
 }
