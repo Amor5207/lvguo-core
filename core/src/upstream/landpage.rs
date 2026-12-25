@@ -174,8 +174,7 @@ fn normalize_options_data(data: &Value) -> Result<Value, String> {
         let idx = match groups.iter().position(|g| g.key == key) {
             Some(i) => i,
             None => {
-                let mut options = Vec::new();
-                options.push(("".to_string(), "全部".to_string()));
+                let options = vec![("".to_string(), "全部".to_string())];
                 groups.push(GroupAcc {
                     key: key.to_string(),
                     options,
