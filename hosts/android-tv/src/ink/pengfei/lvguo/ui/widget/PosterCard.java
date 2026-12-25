@@ -263,17 +263,40 @@ public class PosterCard extends LinearLayout implements HScrollRow.Visible {
         onActiveChanged(false);super.onDetachedFromWindow();
     }
 
-    // ------------------------------------------------------------ 封面上的操作蒙层（移除单条历史 / 取消收藏）
+    // ------------------------------------------------------------ 封面上的操作蒙层
 
     private static PosterCard sMasked;
     private FrameLayout mMask;
 
+    /** 蒙层动作：由页面决定文案、图标和是否危险操作。 */
+    public static final class Action {
+        final String label;
+        final int icon, fill, ink;
+        final Runnable action;
+
+        private Action(String label, int icon, int fill, int ink, Runnable action) {
+            this.label = label == null ? "" : label;
+            this.icon = icon;
+            this.fill = fill;
+            this.ink = ink;
+            this.action = action;
+        }
+    }
+
+    public static Action action(String label, int icon, Runnable action) {
+        return new Action(label, icon, 0xFFFFFFFF, 0xFF111111, action);
+    }
+
+    public static Action dangerAction(String label, int icon, Runnable action) {
+        return new Action(label, icon, 0xFFFF453A, 0xFFFFFFFF, action);
+    }
+
     /**
-     * 在封面上盖一层蒙层，竖排两个按钮「移除」「返回」，焦点先落在「移除」。
-     * 聚焦的按钮是实心（移除=红底白字，返回=白底黑字），没聚焦的只是半透明描边，一眼看出选中的是哪个。
-     * 上下键在两个按钮间切换；左右键 / 菜单键 / 返回键 = 取消。
+     * 在封面上盖一层蒙层，按传入顺序竖排按钮，焦点先落在第一个动作。
+     * 聚焦的按钮是实心，未聚焦只是半透明描边；上下键切换；左右键 / 菜单键 / 返回键取消。
      */
-    public void showAction(String label, Runnable action) {
+    private void showActions(Action... actions) {
+        if (actions == null || actions.length == 0) return;
         if (sMasked != null && sMasked != this) sMasked.hideAction(false);
         Context c = getContext();
         if (mMask == null) {
@@ -285,38 +308,61 @@ public class PosterCard extends LinearLayout implements HScrollRow.Visible {
         LinearLayout col = new LinearLayout(c);
         col.setOrientation(VERTICAL);
         col.setGravity(Gravity.CENTER);
-        final View remove = maskButton(c, label, ink.pengfei.lvguo.ui.IconView.TRASH, 0xFFFF453A, 0xFFFFFFFF);
-        final View back = maskButton(c, "返回", ink.pengfei.lvguo.ui.IconView.BACK, 0xFFFFFFFF, 0xFF111111);
         int bw = Math.min(mW - Ui.dp(c, 20), Ui.dp(c, 96));
-        col.addView(remove, new LayoutParams(bw, Ui.dp(c, 38)));
-        LayoutParams bl = new LayoutParams(bw, Ui.dp(c, 38)); bl.topMargin = Ui.dp(c, 12);
-        col.addView(back, bl);
+        final View[] buttons = new View[actions.length];
+        for (int i = 0; i < actions.length; i++) {
+            Action item = actions[i];
+            View button = maskButton(c, item.label, item.icon, item.fill, item.ink);
+            LayoutParams lp = new LayoutParams(bw, Ui.dp(c, 38));
+            if (i > 0) lp.topMargin = Ui.dp(c, 12);
+            col.addView(button, lp);
+            buttons[i] = button;
+        }
         mMask.addView(col, new FrameLayout.LayoutParams(-1, -1));
         mMask.setVisibility(VISIBLE);
-        mMask.setAlpha(0f); mMask.animate().alpha(1f).setDuration(140).start();
-        remove.setOnClickListener(v -> { hideAction(false); requestFocus(); action.run(); });
-        back.setOnClickListener(v -> hideAction(true));
-        remove.setId(View.generateViewId()); back.setId(View.generateViewId());
-        remove.setNextFocusDownId(back.getId()); remove.setNextFocusUpId(remove.getId());
-        back.setNextFocusUpId(remove.getId()); back.setNextFocusDownId(back.getId());
+        mMask.setAlpha(0f);
+        mMask.animate().alpha(1f).setDuration(140).start();
+        for (int i = 0; i < buttons.length; i++) {
+            final View button = buttons[i];
+            final Action item = actions[i];
+            button.setId(View.generateViewId());
+            button.setOnClickListener(v -> {
+                hideAction(false);
+                requestFocus();
+                if (item.action != null) item.action.run();
+            });
+        }
+        for (int i = 0; i < buttons.length; i++) {
+            View button = buttons[i];
+            button.setNextFocusUpId(i == 0 ? button.getId() : buttons[i - 1].getId());
+            button.setNextFocusDownId(i == buttons.length - 1 ? button.getId() : buttons[i + 1].getId());
+        }
         android.view.View.OnKeyListener keys = (v, code, e) -> {
             if (e.getAction() != android.view.KeyEvent.ACTION_DOWN) return false;
             switch (code) {
-                case android.view.KeyEvent.KEYCODE_DPAD_LEFT: case android.view.KeyEvent.KEYCODE_DPAD_RIGHT:
+                case android.view.KeyEvent.KEYCODE_DPAD_LEFT:
+                case android.view.KeyEvent.KEYCODE_DPAD_RIGHT:
                 case android.view.KeyEvent.KEYCODE_MENU:
-                    hideAction(true); return true;
+                    hideAction(true);
+                    return true;
             }
             return false;
         };
-        remove.setOnKeyListener(keys); back.setOnKeyListener(keys);
-        // 焦点离开两个按钮（比如被别的界面抢走）就收起蒙层
+        // 焦点离开按钮（比如被别的界面抢走）就收起蒙层
         android.view.View.OnFocusChangeListener lost = (v, has) -> {
             if (has) return;
-            post(() -> { if (mMask != null && mMask.getVisibility() == VISIBLE && !remove.hasFocus() && !back.hasFocus()) hideAction(false); });
+            post(() -> {
+                if (mMask == null || mMask.getVisibility() != VISIBLE) return;
+                for (View button : buttons) if (button.hasFocus()) return;
+                hideAction(false);
+            });
         };
-        chainFocus(remove, lost); chainFocus(back, lost);
+        for (View button : buttons) {
+            button.setOnKeyListener(keys);
+            chainFocus(button, lost);
+        }
         sMasked = this;
-        remove.requestFocus();
+        buttons[0].requestFocus();
     }
 
     private static void chainFocus(View v, android.view.View.OnFocusChangeListener extra) {
@@ -364,11 +410,14 @@ public class PosterCard extends LinearLayout implements HScrollRow.Visible {
         return true;
     }
 
-    /** 历史 / 收藏卡片：长按确定或菜单键弹出「移除」蒙层。 */
-    public void enableRemove(String label, Runnable remove) {
-        setOnLongClickListener(v -> { showAction(label, remove); return true; });
+    /** 卡片：长按确定或菜单键弹出指定操作蒙层。 */
+    public void enableActions(Action... actions) {
+        if (actions == null || actions.length == 0) return;
+        final Action[] items = actions;
+        Runnable open = () -> showActions(items);
+        setOnLongClickListener(v -> { open.run(); return true; });
         setOnKeyListener((v, code, e) -> {
-            if (code == android.view.KeyEvent.KEYCODE_MENU && e.getAction() == android.view.KeyEvent.ACTION_DOWN) { showAction(label, remove); return true; }
+            if (code == android.view.KeyEvent.KEYCODE_MENU && e.getAction() == android.view.KeyEvent.ACTION_DOWN) { open.run(); return true; }
             return false;
         });
     }

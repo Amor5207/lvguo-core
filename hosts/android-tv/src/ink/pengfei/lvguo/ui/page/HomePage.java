@@ -1,6 +1,5 @@
 package ink.pengfei.lvguo.ui.page;
 
-import android.content.Intent;
 import android.view.*;
 import android.widget.*;
 import ink.pengfei.lvguo.App;
@@ -167,6 +166,7 @@ public class HomePage extends Page {
         grid.setOnBindCard((card, s) -> {
             card.setOnHighlighted(() -> ink.pengfei.lvguo.media.PlaybackWarmup.schedule(s.seriesId));
             card.setOnFocused(() -> { billboardFromUser = true; showInfo(s, rankLine(s)); snapTo(card); });
+            CardActions.playAndReview(host, card, s);
         });
         column.addView(grid, Ui.lp(-1, -2));
         status = Ui.text(ctx, "", 13, Ui.TEXT_3, false);
@@ -286,8 +286,11 @@ public class HomePage extends Page {
     }
 
     private void addMoreTile(HScrollRow row, String title, ink.pengfei.lvguo.ui.page.ListPage.Source all, List<Series> items, int remaining, ink.pengfei.lvguo.ui.page.ListPage.Binder binder) {
-        ink.pengfei.lvguo.ui.widget.MoreTile tile = new ink.pengfei.lvguo.ui.widget.MoreTile(ctx, Ui.CARD_W, Ui.CARD_H, coversAfter(items, SHELF_MAX), remaining,
-                () -> host.openList(new ink.pengfei.lvguo.ui.page.ListPage(title, all, binder)));
+        addMoreTile(row, title, items, remaining, () -> host.openList(new ListPage(title, all, binder)));
+    }
+
+    private void addMoreTile(HScrollRow row, String title, List<Series> items, int remaining, Runnable open) {
+        ink.pengfei.lvguo.ui.widget.MoreTile tile = new ink.pengfei.lvguo.ui.widget.MoreTile(ctx, Ui.CARD_W, Ui.CARD_H, coversAfter(items, SHELF_MAX), remaining, open);
         tile.setOnFocusChangeListener(chain(tile.getOnFocusChangeListener(), (v, has) -> { if (has) snapTo(v); }));
         row.add(tile);
     }
@@ -492,14 +495,12 @@ public class HomePage extends Page {
         if (cached != null) for (Series s : cached) catalog.put(s.seriesId, s);
         final List<Store.Item> visibleItems = new ArrayList<>();
         final List<Series> unfinished = new ArrayList<>();
-        final Map<String, Store.Item> unfinishedById = new HashMap<>();
         final java.util.Set<String> completedIds = Store.completedIds();
         StringBuilder sig = new StringBuilder();
         for (final Store.Item item : history) {
             // 已经整部看完的不再出现在「继续观看」（看到最后一集，或标记过已看完）
             if (completedIds.contains(item.seriesId) || Store.isCompleted(item)) continue;
             unfinished.add(seriesOf(item));
-            unfinishedById.put(item.seriesId, item);
             if (visibleItems.size() < SHELF_MAX) {
                 visibleItems.add(item);
                 String prog = MePage.progress(item);
@@ -523,51 +524,34 @@ public class HomePage extends Page {
             Series known = catalog.get(item.seriesId);
             s.seriesId = item.seriesId; s.title = item.title;
             s.cover = Store.bestCover(item.seriesId, item.cover);
+            s.firstVid = item.vid;
             if (known != null) { s.intro = known.intro; s.episodeCount = known.episodeCount; s.playCount = known.playCount; s.category = known.category; }
             PosterCard card = new PosterCard(ctx, s, Ui.CARD_W, Ui.CARD_H);
             String prog = MePage.progress(item);
             if (prog != null) card.setBadge(prog);   // 进度压在封面右下角，标题下不再放文字
             card.setOnFocused(() -> { billboardFromUser = true; showInfo(s, item.lastEpisode > 0 ? "继续观看 · 第 " + item.lastEpisode + " 集" : "继续观看"); snapTo(card); });
             card.setOnHighlighted(() -> ink.pengfei.lvguo.media.PlaybackWarmup.schedule(s.seriesId));
-            card.setOnClickListener(v -> {
-                Intent intent = new Intent(host, ink.pengfei.lvguo.PlayerActivity.class);
-                intent.putExtra("series_id", item.seriesId); intent.putExtra("title", item.title);
-                intent.putExtra("cover", s.cover); intent.putExtra("index", item.episodeIndex);
-                if (item.vid != null && !item.vid.isEmpty()) {
-                    intent.putExtra(ink.pengfei.lvguo.PlayerActivity.EXTRA_VID, item.vid);
-                    intent.putExtra(ink.pengfei.lvguo.PlayerActivity.EXTRA_EPISODE_NO, item.lastEpisode);
-                }
-                int pos = item.positionMs;
-                if (item.durationMs > 0 && pos >= item.durationMs - 1500) pos = 0;
-                intent.putExtra("position_ms", pos);
-                if (host instanceof ink.pengfei.lvguo.PlaybackHostActivity) ((ink.pengfei.lvguo.PlaybackHostActivity) host).releaseForExternalPlayback();
-                host.startActivity(intent);
-            });
+            card.setOnClickListener(v -> host.playSeries(s));
             if (n == 1) card.setNextFocusLeftId(navId);
+            card.enableActions(
+                    PosterCard.action("详情", IconView.INFO, () -> host.openDetail(s)),
+                    PosterCard.dangerAction("移除", IconView.TRASH, () -> removeContinueAndRefocus(item.seriesId, card)));
             resumeRow.add(card);
         }
-        final ink.pengfei.lvguo.ui.page.ListPage.Source allResumeSource =
-                c -> new ink.pengfei.lvguo.ui.page.ListPage.Chunk(unfinished, unfinished.size(), false);
-        final ink.pengfei.lvguo.ui.page.ListPage.Binder resumeBinder = (card, s) -> {
-            Store.Item item = unfinishedById.get(s.seriesId);
-            if (item != null) {
-                String badge = MePage.progress(item);
-                if (badge != null) card.setBadge(badge);
-            }
-        };
         if (resumeAllBtn != null) {
             if (unfinished.size() > 1) {
                 resumeAllBtn.setText("查看全部 (" + unfinished.size() + ") ›");
-                resumeAllBtn.setOnClickListener(v -> host.openList(
-                        new ink.pengfei.lvguo.ui.page.ListPage("继续观看", allResumeSource, resumeBinder)));
+                resumeAllBtn.setOnClickListener(v -> openContinueAll(unfinished));
                 resumeAllBtn.setVisibility(View.VISIBLE);
             } else {
                 resumeAllBtn.setOnClickListener(null);
                 resumeAllBtn.setVisibility(View.GONE);
             }
         }
-        if (unfinished.size() > SHELF_MAX) addMoreTile(resumeRow, "继续观看",
-                allResumeSource, unfinished, unfinished.size() - SHELF_MAX, resumeBinder);
+        if (unfinished.size() > SHELF_MAX) {
+            addMoreTile(resumeRow, "继续观看", unfinished, unfinished.size() - SHELF_MAX,
+                    () -> openContinueAll(unfinished));
+        }
         boolean show = resumeRow.size() > 0;
         resumeSection.setVisibility(show ? View.VISIBLE : View.GONE);
         if (show && topChanged) {
@@ -591,6 +575,40 @@ public class HomePage extends Page {
 
     private static Series seriesOf(Store.Item it) {
         Series s = new Series(); s.seriesId = it.seriesId; s.title = it.title; s.cover = Store.bestCover(it.seriesId, it.cover); s.firstVid = it.vid; s.episodeCount = it.episodeCount; return s;
+    }
+
+    /** 首页“全部继续观看”页：卡片支持播放 / 移除。 */
+    private void openContinueAll(List<Series> items) {
+        final ListPage[] page = new ListPage[1];
+        page[0] = ListPage.of("继续观看", new ArrayList<>(items), (card, s) -> {
+            Store.Item item = Store.watched(s.seriesId);
+            if (item != null) {
+                String badge = MePage.progress(item);
+                if (badge != null) card.setBadge(badge);
+            }
+            card.enableActions(
+                    PosterCard.action("播放", IconView.PLAY, () -> host.playSeries(s)),
+                    PosterCard.dangerAction("移除", IconView.TRASH, () -> {
+                        Store.remove("history", s.seriesId);
+                        host.toast("已移除");
+                        page[0].remove(s.seriesId);
+                    }));
+        });
+        host.openList(page[0]);
+    }
+
+    /** 移除继续观看卡片后重排，焦点落在原位置（没有就前一张）；整行空则回默认焦点。 */
+    private void removeContinueAndRefocus(String seriesId, View card) {
+        int at = resumeRow.inner().indexOfChild(card);
+        Store.remove("history", seriesId);
+        host.toast("已移除");
+        renderContinue();
+        resumeRow.post(() -> {
+            int n = resumeRow.size();
+            if (n == 0) { focusFirst(); return; }
+            View v = resumeRow.item(Math.max(0, Math.min(at, n - 1)));
+            if (v != null) v.requestFocus();
+        });
     }
 
     private String buildFilterIds() {

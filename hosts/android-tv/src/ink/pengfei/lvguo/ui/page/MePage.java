@@ -423,11 +423,23 @@ public class MePage extends Page {
             if (history) card.setBadge(progress(it));
             else if (it.progressTime > 0 && it.lastEpisode > 0) card.setBadge(progress(it));
             else if (it.episodeCount > 0) card.setBadge("共 " + it.episodeCount + " 集");
-            card.enableRemove("移除", () -> {
-                Store.remove(history ? "history" : "fav", it.seriesId);
-                host.toast(history ? "已移除" : "已取消收藏，手机端同步");
-                page[0].remove(it.seriesId);
-            });
+            if (history) {
+                card.enableActions(
+                        PosterCard.action("播放", IconView.PLAY, () -> playItem(it)),
+                        PosterCard.dangerAction("移除", IconView.TRASH, () -> {
+                            Store.remove("history", it.seriesId);
+                            host.toast("已移除");
+                            page[0].remove(it.seriesId);
+                        }));
+            } else {
+                card.enableActions(
+                        PosterCard.action("播放", IconView.PLAY, () -> playItem(it)),
+                        PosterCard.dangerAction("移除", IconView.TRASH, () -> {
+                            Store.remove("fav", it.seriesId);
+                            host.toast("已取消收藏，手机端同步");
+                            page[0].remove(it.seriesId);
+                        }));
+            }
         });
         host.openList(page[0]);
     }
@@ -452,11 +464,20 @@ public class MePage extends Page {
         Series s = new Series(); s.seriesId = id; s.title = title; s.cover = Store.bestCover(id, cover); s.firstVid = vid; return s;
     }
 
+    /** 卡片“播放”：有观看进度则续播，否则从第 1 集开始。 */
+    private void playItem(Store.Item item) {
+        if (item == null) return;
+        host.playSeries(series(item.seriesId, item.title, item.cover, item.vid));
+    }
+
     private PosterCard historyCard(Store.Item it) {
         PosterCard card = new PosterCard(ctx, series(it.seriesId, it.title, it.cover, it.vid), Ui.CARD_W, Ui.CARD_H);
         card.setBadge(progress(it));
         card.setOnClickListener(v -> host.openDetail(series(it.seriesId, it.title, it.cover, it.vid)));
-        card.enableRemove("移除", () -> removeAndRefocus("history", it.seriesId, historyRow, card, "已移除"));
+        card.enableActions(
+                PosterCard.action("播放", IconView.PLAY, () -> playItem(it)),
+                PosterCard.dangerAction("移除", IconView.TRASH,
+                        () -> removeAndRefocus("history", it.seriesId, historyRow, card, "已移除")));
         return card;
     }
 
@@ -465,7 +486,10 @@ public class MePage extends Page {
         if (it.progressTime > 0 && it.lastEpisode > 0) card.setBadge(progress(it));
         else if (it.episodeCount > 0) card.setBadge("共 " + it.episodeCount + " 集");
         card.setOnClickListener(v -> host.openDetail(series(it.seriesId, it.title, it.cover, it.vid)));
-        card.enableRemove("移除", () -> removeAndRefocus("fav", it.seriesId, favoriteRow, card, "已取消收藏，手机端同步"));
+        card.enableActions(
+                PosterCard.action("播放", IconView.PLAY, () -> playItem(it)),
+                PosterCard.dangerAction("移除", IconView.TRASH,
+                        () -> removeAndRefocus("fav", it.seriesId, favoriteRow, card, "已取消收藏，手机端同步")));
         return card;
     }
 
