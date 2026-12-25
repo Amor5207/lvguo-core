@@ -240,6 +240,7 @@ public final class Session {
             } else {
                 ink.pengfei.lvguo.store.Store.deleteAccountData(accountId);
             }
+            ink.pengfei.lvguo.store.AccountScopedPrefs.deleteAccount(accountId);
             JSONObject me = data.optJSONObject("me");
             if (me != null) {
                 applyCoreState(me, false);

@@ -397,6 +397,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         root.addView(episodeOverlay,new FrameLayout.LayoutParams(-1,-1));
         buildOverlays();
         if (!isEmbeddedPlaybackHost()) setContentView(root);
+        lastSessionAccountId=ink.pengfei.lvguo.net.Session.activeAccountId();
         ink.pengfei.lvguo.net.Session.listen(sessionWatcher);
         // 换剧过场：切剧时的旧画面快照 + 准备期的黑遮罩 + 慢加载时的全屏封面
         incomingMask=new View(this);
@@ -2706,17 +2707,22 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         }
         if(event.getAction()!=KeyEvent.ACTION_DOWN)return false;
         int key=event.getKeyCode();
+        if(feedSidebar!=null && feedSidebar.isClosing()){
+            if(key==KeyEvent.KEYCODE_MENU && event.getRepeatCount()==0)openFeedSidebar();
+            return true;
+        }
         if(isFeedSidebarOpen()){
             if(key==KeyEvent.KEYCODE_MENU){
                 if(event.getRepeatCount()==0)closeFeedSidebar();
                 return true;
             }
             if(key==KeyEvent.KEYCODE_DPAD_UP || key==KeyEvent.KEYCODE_DPAD_DOWN){
-                if(event.getRepeatCount()==0)moveFeedSidebarFocus(key==KeyEvent.KEYCODE_DPAD_DOWN?1:-1);
+                if(shouldMoveFeedSidebar(event))moveFeedSidebarFocus(key==KeyEvent.KEYCODE_DPAD_DOWN?1:-1);
                 scheduleFeedSidebarHide();
                 return true;
             }
             if(key==KeyEvent.KEYCODE_DPAD_LEFT || key==KeyEvent.KEYCODE_DPAD_RIGHT){
+                if(event.getRepeatCount()==0 && feedSidebar!=null)feedSidebar.moveHorizontal(key==KeyEvent.KEYCODE_DPAD_RIGHT?1:-1);
                 scheduleFeedSidebarHide();
                 return true;
             }
@@ -2842,7 +2848,16 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private void handleBack(){
         if(isFeedSidebarOpen()){closeFeedSidebar();return;}
         if((feedMode || feedReturn) && !overlayOpen()){
-            if(isEmbeddedPlaybackHost()){exitEmbeddedToNavigation();return;}
+            if(isEmbeddedPlaybackHost()){
+                if(feedIsCategoryChannel() && !feedMasked){
+                    long now=android.os.SystemClock.elapsedRealtime();
+                    if(now-lastFeedExitBackAt<=2000){lastFeedExitBackAt=0;exitEmbeddedToNavigation();return;}
+                    lastFeedExitBackAt=now;
+                    notice("再按一次返回退出到分类",1800);
+                    return;
+                }
+                exitEmbeddedToNavigation();return;
+            }
             if(chromeVisible){hideChrome();return;}
             focusPlaybackNavigation();return;
         }
@@ -3287,6 +3302,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         ui.removeCallbacks(careTick);ui.post(careTick);
         if(loadingRequested){ui.removeCallbacks(delayedLoading);ui.postDelayed(delayedLoading,failed?0:Math.max(0,1000-(android.os.SystemClock.elapsedRealtime()-loadingStartedAt)));}
         if(loading!=null && loading.getVisibility()==View.VISIBLE){ui.removeCallbacks(loadingTick);ui.post(loadingTick);}
+        if(feedAwaitingChannel)return;
         if(releasedForBackground){
             releasedForBackground=false;
             if(!failed && !destroyed && episodes!=null && !episodes.isEmpty()){
@@ -3379,11 +3395,30 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 "positionMs="+backgroundResumePosition+" embedded="+isEmbeddedPlaybackHost());
     }
     /** 播放中登录失效：关掉播放器（主界面会转到扫码页并提示「登录已过期」），不留在一个已经不能用的播放页上。 */
+    private String lastSessionAccountId="";
     private final Runnable sessionWatcher=()->runOnUiThread(()->{
-        if(isFinishing()||ink.pengfei.lvguo.net.Session.loggedIn())return;
-        android.widget.Toast.makeText(this,"登录已过期，请重新扫码登录",android.widget.Toast.LENGTH_LONG).show();
-        exitPlayback();
+        String accountId=ink.pengfei.lvguo.net.Session.activeAccountId();
+        boolean accountChanged=!accountId.equals(lastSessionAccountId);
+        lastSessionAccountId=accountId;
+        if(accountChanged)refreshCategoryForAccountChange();
+        if(isFinishing())return;
+        if(!ink.pengfei.lvguo.net.Session.loggedIn()){
+            android.widget.Toast.makeText(this,"登录已过期，请重新扫码登录",android.widget.Toast.LENGTH_LONG).show();
+            exitPlayback();
+        }
     });
+    private void refreshCategoryForAccountChange(){
+        if(feedCategoryChannel!=null){
+            if(feedMode && root!=null){
+                leaveCategoryFeedForStandard();
+            }else{
+                clearCategoryChannel();
+                if(feedSidebar!=null)paintFeedSidebar();
+            }
+        }else if(isFeedSidebarOpen()){
+            paintFeedSidebar();
+        }
+    }
 
     @Override protected void onDestroy() {
         ink.pengfei.lvguo.media.PlaybackDiagnostics.event("playback_destroy","embedded="+isEmbeddedPlaybackHost());
@@ -3399,6 +3434,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         if(pendingStream!=null){pendingStream.close();pendingStream=null;}
         cancelSlideTransition();clearOutgoingFrame();hideIncomingMask(true);
         if(ambientBackground!=null){ambientBackground.destroy();ambientBackground=null;}
+        if(feedSidebar!=null)feedSidebar.onDestroy();
         preload.shutdownNow(); ui.removeCallbacksAndMessages(null); releasePlayer();
         super.onDestroy();
     }
@@ -3545,6 +3581,12 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private String feedSeasonSeriesId;
     private int feedSeasonCount;
     private String feedType="all",feedPlaylist="recommend",feedCoreSession="";
+    /** 非空时当前刷剧频道来自分类页筛选，标准频道逻辑保持不变。 */
+    private ink.pengfei.lvguo.feed.FeedChannel feedCategoryChannel;
+    private ink.pengfei.lvguo.feed.CategoryFeedSource feedCategorySource;
+    private final List<ink.pengfei.lvguo.model.Series> feedCategoryDeferred=new ArrayList<>();
+    /** 分类页首次进入刷剧（内嵌播放器尚未初始化）时暂存频道，初始化时消费。 */
+    private static ink.pengfei.lvguo.feed.FeedChannel PENDING_FEED_CATEGORY;
     private int feedLoadToken;
     /** 列表末尾等待下一批时，每个加载请求只提示一次「正在加载下一批」。 */
     private int feedWaitNoticeToken=-1;
@@ -3563,36 +3605,14 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private static final int FEED_RECENT_MAX=30;
     private static final int FEED_FILTER_MAX=60;
     private static final int FEED_REFRESH_AVOID_MAX=30;
-    private static final int FEED_SIDEBAR_WIDTH_DP=150;
     private static final int FEED_SIDE_MARGIN_DP=20;
-    private static final int FEED_SIDEBAR_FALLBACK_LEFT_DP=28;
-    private static final int FEED_SIDEBAR_CHIP_WIDTH_DP=64;
-    private static final int FEED_SIDEBAR_CHIP_HEIGHT_DP=28;
-    private static final int FEED_SIDEBAR_ITEM_GAP_DP=2;
-    private static final int FEED_SIDEBAR_GROUP_GAP_DP=22; // 约为候选项 15sp 字高的 1.5 倍
-    private static final int FEED_SIDEBAR_TOP_PAD_DP=60; // 时间下沿到「频道」与「频道」到「类型」间距均约 22dp
-    private static final int FEED_SIDEBAR_RADIUS_DP=8;
-    private static final int FEED_COLOR_FOCUS_BG=0xFFFFFFFF;
-    private static final int FEED_COLOR_FOCUS_TEXT=0xFF111113;
-    private static final int FEED_COLOR_TEXT=0xFFFFFFFF;
-    private static final int FEED_COLOR_LABEL=0x99FFFFFF;
-    private static final long FEED_SIDEBAR_HIDE_MS=4500L;
-    private static final long FEED_SIDEBAR_BLINK_MS=600L;
-    private static final float FEED_SIDEBAR_BLINK_ALPHA=0.35f;
-    private long feedSwitchedAt;
-    private FrameLayout feedLayer,feedMask,feedSidebarOverlay;
-    private LinearLayout feedSidebar;
-    private final Map<String,TextView> feedTypeButtons=new LinkedHashMap<>();
-    private final Map<String,TextView> feedPlaylistButtons=new LinkedHashMap<>();
+    private static final long FEED_SIDEBAR_REPEAT_MS=80;
+    private long feedSwitchedAt,feedSidebarLastMoveAt;
+    private FrameLayout feedLayer,feedMask;
+    private ink.pengfei.lvguo.feed.FeedSidebar feedSidebar;
     private final List<String> feedRefreshAvoidIds=new ArrayList<>();
-    private final List<View> feedSidebarNav=new ArrayList<>();
-    private View feedRefreshButton,feedSidebarBlinkTarget;
-    private IconView feedRefreshIcon;
-    private android.animation.ObjectAnimator feedSidebarBlinkAnimator;
-    private boolean feedSidebarLoading,feedPendingRefresh;
     private boolean feedEndSwitchReady,feedPlaylistSwitchNoticePending;
-    private int feedSidebarLoadToken=-1;
-    private final Runnable hideFeedSidebarTask=()->{if(isFeedSidebarOpen())closeFeedSidebar();};
+    private boolean feedAwaitingChannel;
     private boolean feedFullscreen,feedMasked;
     private View feedInfo,feedHints;
     private TextView feedTitle,feedMeta,feedTags,feedIntro;
@@ -3632,6 +3652,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     protected void focusPlaybackNavigation(){}
     protected final boolean feedIsFullscreen(){return feedFullscreen;}
     protected final boolean isFeedMasked(){return feedMasked;}
+    protected final boolean feedIsCategoryChannel(){return feedCategoryChannel!=null;}
     private void setFeedMask(boolean masked){
         if(!isEmbeddedPlaybackHost() || feedMask==null)return;
         feedMasked=masked;
@@ -3648,6 +3669,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             feedMask.setVisibility(View.GONE);
         }
     }
+    private long lastFeedExitBackAt;
     private void exitEmbeddedToNavigation(){
         setFeedMask(true);
         hideChrome();
@@ -3687,14 +3709,9 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         ui.removeCallbacks(hideFeedInfo);ui.removeCallbacks(hideTask);
         if(settingsDialog!=null)settingsDialog.dismiss();if(commentsDialog!=null)commentsDialog.dismiss();
         closeEpisodes();
-        stopFeedSidebarBlink();
-        feedSidebarLoading=false;
-        feedSidebarLoadToken=-1;
-        feedPendingRefresh=false;
         feedEndSwitchReady=false;
         feedPlaylistSwitchNoticePending=false;
-        cancelFeedSidebarHide();
-        if(feedSidebarOverlay!=null)feedSidebarOverlay.setVisibility(View.GONE);
+        if(feedSidebar!=null)feedSidebar.dismissImmediately();
     }
     protected final void focusEmbeddedPlayback(){
         if(root==null)return;
@@ -3779,200 +3796,95 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         buildFeedSidebar();
     }
     private void buildFeedSidebar(){
-        feedSidebarOverlay=new FrameLayout(this);
-        feedSidebarOverlay.setVisibility(View.GONE);
-        feedSidebarOverlay.setOnClickListener(v->closeFeedSidebar());
-        feedSidebar=Ui.column(this);
-        feedSidebar.setClickable(true);
-        feedSidebar.setFocusable(false);
-        feedSidebar.setBackground(sidebarGradient());
-        feedSidebar.setPadding(feedSidebarContentLeftPx(),dp(FEED_SIDEBAR_TOP_PAD_DP),dp(12),dp(16));
-        feedSidebarNav.clear();
-        feedTypeButtons.clear();
-        feedPlaylistButtons.clear();
-        TextView heading=text("频道",20,FEED_COLOR_TEXT,true);
-        heading.setIncludeFontPadding(false);
-        heading.setGravity(Gravity.CENTER);
-        feedSidebar.addView(heading,new LinearLayout.LayoutParams(dp(FEED_SIDEBAR_CHIP_WIDTH_DP),-2));
-        addFeedSidebarLabel("类型");
-        for(String[] item:FEED_TYPES)addFeedSidebarOption(item[0],item[1],feedTypeButtons,false);
-        addFeedSidebarLabel("播放单");
-        for(String[] item:FEED_PLAYLISTS)addFeedSidebarOption(item[0],item[1],feedPlaylistButtons,true);
-        addFeedSidebarLabel("换一批");
-        FrameLayout refresh=new FrameLayout(this);
-        refresh.setFocusable(true);refresh.setFocusableInTouchMode(true);refresh.setClickable(true);
-        refresh.setContentDescription("换一批");
-        if(android.os.Build.VERSION.SDK_INT>=26)refresh.setDefaultFocusHighlightEnabled(false);
-        feedRefreshIcon=new IconView(this,IconView.REFRESH,20);
-        refresh.addView(feedRefreshIcon,new FrameLayout.LayoutParams(dp(20),dp(20),Gravity.CENTER));
-        refresh.setOnFocusChangeListener((v,h)->{
-            paintFeedRefresh();
-            if(h)scheduleFeedSidebarHide();
-        });
-        refresh.setOnClickListener(v->refreshCurrentFeedList());
-        feedRefreshButton=refresh;
-        LinearLayout.LayoutParams refreshLp=new LinearLayout.LayoutParams(dp(FEED_SIDEBAR_CHIP_WIDTH_DP),dp(FEED_SIDEBAR_CHIP_HEIGHT_DP));
-        refreshLp.topMargin=dp(FEED_SIDEBAR_ITEM_GAP_DP);
-        feedSidebar.addView(refresh,refreshLp);
-        feedSidebarNav.add(refresh);
-        FrameLayout.LayoutParams panelLp=new FrameLayout.LayoutParams(dp(FEED_SIDEBAR_WIDTH_DP),-1,Gravity.START|Gravity.TOP);
-        panelLp.setMargins(0,0,0,0);
-        feedSidebarOverlay.addView(feedSidebar,panelLp);
-        root.addView(feedSidebarOverlay,Math.max(0,root.indexOfChild(feedLayer)),new FrameLayout.LayoutParams(-1,-1));
-        paintFeedSidebar();paintFeedRefresh();
-    }
-    private void addFeedSidebarLabel(String label){
-        TextView view=text(label,11,FEED_COLOR_LABEL,false);
-        view.setIncludeFontPadding(false);
-        view.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(FEED_SIDEBAR_CHIP_WIDTH_DP),-2);
-        lp.topMargin=dp(FEED_SIDEBAR_GROUP_GAP_DP);
-        feedSidebar.addView(view,lp);
-    }
-    private void addFeedSidebarOption(final String id,String label,final Map<String,TextView> buttons,final boolean playlist){
-        TextView chip=sidebarChip(label);
-        chip.setOnClickListener(v->{
-            if(feedSidebarLoading)return;
-            if(playlist){
-                if(id.equals(feedPlaylist)){closeFeedSidebar();return;}
-                feedPlaylist=id;
-                App.prefs().edit().putString(FEED_PLAYLIST_PREF,feedPlaylist).apply();
-                paintFeedSidebar();
-                beginFeedSidebarLoad(chip,false);
-                restartFeedForSelection();
-                return;
-            }
-            if(id.equals(feedType)){paintFeedSidebar();scheduleFeedSidebarHide();return;}
-            feedType=id;
-            App.prefs().edit().putString(FEED_TYPE_PREF,feedType).apply();
-            paintFeedSidebar();
-            beginFeedSidebarLoad(chip,false);
-            restartFeedForSelection();
-        });
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(FEED_SIDEBAR_CHIP_WIDTH_DP),dp(FEED_SIDEBAR_CHIP_HEIGHT_DP));
-        lp.topMargin=dp(FEED_SIDEBAR_ITEM_GAP_DP);
-        feedSidebar.addView(chip,lp);
-        buttons.put(id,chip);
-        feedSidebarNav.add(chip);
-    }
-    private TextView sidebarChip(String label){
-        TextView chip=text(label,15,FEED_COLOR_TEXT,false);
-        chip.setSingleLine(true);chip.setFocusable(true);chip.setFocusableInTouchMode(true);chip.setClickable(true);
-        chip.setGravity(Gravity.CENTER);
-        chip.setIncludeFontPadding(false);
-        Ui.padding(chip,4,0,4,0);
-        if(android.os.Build.VERSION.SDK_INT>=26)chip.setDefaultFocusHighlightEnabled(false);
-        chip.setOnFocusChangeListener((v,h)->{
-            paintFeedSidebar();
-            if(h)scheduleFeedSidebarHide();
-        });
-        return chip;
-    }
-    private void paintFeedSidebar(){
-        for(Map.Entry<String,TextView> e:feedTypeButtons.entrySet())paintSidebarButton(e.getValue(),e.getKey().equals(feedType));
-        for(Map.Entry<String,TextView> e:feedPlaylistButtons.entrySet())paintSidebarButton(e.getValue(),e.getKey().equals(feedPlaylist));
-    }
-    private void paintSidebarButton(TextView v,boolean selected){
-        if(v.hasFocus()){
-            v.setBackground(Ui.round(this,FEED_COLOR_FOCUS_BG,FEED_SIDEBAR_RADIUS_DP));
-            v.setTextColor(FEED_COLOR_FOCUS_TEXT);
-            v.setTypeface(null,Typeface.BOLD);
-        }else{
-            v.setBackground(null);
-            v.setTextColor(selected?Ui.PRIMARY:FEED_COLOR_TEXT);
-            v.setTypeface(null,selected?Typeface.BOLD:Typeface.NORMAL);
-        }
-    }
-    private GradientDrawable sidebarGradient(){
-        GradientDrawable gradient=new GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{0xF2000000,0xC2000000,0x66000000,0x00000000});
-        gradient.setDither(true);
-        return gradient;
+        feedSidebar=new ink.pengfei.lvguo.feed.FeedSidebar(this,root,Math.max(0,root.indexOfChild(feedLayer)),
+                feedSidebarContentLeftPx(),FEED_TYPES,FEED_PLAYLISTS,new ink.pengfei.lvguo.feed.FeedSidebar.Listener(){
+                    @Override public void onSelectType(String type){
+                        clearCategoryChannel();
+                        feedType=type;
+                        App.prefs().edit().putString(FEED_TYPE_PREF,feedType).apply();
+                        paintFeedSidebar();
+                        restartFeedForSelection();
+                    }
+                    @Override public void onSelectPlaylist(String playlist){
+                        clearCategoryChannel();
+                        feedPlaylist=playlist;
+                        App.prefs().edit().putString(FEED_PLAYLIST_PREF,feedPlaylist).apply();
+                        paintFeedSidebar();
+                        restartFeedForSelection();
+                    }
+                    @Override public void onRefresh(){refreshCurrentFeedList();}
+                    @Override public void onSelectCategoryHistory(String key){
+                        ink.pengfei.lvguo.feed.FeedChannel channel=ink.pengfei.lvguo.feed.CategoryFeedHistory.findChannel(key);
+                        if(channel==null){notice("该筛选记录已失效");return;}
+                        prepareFeedCategoryChannel(channel);
+                    }
+                    @Override public void onSelectCategoryIndex(int index){
+                        if(index<0 || index>=feedList.size())return;
+                        int dir=index>feedIndex?1:(index<feedIndex?-1:0);
+                        feedShow(index,dir);
+                    }
+                    @Override public void onLoadMore(){
+                        if(feedLoading || !feedMore)return;
+                        loadFeed();
+                    }
+                    @Override public void onToggleCategoryFavorite(String key){
+                        int res=ink.pengfei.lvguo.feed.CategoryFeedHistory.toggleFavorite(key);
+                        if(res==ink.pengfei.lvguo.feed.CategoryFeedHistory.FAV_FULL){
+                            notice("收藏已满，最多 10 个");
+                            return;
+                        }
+                        if(res==ink.pengfei.lvguo.feed.CategoryFeedHistory.FAV_MISSING){
+                            notice("该筛选记录已失效");
+                            return;
+                        }
+                        if(isFeedSidebarOpen())paintFeedSidebar();
+                    }
+                    @Override public void onClosed(){
+                        if(feedLayer!=null)feedLayer.setVisibility(View.VISIBLE);
+                        showFeedInfo();
+                    }
+                });
+        feedSidebar.setLayerAnchor(feedLayer);
+        feedSidebar.build();
+        paintFeedSidebar();
     }
     private int feedSidebarContentLeftPx(){
-        int fallback=dp(FEED_SIDEBAR_FALLBACK_LEFT_DP);
+        int fallback=dp(28);
         if(time==null)return fallback;
         try{
             android.text.TextPaint paint=time.getPaint();
             if(paint==null)return fallback;
             float slashCenter=paint.measureText("00:00 ")+paint.measureText("/")/2f;
             int center=dp(FEED_SIDE_MARGIN_DP)+Math.round(slashCenter);
-            return Math.max(0,center-dp(FEED_SIDEBAR_CHIP_WIDTH_DP)/2);
+            return Math.max(0,center-dp(64)/2);
         }catch(Exception ignored){
             return fallback;
         }
     }
-    private void paintFeedRefresh(){
-        if(feedRefreshButton==null || feedRefreshIcon==null)return;
-        if(feedRefreshButton.hasFocus()){
-            feedRefreshButton.setBackground(Ui.round(this,FEED_COLOR_FOCUS_BG,FEED_SIDEBAR_RADIUS_DP));
-            feedRefreshIcon.setColor(FEED_COLOR_FOCUS_TEXT);
+    private void paintFeedSidebar(){
+        if(feedSidebar==null)return;
+        if(feedCategoryChannel!=null){
+            java.util.List<ink.pengfei.lvguo.feed.CategoryFeedHistory.Record> favorites=
+                    ink.pengfei.lvguo.feed.CategoryFeedHistory.listFavorites();
+            java.util.List<ink.pengfei.lvguo.feed.CategoryFeedHistory.Record> recent=
+                    ink.pengfei.lvguo.feed.CategoryFeedHistory.listRecent();
+            java.util.List<String> titles=new java.util.ArrayList<>();
+            for(ink.pengfei.lvguo.model.Series s:feedList)titles.add(s==null? "":(s.title==null? "":s.title));
+            feedSidebar.paintCategory(favorites,recent,titles,feedIndex,feedCategoryChannel.historyKey,feedMore);
         }else{
-            feedRefreshButton.setBackground(null);
-            feedRefreshIcon.setColor(FEED_COLOR_TEXT);
+            feedSidebar.paint(false,feedType,feedPlaylist,null);
         }
     }
-    private void scheduleFeedSidebarHide(){
-        ui.removeCallbacks(hideFeedSidebarTask);
-        if(isFeedSidebarOpen() && !feedSidebarLoading)ui.postDelayed(hideFeedSidebarTask,FEED_SIDEBAR_HIDE_MS);
+    private void scheduleFeedSidebarHide(){if(feedSidebar!=null)feedSidebar.scheduleHide();}
+    private void moveFeedSidebarFocus(int delta){if(feedSidebar!=null)feedSidebar.moveFocus(delta);}
+    private boolean shouldMoveFeedSidebar(KeyEvent event){
+        long now=android.os.SystemClock.elapsedRealtime();
+        if(event.getRepeatCount()==0){feedSidebarLastMoveAt=now;return true;}
+        if(now-feedSidebarLastMoveAt<FEED_SIDEBAR_REPEAT_MS)return false;
+        feedSidebarLastMoveAt=now;
+        return true;
     }
-    private void cancelFeedSidebarHide(){ui.removeCallbacks(hideFeedSidebarTask);}
-    private void moveFeedSidebarFocus(int delta){
-        View current=focusedView();
-        int idx=feedSidebarNav.indexOf(current);
-        if(idx<0){
-            View selected=feedPlaylistButtons.get(feedPlaylist);
-            idx=Math.max(0,feedSidebarNav.indexOf(selected));
-        }else idx+=delta;
-        if(feedSidebarNav.isEmpty())return;
-        idx=Math.max(0,Math.min(feedSidebarNav.size()-1,idx));
-        View target=feedSidebarNav.get(idx);
-        if(target!=null && target.isFocusable())target.requestFocus();
-        paintFeedSidebar();paintFeedRefresh();
-    }
-    private void beginFeedSidebarLoad(View target,boolean refresh){
-        feedSidebarLoading=true;
-        feedPendingRefresh=refresh;
-        feedSidebarLoadToken=-1;
-        startFeedSidebarBlink(target);
-        cancelFeedSidebarHide();
-        paintFeedRefresh();
-    }
-    private void startFeedSidebarBlink(View target){
-        stopFeedSidebarBlink();
-        feedSidebarBlinkTarget=target;
-        if(target==null)return;
-        target.setAlpha(1f);
-        feedSidebarBlinkAnimator=android.animation.ObjectAnimator.ofFloat(target,"alpha",1f,FEED_SIDEBAR_BLINK_ALPHA);
-        feedSidebarBlinkAnimator.setDuration(FEED_SIDEBAR_BLINK_MS);
-        feedSidebarBlinkAnimator.setRepeatCount(android.animation.ValueAnimator.INFINITE);
-        feedSidebarBlinkAnimator.setRepeatMode(android.animation.ValueAnimator.REVERSE);
-        feedSidebarBlinkAnimator.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
-        feedSidebarBlinkAnimator.start();
-    }
-    private void stopFeedSidebarBlink(){
-        if(feedSidebarBlinkAnimator!=null){
-            feedSidebarBlinkAnimator.cancel();
-            feedSidebarBlinkAnimator=null;
-        }
-        if(feedSidebarBlinkTarget!=null){
-            feedSidebarBlinkTarget.setAlpha(1f);
-            feedSidebarBlinkTarget=null;
-        }
-    }
-    private void finishFeedSidebarLoading(boolean success){
-        stopFeedSidebarBlink();
-        feedSidebarLoading=false;
-        feedSidebarLoadToken=-1;
-        feedPendingRefresh=false;
-        paintFeedSidebar();paintFeedRefresh();
-        if(success)closeFeedSidebar();
-        else if(isFeedSidebarOpen())scheduleFeedSidebarHide();
-    }
-    private void finishFeedSidebarLoadFor(int token,boolean success){
-        if(feedSidebarLoading && feedSidebarLoadToken==token)finishFeedSidebarLoading(success);
-    }
+    private void finishFeedSidebarLoadFor(int token,boolean success){if(feedSidebar!=null)feedSidebar.finishLoadFor(token,success);}
     private void captureFeedRefreshAvoidIds(){
         feedRefreshAvoidIds.clear();
         Set<String> seen=new HashSet<>();
@@ -3983,50 +3895,29 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         }
     }
     private void refreshCurrentFeedList(){
-        if(!feedMode || feedMasked || feedSidebarLoading)return;
+        if(!feedMode || feedMasked)return;
         feedEndSwitchReady=false;
         feedPlaylistSwitchNoticePending=false;
-        beginFeedSidebarLoad(feedRefreshButton,true);
         captureFeedRefreshAvoidIds();
         feedSeen.clear();
+        feedCategoryDeferred.clear();
+        if(feedCategorySource!=null)feedCategorySource.reset();
         feedCoreSession="";
         feedWant=-1;feedWantDir=1;feedMore=true;feedErrors=0;
         if(feedLoading)feedLoading=false;
         loadFeed();
     }
-    private boolean isFeedSidebarOpen(){return feedSidebarOverlay!=null && feedSidebarOverlay.getVisibility()==View.VISIBLE;}
+    private boolean isFeedSidebarOpen(){return feedSidebar!=null && feedSidebar.isOpen();}
     private void openFeedSidebar(){
-        if(!feedMode || feedMasked || feedSidebarOverlay==null || isFeedSidebarOpen())return;
+        if(!feedMode || feedMasked || feedSidebar==null || isFeedSidebarOpen())return;
         feedEndSwitchReady=false;
         paintFeedSidebar();
-        feedSidebarOverlay.setVisibility(View.VISIBLE);
-        feedSidebarOverlay.setAlpha(0f);
-        feedSidebarOverlay.animate().alpha(1f).setDuration(180).start();
-        final TextView target=feedPlaylistButtons.get(feedPlaylist)!=null?feedPlaylistButtons.get(feedPlaylist):feedTypeButtons.get(feedType);
-        if(target!=null){
-            target.setFocusableInTouchMode(true);
-            target.requestFocus();
-            feedSidebarOverlay.post(()->{
-                if(isFeedSidebarOpen() && target.isAttachedToWindow())target.requestFocus();
-            });
-        }
-        scheduleFeedSidebarHide();
+        feedSidebar.open();
     }
     private void closeFeedSidebar(){
-        if(!isFeedSidebarOpen())return;
-        cancelFeedSidebarHide();
-        stopFeedSidebarBlink();
-        feedSidebarLoading=false;
-        feedSidebarLoadToken=-1;
-        feedPendingRefresh=false;
-        paintFeedSidebar();paintFeedRefresh();
-        feedSidebarOverlay.animate().cancel();
-        feedSidebarOverlay.setVisibility(View.GONE);
-        if(feedLayer!=null)feedLayer.setVisibility(View.VISIBLE);
-        root.requestFocus();
-        showFeedInfo();
+        if(feedSidebar==null || !feedSidebar.isOpen())return;
+        feedSidebar.close();
     }
-    /** 刷剧时过场封面铺满全屏（即使是竖屏封面也放大覆盖全屏，避免旧剧画面露在下方）；普通播放器恢复居中适配。 */
     private void feedCoverShape(boolean feed){
         if(switchCover==null)return;
         FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)switchCover.getLayoutParams();
@@ -4041,12 +3932,64 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         String p=App.prefs().getString(FEED_PLAYLIST_PREF,FEED_PLAYLIST_RECOMMEND);
         feedType=isFeedType(t)?t:FEED_TYPE_ALL;
         feedPlaylist=isFeedPlaylist(p)?p:FEED_PLAYLIST_RECOMMEND;
+        if(PENDING_FEED_CATEGORY!=null){
+            applyCategoryChannel(PENDING_FEED_CATEGORY);
+            PENDING_FEED_CATEGORY=null;
+        }
+    }
+    /** 分类页调用：切换或初始化刷剧频道为分类筛选结果。 */
+    protected final void prepareFeedCategoryChannel(ink.pengfei.lvguo.feed.FeedChannel channel){
+        if(channel==null)return;
+        if(root==null){PENDING_FEED_CATEGORY=channel;return;}
+        stopFeedPlaybackForChannelSwitch();
+        applyCategoryChannel(channel);
+        restartFeedForSelection();
+        feedAwaitingChannel=true;
+        feedPlaylistSwitchNoticePending=true;
+        paintFeedSidebar();
+    }
+    /** 从分类页切到分类刷剧时先清掉旧普通刷剧画面与播放，避免分类数据回来前继续播旧剧。 */
+    private void stopFeedPlaybackForChannelSwitch(){
+        if(!feedMode)return;
+        savePlaybackPosition();
+        sequence++;
+        if(preloadTask!=null){preloadTask.cancel(true);preloadTask=null;}
+        if(feedPreloadTask!=null){feedPreloadTask.cancel(true);feedPreloadTask=null;}
+        releasePlayer();
+        prepared=false;firstFrame=false;paused=false;buffering=false;failed=false;ended=false;
+        seriesId=null;seriesTitle=null;episodes=null;seriesDetail=null;index=0;
+        clips.clear();
+        clearOutgoingFrame();hideIncomingMask(true);hideSwitchCover(true);
+        feedShownKey="";
+        refreshFeedInfo();
+    }
+    private void applyCategoryChannel(ink.pengfei.lvguo.feed.FeedChannel channel){
+        feedCategoryChannel=channel;
+        feedCategorySource=new ink.pengfei.lvguo.feed.CategoryFeedSource(channel);
+        feedCategoryDeferred.clear();
+        if(channel!=null)ink.pengfei.lvguo.feed.CategoryFeedHistory.touch(channel);
+        lastFeedExitBackAt=0;
+    }
+    /** 从底部导航重新进入刷剧时回到标准刷剧频道。 */
+    protected final void leaveCategoryFeedForStandard(){
+        if(feedCategoryChannel==null)return;
+        if(root!=null)stopFeedPlaybackForChannelSwitch();
+        clearCategoryChannel();
+        restartFeedForSelection();
+        feedPlaylistSwitchNoticePending=true;
+        paintFeedSidebar();
+    }
+    private void clearCategoryChannel(){
+        feedCategoryChannel=null;
+        feedCategorySource=null;
+        feedCategoryDeferred.clear();
     }
     private static String feedLabel(String[][] options,String id,String fallback){
         for(String[] item:options)if(item[0].equals(id))return item[1];
         return fallback;
     }
     private String feedCombinationNotice(){
+        if(feedCategoryChannel!=null)return "正在刷 · 分类 · "+feedCategoryChannel.label;
         return "正在刷 · "+feedLabel(FEED_TYPES,feedType,"全部")+" · "+feedLabel(FEED_PLAYLISTS,feedPlaylist,"推荐");
     }
     private static String nextFeedPlaylist(String current){
@@ -4059,6 +4002,10 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     }
     private void handleFeedEnd(int dir){
         if(dir<=0){notice("没有更多了");return;}
+        if(feedCategoryChannel!=null){
+            notice("当前筛选已刷完，按菜单切换频道");
+            return;
+        }
         if(feedEndSwitchReady){
             feedEndSwitchReady=false;
             switchToNextFeedPlaylist();
@@ -4090,6 +4037,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         return feedLabel(FEED_PLAYLISTS,value,null)!=null;
     }
     private boolean feedUsesForYouCooldown(){
+        if(feedCategoryChannel!=null)return true;
         return FEED_PLAYLIST_RECOMMEND.equals(feedPlaylist) && !FEED_TYPE_AI.equals(feedType);
     }
     private Map<String,Long> loadTvFeedExpiryMap(String key){
@@ -4163,11 +4111,12 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private void restartFeedForSelection(){
         feedEndSwitchReady=false;
         feedPlaylistSwitchNoticePending=false;
+        feedAwaitingChannel=false;
         feedRefreshAvoidIds.clear();
         feedLoadToken++;
         if(feedPreloadTask!=null){feedPreloadTask.cancel(true);feedPreloadTask=null;}
         feedCoreSession="";
-        feedList.clear();feedSeen.clear();
+        feedList.clear();feedSeen.clear();feedCategoryDeferred.clear();
         feedIndex=-1;feedWant=-1;feedWantDir=1;feedMore=true;feedLoading=false;feedErrors=0;
         feedShownKey="";
         refreshFeedInfo();
@@ -4180,9 +4129,12 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         feedLoading=true;
         final boolean first=feedList.isEmpty();
         final int token=++feedLoadToken;
-        if(feedSidebarLoading && feedSidebarLoadToken<0)feedSidebarLoadToken=token;
-        final boolean refreshRequest=feedPendingRefresh;
-        feedPendingRefresh=false;
+        if(feedSidebar!=null)feedSidebar.noteLoadToken(token);
+        final boolean refreshRequest=feedSidebar!=null && feedSidebar.consumePendingRefresh();
+        if(feedCategoryChannel!=null){
+            loadCategoryFeed(token,first,refreshRequest);
+            return;
+        }
         final String reqType=feedType,reqPlaylist=feedPlaylist,reqSession=feedCoreSession;
         final boolean useCooldown=feedUsesForYouCooldown();
         final Map<String,Long> cooldown=useCooldown?loadTvFeedCooldown():null;
@@ -4260,6 +4212,113 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             });
         });
     }
+    private static final class CategoryFeedBatch {
+        final List<ink.pengfei.lvguo.model.Series> items=new ArrayList<>();
+        final List<ink.pengfei.lvguo.model.Series> deferred=new ArrayList<>();
+        boolean more;
+    }
+    /** 分类刷剧取数：分页拉 category.list，本地做去重、冷却延迟、最近观看避让和耗尽兜底。 */
+    private void loadCategoryFeed(final int token,final boolean first,final boolean refreshRequest){
+        final ink.pengfei.lvguo.feed.CategoryFeedSource source=feedCategorySource;
+        if(source==null){
+            feedLoading=false;
+            return;
+        }
+        final Set<String> queued=new HashSet<>(feedSeen);
+        if(first)setLoading(true,"正在准备刷剧…");
+        App.io().execute(()->{
+            CategoryFeedBatch batch=new CategoryFeedBatch();
+            Exception failure=null;
+            try{
+                List<ink.pengfei.lvguo.model.Series> fresh=new ArrayList<>();
+                Set<String> seen=new HashSet<>(queued);
+                boolean more=true;
+                int attempts=0;
+                while(fresh.isEmpty() && attempts<8){
+                    attempts++;
+                    ink.pengfei.lvguo.net.FeedApi.Result page=source.next();
+                    more=page.more;
+                    for(ink.pengfei.lvguo.model.Series item:page.items){
+                        if(item==null || item.seriesId==null || item.seriesId.isEmpty())continue;
+                        if(!seen.add(item.seriesId))continue;
+                        fresh.add(item);
+                    }
+                    if(!more)break;
+                }
+                batch.items.addAll(fresh);
+                batch.more=fresh.isEmpty()?false:more;
+            }catch(Exception error){failure=error;}
+            final CategoryFeedBatch got=batch;
+            final Exception error=failure;
+            ui.post(()->onCategoryFeedLoaded(token,refreshRequest,got,error));
+        });
+    }
+    private void onCategoryFeedLoaded(final int token,final boolean refreshRequest,final CategoryFeedBatch got,final Exception error){
+        if(destroyed || token!=feedLoadToken)return;
+        feedLoading=false;
+        feedAwaitingChannel=false;
+        if(error!=null || got==null){
+            feedPlaylistSwitchNoticePending=false;
+            if(refreshRequest){
+                finishFeedSidebarLoadFor(token,false);
+                notice("换一批失败，请稍后再试");
+                return;
+            }
+            finishFeedSidebarLoadFor(token,false);
+            if(feedList.isEmpty()){
+                showError(sequence,ink.pengfei.lvguo.media.PlaybackError.of(ink.pengfei.lvguo.media.PlaybackError.online(this)
+                        ?ink.pengfei.lvguo.media.PlaybackError.Kind.SERIES:ink.pengfei.lvguo.media.PlaybackError.Kind.OFFLINE,error));
+            }else if(feedWant>=0){feedWant=-1;notice("分类内容加载失败");}
+            else notice("加载失败，按菜单可切换频道");
+            return;
+        }
+        feedCategoryDeferred.clear();
+        feedCategoryDeferred.addAll(got.deferred);
+        if(refreshRequest){
+            if(got.items.isEmpty()){
+                feedPlaylistSwitchNoticePending=false;
+                finishFeedSidebarLoadFor(token,false);
+                notice("换一批失败，请稍后再试");
+                return;
+            }
+            feedList.clear();feedSeen.clear();feedIndex=-1;feedWant=-1;feedWantDir=1;feedErrors=0;
+            for(ink.pengfei.lvguo.model.Series item:got.deferred){
+                if(item.seriesId!=null && !item.seriesId.isEmpty())feedSeen.add(item.seriesId);
+            }
+            feedMore=got.more;
+            appendFeedItems(got.items,true);
+            startFeedOrResume();
+            finishFeedSidebarLoadFor(token,true);
+            preloadFeedAroundCurrent();
+            return;
+        }
+        for(ink.pengfei.lvguo.model.Series item:got.deferred){
+            if(item.seriesId!=null && !item.seriesId.isEmpty())feedSeen.add(item.seriesId);
+        }
+        feedMore=got.more;
+        appendFeedItems(got.items,true);
+        if(feedList.isEmpty() && feedIndex<0 && !feedMore){
+            feedPlaylistSwitchNoticePending=false;
+            finishFeedSidebarLoadFor(token,false);
+            setLoading(false,null);
+            notice("当前筛选暂无内容，按菜单切换频道",5000);
+            return;
+        }
+        if(feedIndex<0)startFeedOrResume();
+        else if(feedWant>=0){
+            int want=feedWant,dir=feedWantDir;
+            if(want<feedList.size()){feedWant=-1;feedShow(want,dir);}
+            else if(!feedMore){feedWant=-1;handleFeedEnd(dir);}
+            else loadFeed();
+        }
+        else refreshFeedInfo();
+        if(feedPlaylistSwitchNoticePending){
+            feedPlaylistSwitchNoticePending=false;
+            notice(feedCombinationNotice());
+        }
+        finishFeedSidebarLoadFor(token,true);
+        preloadFeedAroundCurrent();
+    }
     private void appendFeedItems(List<ink.pengfei.lvguo.model.Series> items,boolean recordSeen){
         List<String> addedIds=new ArrayList<>();
         for(ink.pengfei.lvguo.model.Series item:items){
@@ -4269,6 +4328,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             if(recordSeen)feedSeen.add(item.seriesId);
         }
         if(!addedIds.isEmpty())App.io().execute(()->Repo.prefetch(addedIds));
+        if(feedCategoryChannel!=null && isFeedSidebarOpen())paintFeedSidebar();
     }
     private void preloadFeedAroundCurrent(){
         if(feedIndex<0 || feedIndex>=feedList.size())return;
@@ -4279,6 +4339,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     /** 重建刷剧层前记住当前在看的剧，重建后按 seriesId 找回。 */
     protected final void captureFeedRestartState(){
         if(!isEmbeddedPlaybackHost())return;
+        if(feedCategoryChannel!=null)PENDING_FEED_CATEGORY=feedCategoryChannel;
         if(feedList.isEmpty() || feedIndex<0 || feedIndex>=feedList.size())return;
         PENDING_FEED_SERIES=feedList.get(feedIndex);
         PENDING_FEED_PAGES=0;
@@ -4331,6 +4392,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             return;
         }
         feedEndSwitchReady=false;
+        feedAwaitingChannel=false;
         if(feedIndex>=0 && feedIndex<feedList.size() && feedIndex!=target){
             ink.pengfei.lvguo.model.Series prev=feedList.get(feedIndex);
             if(prev!=null && prev.seriesId!=null){
@@ -4342,6 +4404,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         feedIndex=target;feedSwitchedAt=android.os.SystemClock.elapsedRealtime();
         if(feedList.size()-target<5)loadFeed();
         final ink.pengfei.lvguo.model.Series next=feedList.get(target);
+        if(feedCategoryChannel!=null && isFeedSidebarOpen())paintFeedSidebar();
         if(target+1<feedList.size())ink.pengfei.lvguo.img.ImageLoader.preload(feedList.get(target+1).cover,1080);
         if(target+2<feedList.size())ink.pengfei.lvguo.img.ImageLoader.preload(feedList.get(target+2).cover,1080);
         if(target-1>=0)ink.pengfei.lvguo.img.ImageLoader.preload(feedList.get(target-1).cover,1080);

@@ -67,6 +67,16 @@ public final class LandpageMergePager {
             this.genre = genre;
             this.selected = selected;
         }
+
+        ClauseState(ClauseState other) {
+            this.genre = other.genre;
+            this.selected = other.selected;
+            this.cursor = other.cursor;
+            this.session = other.session;
+            this.more = other.more;
+            this.failed = other.failed;
+            this.queue.addAll(other.queue);
+        }
     }
 
     private final List<ClauseState> states = new ArrayList<>();
@@ -86,6 +96,23 @@ public final class LandpageMergePager {
 
     public void cancel() {
         cancelled = true;
+    }
+
+    /** 复制当前分页状态，供分类刷剧从已加载位置继续翻页。 */
+    public LandpageMergePager snapshot() {
+        return new LandpageMergePager(this);
+    }
+
+    private LandpageMergePager(LandpageMergePager other) {
+        this.orient = other.orient;
+        for (ClauseState st : other.states) {
+            states.add(new ClauseState(st));
+        }
+        seen.addAll(other.seen);
+    }
+
+    public boolean hasMorePending() {
+        return hasMore();
     }
 
     public boolean isCancelled() {

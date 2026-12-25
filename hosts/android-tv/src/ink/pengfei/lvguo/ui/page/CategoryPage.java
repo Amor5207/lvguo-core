@@ -24,6 +24,7 @@ import ink.pengfei.lvguo.App;
 import ink.pengfei.lvguo.feed.CategoryFilterState;
 import ink.pengfei.lvguo.feed.CategoryQueryBuilder;
 import ink.pengfei.lvguo.feed.CategorySettingsStore;
+import ink.pengfei.lvguo.feed.FeedChannel;
 import ink.pengfei.lvguo.feed.LandpageChannels;
 import ink.pengfei.lvguo.feed.LandpageMergePager;
 import ink.pengfei.lvguo.model.Series;
@@ -53,6 +54,7 @@ public final class CategoryPage extends Page {
     private LandpageMergePager pager;
     private int generation, nav, emptyPages, shownCount;
     private boolean loading, started, hasMore = true;
+    private final List<Series> loadedItems = new ArrayList<>();
 
     private static final String[] GENRES_ALL = {"comic_series", "ai_series", "short_play"};
     private static final String[][] GENRE_ITEMS = {
@@ -109,8 +111,12 @@ public final class CategoryPage extends Page {
         TextView heading = Ui.text(ctx, "分类", 26, Ui.TEXT, true);
         header.addView(heading, Ui.lp(-2, -2));
         header.addView(Ui.spacer(ctx), Ui.lp(0, 1, 1f));
+        feedBtn = topButton("一键刷剧", ink.pengfei.lvguo.ui.IconView.PLAY, v -> openCategoryFeed());
+        header.addView(feedBtn, Ui.lp(-2, -2));
         settingsBtn = topButton("筛选设置", ink.pengfei.lvguo.ui.IconView.SETTING, v -> openCategorySettings(v));
-        header.addView(settingsBtn, Ui.lp(-2, -2));
+        LinearLayout.LayoutParams slp = Ui.lp(-2, -2);
+        slp.leftMargin = Ui.dp(ctx, 8);
+        header.addView(settingsBtn, slp);
         LinearLayout.LayoutParams hl = Ui.lp(-1, -2);
         hl.bottomMargin = Ui.dp(ctx, 10);
         col.addView(header, hl);
@@ -590,9 +596,26 @@ public final class CategoryPage extends Page {
         return new LandpageMergePager(built.specs, state.getOrient());
     }
 
+    private void openCategoryFeed() {
+        if (options == null) {
+            host.toast("分类加载中，请稍候");
+            return;
+        }
+        CategoryQueryBuilder.BuiltQuery built =
+                CategoryQueryBuilder.build(state, optionsByGenre, resolvedByGenre);
+        FeedChannel channel = new FeedChannel(
+                state.effective(), built.specs, built.label, built.filterLines);
+        if (!loadedItems.isEmpty()) {
+            channel.seedItems.addAll(loadedItems);
+            if (!loading && pager != null) channel.seedPager = pager.snapshot();
+        }
+        host.openCategoryFeed(channel);
+    }
+
     private void reset() {
         emptyPages = 0;
         shownCount = 0;
+        loadedItems.clear();
         generation++;
         if (pager != null) pager.cancel();
         pager = createPager();
@@ -628,6 +651,7 @@ public final class CategoryPage extends Page {
                     hasMore = result.more;
                     List<Series> add = result.items;
                     grid.append(add);
+                    loadedItems.addAll(add);
                     grid.setLeftNavId(nav);
                     shownCount += add.size();
                     emptyPages = add.isEmpty() ? emptyPages + 1 : 0;
