@@ -44,6 +44,9 @@ pub struct Entry {
 #[serde(rename_all = "camelCase")]
 pub struct Reservation {
     pub series_id: String,
+    /// 上游预约条目的精确编号（取消预约用）；旧数据缺失时回退为 seriesId。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub item_id: String,
     pub title: String,
     pub cover: String,
     pub online: bool,
@@ -943,8 +946,10 @@ impl Account {
                 if t > 0 && t < 10_000_000_000 {
                     t *= 1000;
                 }
+                let item_id = reservation_item_id(row, &id);
                 out.push(Reservation {
                     series_id: id,
+                    item_id,
                     title: nz(
                         jstr(&sd["title"]),
                         nz(jstr(&row["name"]), jstr(&row["title"])),
@@ -979,6 +984,58 @@ impl Account {
             .await?;
         check_ok(&m, what)
     }
+
+    /// 从预约列表移除条目（已上线/待上线通用）。`item_id` 必须是列表返回的上游条目编号。
+    pub async fn cancel_reservation(&self, item_id: &str, online: bool) -> Result<(), String> {
+        let id = item_id.trim();
+        if !is_digits(id) {
+            return Err("预约编号无效".into());
+        }
+        let body = reservation_delete_body(id, online);
+        let m = self
+            .signed(
+                SUBSCRIBE_HOST,
+                "/reading/user/subscribe/delete/v0/",
+                &[],
+                Some(&body),
+            )
+            .await?;
+        check_ok(&m, "取消预约")?;
+        if let Some(failures) = m["data"]["del_fail_list"].as_array() {
+            if !failures.is_empty() {
+                return Err("红果未取消这项预约".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn reservation_item_id(row: &serde_json::Value, fallback: &str) -> String {
+    let exact = jstr(&row["item_id_str"]);
+    let exact = exact.trim();
+    if is_digits(exact) {
+        return exact.to_string();
+    }
+    let raw = match &row["item_id"] {
+        serde_json::Value::String(s) => s.trim().to_string(),
+        serde_json::Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    };
+    if is_digits(&raw) {
+        raw
+    } else {
+        fallback.to_string()
+    }
+}
+
+fn reservation_delete_body(item_id: &str, online: bool) -> serde_json::Value {
+    serde_json::json!({
+        "item_id": [item_id],
+        "all_select": false,
+        "not_del_item_id": [],
+        "is_online": online,
+        "tab_type": 13,
+    })
 }
 
 pub fn check_ok(m: &serde_json::Value, what: &str) -> Result<(), String> {
@@ -1015,5 +1072,38 @@ fn publish_label(ms: i64, text: &str) -> String {
         t.to_string()
     } else {
         String::new()
+    }
+}
+
+#[cfg(test)]
+mod reservation_tests {
+    use super::*;
+
+    #[test]
+    fn reservation_item_id_prefers_exact_string() {
+        let row = serde_json::json!({
+            "item_id": 7512345678901235000u64,
+            "item_id_str": "7512345678901234567",
+            "series_id": "7300000000000000001"
+        });
+        assert_eq!(reservation_item_id(&row, "7300000000000000001"), "7512345678901234567");
+        let numeric = serde_json::json!({ "item_id": "7512345678901234568" });
+        assert_eq!(reservation_item_id(&numeric, "7300000000000000001"), "7512345678901234568");
+        let numeric_only = serde_json::json!({ "item_id": 7512345678901234569u64 });
+        assert_eq!(reservation_item_id(&numeric_only, "fallback"), "7512345678901234569");
+        let missing = serde_json::json!({});
+        assert_eq!(reservation_item_id(&missing, "7300000000000000001"), "7300000000000000001");
+    }
+
+    #[test]
+    fn reservation_delete_body_matches_list_delete_protocol() {
+        let body = reservation_delete_body("7512345678901234567", true);
+        assert_eq!(body["item_id"][0], "7512345678901234567");
+        assert_eq!(body["all_select"], false);
+        assert_eq!(body["not_del_item_id"].as_array().unwrap().len(), 0);
+        assert_eq!(body["is_online"], true);
+        assert_eq!(body["tab_type"], 13);
+        let offline = reservation_delete_body("7512345678901234567", false);
+        assert_eq!(offline["is_online"], false);
     }
 }

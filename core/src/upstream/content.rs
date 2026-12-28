@@ -115,6 +115,31 @@ fn detail_collect_count(vd: &Value) -> i64 {
     (jnum(&vd["followed_cnt"]) as i64).max(0)
 }
 
+/// 连载剧更新频率：上游详情 `video_data.update_info.show_update_frequency`。
+/// 已完结或字段缺失时返回空串；去掉 HTML 标签并按字符截断到 64 个。
+fn detail_update_frequency(vd: &Value, serial_status: SerialStatus) -> String {
+    if serial_status != SerialStatus::Ongoing {
+        return String::new();
+    }
+    let raw = jstr(&vd["update_info"]["show_update_frequency"]);
+    let without_tags = strip_html_tags(&raw);
+    without_tags.trim().chars().take(64).collect()
+}
+
+fn strip_html_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SerialStatus {
@@ -143,6 +168,9 @@ pub struct Detail {
     /// 上游原始状态文案（如「全215集」「更新至350集」），仅用于排查/兜底
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub status_text: String,
+    /// 连载剧更新频率文案（上游 `update_info.show_update_frequency`，如「每周三、周五更新」）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub update_frequency: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub rating: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1666,6 +1694,7 @@ impl Content {
         };
         let (serial_status, status_text) =
             infer_serial_status(count, episodes.is_empty(), raw_series_status, &subtitles);
+        let update_frequency = detail_update_frequency(vd, serial_status);
         let d = Detail {
             id: id.to_string(),
             title: title.clone(),
@@ -1674,6 +1703,7 @@ impl Content {
             count,
             serial_status,
             status_text,
+            update_frequency,
             rating,
             heat,
             tag: jstr(&vd["video_tag_info"]["text"]),
@@ -8026,16 +8056,32 @@ mod serial_status_tests {
     }
 
     #[test]
+    fn detail_update_frequency_reads_ongoing_update_info() {
+        let vd = serde_json::json!({
+            "update_info": { "show_update_frequency": " 每周三、周五<b>更新</b>2集 " }
+        });
+        assert_eq!(detail_update_frequency(&vd, SerialStatus::Ongoing), "每周三、周五更新2集");
+        assert_eq!(detail_update_frequency(&vd, SerialStatus::Finished), "");
+        assert_eq!(detail_update_frequency(&serde_json::json!({}), SerialStatus::Ongoing), "");
+        let long = serde_json::json!({
+            "update_info": { "show_update_frequency": "更".repeat(80) }
+        });
+        assert_eq!(detail_update_frequency(&long, SerialStatus::Ongoing).chars().count(), 64);
+    }
+
+    #[test]
     fn detail_serializes_serial_status_fields() {
         let d = Detail {
             id: "1".into(),
             serial_status: SerialStatus::Ongoing,
             status_text: "更新至12集".into(),
+            update_frequency: "每周三更新".into(),
             ..Default::default()
         };
         let v = serde_json::to_value(&d).unwrap();
         assert_eq!(v["serialStatus"], "ongoing");
         assert_eq!(v["statusText"], "更新至12集");
+        assert_eq!(v["updateFrequency"], "每周三更新");
     }
 
     #[test]
