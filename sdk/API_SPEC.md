@@ -141,7 +141,7 @@
 | `category.list` | `{"type":"all","board":"...","selected":{},"offset":0,"session":"","maxRounds":4}` | 多维组合筛选列表（可选 `maxRounds` 覆盖单次最大翻页轮次） |
 | `search` | `{"q":"关键词","page":1}` | 在线搜索（支持剧名/演员） |
 | `suggest` | `{"q":"关键词","mode":"fused","limit":10,"forceRefresh":false}` | 搜索联想词与直达剧卡（支持按次覆盖 `mode` / `limit` / `forceRefresh`） |
-| `detail` | `{"id":"seriesId","lite":false,"fresh":false}` | 剧集详情、全集列表、演职员、分季标记及本地/云端进度（`fresh`/`forceRefresh` 强制回源）；返回 `serialStatus`（`finished`=已完结 / `ongoing`=连载中 / `upcoming`=待上线 / `unknown`=未知）与可选 `statusText`（上游状态原文案，如「全215集」「更新至350集」）；返回 `collectCount`（收藏/追剧人数，缺失时为 0） |
+| `detail` | `{"id":"seriesId","lite":false,"fresh":false}` | 剧集详情、全集列表、演职员、分季标记及本地/云端进度（`fresh`/`forceRefresh` 强制回源）；返回 `serialStatus`（`finished`=已完结 / `ongoing`=连载中 / `upcoming`=待上线 / `unknown`=未知）与可选 `statusText`（上游状态原文案，如「全215集」「更新至350集」）；连载剧返回可选 `updateFrequency`（上游 `update_info.show_update_frequency` 去标签后的更新频率文案，如「每周三更新」）；返回 `collectCount`（收藏/追剧人数，缺失时为 0） |
 | `seasons` | `{"id":"seriesId","quick":false,"fresh":false}` | 同专辑多季列表（`fresh`/`forceRefresh` 强制回源） |
 | `book.info` | `{"series":"seriesId"}` | 以剧集为锚点返回原著资料：`id`（原著书籍 ID）、书名/短名、作者、封面、简介、标签、阅读量、字数、章节数、评分、`creationStatus`（0=已完结，1=连载中）与 `statusText` |
 | `related.works` | `{"id":"seriesId"}` | 官方相关作品扁平列表：`series[]`，含 `albumId`（官方系列/专辑 ID，单季为空）、`tag`（第N季/同IP）、`seasonIndex`、`seasonLabel`、`upcoming`、`firstVid`；前端按 `albumId || seriesId` 分组去重 |
@@ -168,7 +168,7 @@
 | `logout` | `{}` | 仅退出当前活跃账号并切回游客态，其它已保存账号完好保留；当前已是游客时为空操作 |
 | `history.list` / `history.delete` | `limit` / `seriesId` | 观看历史读取（优先云端，未登录走本地缓存）与删除 |
 | `favorites.list` / `favorite.set` | `seriesId`, `add` | 云端收藏读写（需已登录） |
-| `reservations.list` / `reservation.set` | `online`, `seriesId`, `add` | 在线/待上线预约读写 |
+| `reservations.list` / `reservation.set` / `reservation.cancel` | `online`, `seriesId`, `add`, `itemId` | 在线/待上线预约读写；`reservations.list` 返回 `itemId`（上游条目编号），取消预约用 `reservation.cancel` 传 `itemId` 与 `online` |
 | `progress.report` | `seriesId`, `vid`, `index`, `positionMs`, `title`, `cover`, `episodeCount` | 本地与云端播放进度上报 |
 
 ### 扩展能力：搜索发现 / 演员主创 / 详情扩展 / 分享短链 / 剧评写 / 用户与消息

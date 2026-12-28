@@ -782,6 +782,7 @@ impl AppCore {
             "favorite.set" => self.act_favorite_set(&acct, &params).await,
             "reservations.list" => self.act_reservations_list(&acct, &params).await,
             "reservation.set" => self.act_reservation_set(&acct, &params).await,
+            "reservation.cancel" => self.act_reservation_cancel(&acct, &params).await,
             "progress.report" => self.act_progress_report(&acct, &params).await,
 
             // ---------------- 多线程离线下载 ----------------
@@ -2623,6 +2624,19 @@ impl AppCore {
         let series_id = pstr(params, "seriesId");
         let add = params["add"].as_bool().unwrap_or(true);
         acct.set_reservation(&series_id, add).await?;
+        Ok(json!({ "ok": true }))
+    }
+
+    async fn act_reservation_cancel(&self, acct: &Arc<Account>, params: &Value) -> Result<Value, String> {
+        if !acct.user.logged_in() {
+            return Err("请先登录后再取消预约".into());
+        }
+        let mut item_id = pstr(params, "itemId");
+        if item_id.is_empty() {
+            item_id = pstr(params, "seriesId");
+        }
+        let online = params["online"].as_bool().unwrap_or(false);
+        acct.cancel_reservation(&item_id, online).await?;
         Ok(json!({ "ok": true }))
     }
 

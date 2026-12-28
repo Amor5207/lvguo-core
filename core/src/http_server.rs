@@ -937,6 +937,20 @@ async fn handle_api(req: &HttpRequest, core: &Arc<AppCore>, sid: &str) -> Result
                 .map_err(map_err)?;
             Ok((200, json!({ "ok": true, "reserved": add })))
         }
+        ("POST", "/api/reservation/cancel") => {
+            let b = body_json(req);
+            let item_id = b["itemId"]
+                .as_str()
+                .or_else(|| b["id"].as_str())
+                .or_else(|| b["seriesId"].as_str())
+                .unwrap_or("")
+                .to_string();
+            let online = b["online"].as_bool().unwrap_or(false);
+            core.dispatch_session(sid, "reservation.cancel", json!({ "itemId": item_id, "online": online }))
+                .await
+                .map_err(map_err)?;
+            Ok((200, json!({ "ok": true })))
+        }
         ("POST", "/api/progress") => {
             let mut b = body_json(req);
             if b.get("seriesId").is_none() {
