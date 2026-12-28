@@ -97,7 +97,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private int lastControlId,episodePage;
     private TextView favoriteButton,commentButton,danmakuButton;
     private TextView clockView;
-    private ProgressBar miniProgress;
+    private ink.pengfei.lvguo.ui.widget.MiniProgressView miniProgress;
     private long lastBackExitAt;
     private final java.text.SimpleDateFormat clockFmt=new java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault());
     private ink.pengfei.lvguo.ui.widget.DanmakuView danmaku;
@@ -328,10 +328,7 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         clockLp.topMargin=dp(24);clockLp.rightMargin=dp(32);
         root.addView(clockView,clockLp);
 
-        miniProgress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-        miniProgress.setMax(1000);
-        miniProgress.setProgressTintList(ColorStateList.valueOf(0xCC22C55E));
-        miniProgress.setProgressBackgroundTintList(ColorStateList.valueOf(0x33FFFFFF));
+        miniProgress=new ink.pengfei.lvguo.ui.widget.MiniProgressView(this);
         miniProgress.setFocusable(false);miniProgress.setClickable(false);
         miniProgress.setVisibility(View.GONE);
         root.addView(miniProgress,new FrameLayout.LayoutParams(-1,dp(3),Gravity.BOTTOM));
@@ -566,9 +563,55 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         }
         if(miniProgress!=null){
             boolean showMini=formal && !chromeVisible && !isEpisodeOpen() && !errorVisible()
-                    && App.prefs().getBoolean("player_mini_progress",false);
+                    && miniProgressMode()!=0;
+            if(showMini && miniProgress.getVisibility()!=View.VISIBLE){
+                miniProgress.snapToFraction(currentMiniProgressFraction());
+            }
             miniProgress.setVisibility(showMini?View.VISIBLE:View.GONE);
+            if(!showMini) miniProgress.cancelAnimation();
         }
+    }
+
+    /** 底部迷你进度条模式：0 关闭 / 1 当集进度 / 2 全剧进度。 */
+    public static final String[] MINI_PROGRESS_LABELS = {"关闭", "当集进度", "全剧进度"};
+
+    public static int miniProgressMode() {
+        android.content.SharedPreferences p = App.prefs();
+        if (p.contains("player_mini_progress_mode")) {
+            return Math.max(0, Math.min(2, p.getInt("player_mini_progress_mode", 0)));
+        }
+        return p.getBoolean("player_mini_progress", false) ? 1 : 0;
+    }
+
+    private int miniProgressTotalEpisodes() {
+        int total = episodes != null ? episodes.size() : 0;
+        if (total <= 0 && seriesDetail != null) {
+            total = Math.max(seriesDetail.episodeCount, seriesDetail.episodes == null ? 0 : seriesDetail.episodes.size());
+        }
+        return Math.max(0, total);
+    }
+
+    /** 当集内进度对应的整条细进度条比例：当集模式是当集比例，全剧模式是 (当前集索引 + 当集比例)/总集数。 */
+    private float miniProgressFraction(float within) {
+        within = Math.max(0f, Math.min(1f, within));
+        if (miniProgressMode() != 2) return within;
+        int total = miniProgressTotalEpisodes();
+        if (total <= 0) return within;
+        int current = Math.max(0, Math.min(total - 1, index));
+        return Math.max(0f, Math.min(1f, (current + within) / (float) total));
+    }
+
+    private float currentMiniProgressFraction() {
+        int duration = lastKnownDuration, position = startupPosition;
+        try {
+            if (prepared && player != null && firstFrame) {
+                int d = player.getDuration();
+                if (d > 0) duration = d;
+                position = player.getCurrentPosition();
+            }
+        } catch (IllegalStateException ignored) {}
+        float within = duration > 0 ? Math.max(0f, Math.min(1f, position / (float) duration)) : 0f;
+        return miniProgressFraction(within);
     }
     private void updateClockText(){
         if(clockView==null || clockView.getVisibility()!=View.VISIBLE)return;
@@ -1516,7 +1559,10 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 if(duration>0 && seekPreview<0){
                     int permille=(int)(position*1000L/duration);
                     timeline.setProgress(permille);
-                    if(miniProgress!=null)miniProgress.setProgress(permille);
+                    if(miniProgress!=null && miniProgressMode()!=0){
+                        float within=Math.max(0f,Math.min(1f,position/(float)duration));
+                        miniProgress.animateToFraction(miniProgressFraction(within),520L);
+                    }
                 }
                 if(seekPreview<0)setTimes(position,duration);
                 updateClockText();
@@ -2037,13 +2083,15 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
     private void openPlaybackSettings(int focus){
         boolean auto=App.prefs().getBoolean("autoplay_next",true);
         // 按 label 分发，条目是否出现不影响其它项的下标。
-        final String comment="本集评论",review="整部剧的剧评",detail="查看详情",autoNext="自动连播下一集",
+        final String comment="本集评论",review="整部剧的剧评",detail="查看详情",miniLabel="底部迷你进度条",
+                autoNext="自动连播下一集",
                 okKeyLabel="确定键行为",
                 portraitLabel="竖屏视频增强",remote="手机遥控";
         List<String> labels=new ArrayList<>(Arrays.asList(
                 comment,
                 review,
                 detail,
+                miniLabel+"\t"+MINI_PROGRESS_LABELS[miniProgressMode()],
                 autoNext+"\t"+(auto?"开启":"关闭"),
                 okKeyLabel+"\t"+(okDirectPause()?"单击暂停":"先显菜单")));
         labels.add(remote+"\t扫码连接");
@@ -2054,6 +2102,12 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
             if(label.startsWith(comment))showComments(true);
             else if(label.startsWith(review))showComments(false);
             else if(label.startsWith(detail))openSeriesDetailFromPlayer();
+            else if(label.startsWith(miniLabel))options(miniLabel,"隐藏控制栏时底部常驻细进度条：显示当集进度或全剧进度",
+                    Arrays.asList(MINI_PROGRESS_LABELS),miniProgressMode(),miniProgressMode(),k->{
+                App.prefs().edit().putInt("player_mini_progress_mode",k).remove("player_mini_progress").apply();
+                refreshPlayerOverlays();
+                openPlaybackSettings(labelIndex(labels,miniLabel));
+            });
             else if(label.startsWith(autoNext))options("自动连播下一集",Arrays.asList("开启","关闭"),auto?0:1,k->{setAutoNext(k==0);openPlaybackSettings(labelIndex(labels,autoNext));});
             else if(label.startsWith(okKeyLabel))options("确定键行为","控制栏隐藏时按遥控器 OK / 确定键的动作",Arrays.asList("先显示控制栏","单击直接暂停并显示控制栏"),okDirectPause()?1:0,okDirectPause()?1:0,k->{
                 App.prefs().edit().putBoolean("ok_direct_pause",k==1).apply();

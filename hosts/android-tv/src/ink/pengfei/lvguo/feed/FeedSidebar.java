@@ -607,8 +607,9 @@ public final class FeedSidebar {
     private CategoryRow addCategoryRow(LinearLayout column, boolean history, boolean loadMore,
                                        boolean favorite, String key, int index, String label) {
         int maxTextWidth = dp(history ? CATEGORY_HISTORY_W_DP - CATEGORY_STAR_W_DP : CATEGORY_FEED_W_DP);
-        TextView measure = text(label, 15, COLOR_TEXT, false);
-        int textWidth = (int) Math.ceil(measure.getPaint().measureText(label == null ? "" : label)) + dp(20);
+        // 聚焦会切换粗体，按粗体宽度预留行宽，避免加粗后轻微溢出触发横向滚动位移
+        TextView measure = text(label, 15, COLOR_TEXT, true);
+        int textWidth = (int) Math.ceil(measure.getPaint().measureText(label == null ? "" : label)) + dp(20) + dp(1);
         int rowWidth = Math.max(dp(24), Math.min(maxTextWidth, textWidth));
 
         HorizontalScrollView scroll = new HorizontalScrollView(activity);
@@ -663,7 +664,7 @@ public final class FeedSidebar {
                 scroll.post(() -> {
                     if (!tv.hasFocus()) return;
                     int max = Math.max(0, tv.getWidth() - scroll.getWidth());
-                    if (max <= 0) {
+                    if (max <= dp(3)) {
                         scroll.scrollTo(0, 0);
                         return;
                     }
