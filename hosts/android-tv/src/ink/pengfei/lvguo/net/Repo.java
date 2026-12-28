@@ -70,6 +70,8 @@ public final class Repo {
         /** 连载状态：finished / ongoing / upcoming / unknown（旧 Core 无字段时按 unknown 处理）。 */
         public String serialStatus = "unknown";
         public String statusText = "";
+        /** 连载剧更新频率文案（旧 Core 无字段时为空）。 */
+        public String updateFrequency = "";
         public boolean isOngoing() { return "ongoing".equals(serialStatus); }
         public String rating = "";
         public String heatText = "";
@@ -274,6 +276,7 @@ public final class Repo {
         d.serialStatus = o.optString("serialStatus", "unknown");
         if (d.serialStatus == null || d.serialStatus.isEmpty()) d.serialStatus = "unknown";
         d.statusText = o.optString("statusText", "");
+        d.updateFrequency = o.optString("updateFrequency", "");
         d.rating = o.optString("rating");
         d.heatText = o.optString("heat");
         d.hotTag = o.optString("tag");

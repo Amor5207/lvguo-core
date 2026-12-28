@@ -28,6 +28,8 @@ public final class Account {
     /** 云端条目（历史 / 收藏 / 预约通用）。 */
     public static final class Entry {
         public String seriesId = "", title = "", cover = "", vid = "", desc = "", publishText = "";
+        /** 预约条目的上游编号（取消预约用；旧 Core 无该字段时回退 seriesId）。 */
+        public String itemId = "";
         public int episodeIndex, episodeCount, positionMs, durationMs;
         public long time, watchedMs, progressTime;
         public boolean online = true;
@@ -139,6 +141,15 @@ public final class Account {
                 .put("add", add));
     }
 
+    /** 从预约列表移除条目（已上线/待上线通用）。 */
+    public static void cancelReservation(Entry entry) throws Exception {
+        if (entry == null) throw new Exception("预约条目无效");
+        String itemId = entry.itemId != null && !entry.itemId.isEmpty() ? entry.itemId : entry.seriesId;
+        CoreBridge.call("reservation.cancel", new JSONObject()
+                .put("itemId", itemId == null ? "" : itemId)
+                .put("online", entry.online));
+    }
+
     /** 在待上线预约列表里按剧集编号查条目；未预约或未登录返回 null。 */
     public static Entry upcomingReservation(String seriesId) throws Exception {
         if (seriesId == null || seriesId.isEmpty()) return null;
@@ -202,6 +213,7 @@ public final class Account {
             e.vid = o.optString("vid");
             e.desc = o.optString("desc");
             e.publishText = o.optString("publishText");
+            e.itemId = o.optString("itemId");
             e.episodeIndex = o.optInt("episodeIndex");
             e.episodeCount = o.optInt("episodeCount");
             e.positionMs = o.optInt("positionMs");
