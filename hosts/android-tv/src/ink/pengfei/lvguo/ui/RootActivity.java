@@ -330,6 +330,7 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         if(mRoot==null){recreate();return;}
         final View old=mRoot;
         old.animate().alpha(0f).setDuration(140).withEndAction(()->{
+            Ui.adaptScreen(this);
             Ui.applyTheme(this);
             getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Ui.BG));
             applyImmersive();
@@ -414,13 +415,14 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
         LinearLayout.LayoutParams logoLp = Ui.lp(Ui.dp(this, Ui.RAIL_W), -2);
         logoLp.bottomMargin = Ui.dp(this, railLabels() ? 8 : 20);
         mLogoRow = logoRow;
-        rail.addView(logoRow, logoLp);
 
         LinearLayout menuItems = new LinearLayout(this);
         menuItems.setOrientation(LinearLayout.VERTICAL);
         menuItems.setClipChildren(false);
         menuItems.setClipToPadding(false);
         Ui.padding(menuItems, 0, 4, 0, 4);
+        // logo 作为滚动内容的第一项：放大显示后导航项可以把 logo 一起顶走，避免重叠
+        menuItems.addView(logoRow, logoLp);
         // 菜单超出屏幕高度时可以滚动（焦点移到哪里就滚到哪里）
         ScrollView menuScroll = new ink.pengfei.lvguo.ui.widget.FocusScrollView(this);
         menuScroll.setVerticalScrollBarEnabled(false);
@@ -432,6 +434,7 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
 
         for (int i = 0; i < NAV_TITLES.length; i++) {
             final int idx = NAV_TABS[i];
+            final int navPos = i;
             final NavItem it = new NavItem();
             it.index = idx;
 
@@ -458,6 +461,7 @@ public class RootActivity extends ink.pengfei.lvguo.PlaybackHostActivity {
             box.addView(navContent(icon, label), new FrameLayout.LayoutParams(-1, -1));
 
             box.setOnFocusChangeListener((v, has) -> {
+                if (has && navPos == 0) menuScroll.post(() -> menuScroll.smoothScrollTo(0, 0));
                 if (has && intentionalRailFocus) { if (idx == TAB_FEED) leaveCategoryFeedForStandard(); switchTab(idx, false); }
                 paintNav(it, it.index == navIndex(mCur));
             });

@@ -259,6 +259,13 @@ public class SettingsPage extends Page {
                     Ui.saveMode(i);
                     host.applyThemeInPlace("theme");
                 })));
+        look.items.add(new Item("ui_scale", "显示大小", () -> Ui.UI_SCALE_LABELS[Ui.uiScaleIndex()], row ->
+                TvDialog.choose(host, "显示大小", "整体放大界面、字体与卡片，每行卡片会相应减少",
+                        Ui.UI_SCALE_LABELS, Ui.uiScaleIndex(), row, i -> {
+                            if (i == Ui.uiScaleIndex()) return;
+                            App.prefs().edit().putInt("ui_scale", i).apply();
+                            host.applyThemeInPlace("ui_scale");
+                        })));
         look.items.add(new Item("rail_labels", "导航文字", () -> ink.pengfei.lvguo.ui.RootActivity.railLabels() ? "显示" : "隐藏", row ->
                 TvDialog.choose(host, "导航文字", null, new String[]{"显示", "隐藏"}, ink.pengfei.lvguo.ui.RootActivity.railLabels() ? 0 : 1, row, i -> {
                     App.prefs().edit().putBoolean("rail_labels", i == 0).apply();

@@ -269,26 +269,42 @@ public final class Ui {
         int longSide = Math.max(dm.widthPixels, dm.heightPixels);
         int shortSide = Math.min(dm.widthPixels, dm.heightPixels);
         float target = Math.min(longSide / 960f, shortSide / 540f);
-        float useDensity;
-        float useScaled;
-        int useDpi;
+        float baseDensity;
+        float baseScaled;
+        int baseDpi;
         if (target > 0.4f && target < sSysDensity - 0.01f) {
             float fontScale = sSysDensity > 0f ? (sSysScaledDensity / sSysDensity) : 1f;
             fontScale = Math.max(0.85f, Math.min(1.15f, fontScale));
-            useDensity = target;
-            useScaled = target * fontScale;
-            useDpi = Math.max(120, Math.round(target * 160f));
+            baseDensity = target;
+            baseScaled = target * fontScale;
+            baseDpi = Math.max(120, Math.round(target * 160f));
         } else {
-            useDensity = sSysDensity;
-            useScaled = sSysScaledDensity;
-            useDpi = sSysDensityDpi;
+            baseDensity = sSysDensity;
+            baseScaled = sSysScaledDensity;
+            baseDpi = sSysDensityDpi;
         }
+        float scale = uiScale();
+        float useDensity = baseDensity * scale;
+        float useScaled = baseScaled * scale;
+        int useDpi = Math.max(120, Math.round(baseDpi * scale));
         dm.density = useDensity;
         dm.scaledDensity = useScaled;
         dm.densityDpi = useDpi;
         appDm.density = useDensity;
         appDm.scaledDensity = useScaled;
         appDm.densityDpi = useDpi;
+    }
+
+    /** 显示大小档位：标准 / 大 / 特大。 */
+    public static final String[] UI_SCALE_LABELS = {"标准（100%）", "大（115%）", "特大（130%）"};
+    private static final float[] UI_SCALES = {1f, 1.15f, 1.3f};
+
+    public static int uiScaleIndex() {
+        return Math.max(0, Math.min(UI_SCALES.length - 1, App.prefs().getInt("ui_scale", 0)));
+    }
+
+    public static float uiScale() {
+        return UI_SCALES[uiScaleIndex()];
     }
 
     // ------------------------------------------------------------ 形状
