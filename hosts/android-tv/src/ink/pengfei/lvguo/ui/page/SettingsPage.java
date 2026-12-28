@@ -206,9 +206,14 @@ public class SettingsPage extends Page {
         play.items.add(new Item("speedlock", "保持倍速", () -> App.prefs().getBoolean("speed_lock", false) ? "开启" : "关闭", row ->
                 choiceOnOff(row, "保持倍速", "换集后沿用倍速", App.prefs().getBoolean("speed_lock", false),
                         on -> App.prefs().edit().putBoolean("speed_lock", on).apply())));
-        play.items.add(new Item("player_mini_progress", "底部迷你进度条", () -> App.prefs().getBoolean("player_mini_progress", false) ? "开启" : "关闭", row ->
-                choiceOnOff(row, "底部迷你进度条", "在正式播放页隐藏控制栏时底部常驻细进度条", App.prefs().getBoolean("player_mini_progress", false),
-                        on -> App.prefs().edit().putBoolean("player_mini_progress", on).apply())));
+        play.items.add(new Item("player_mini_progress", "底部迷你进度条",
+                () -> ink.pengfei.lvguo.PlaybackHostActivity.MINI_PROGRESS_LABELS[ink.pengfei.lvguo.PlaybackHostActivity.miniProgressMode()], row ->
+                TvDialog.choose(host, "底部迷你进度条", "在正式播放页隐藏控制栏时底部常驻细进度条：显示当集进度或全剧进度",
+                        ink.pengfei.lvguo.PlaybackHostActivity.MINI_PROGRESS_LABELS,
+                        ink.pengfei.lvguo.PlaybackHostActivity.miniProgressMode(), row, i -> {
+                            App.prefs().edit().putInt("player_mini_progress_mode", i).remove("player_mini_progress").apply();
+                            refreshRows();
+                        })));
         // 竖屏视频增强：合并「体验进阶 / 放大裁切 / 氛围背景」为单一预设项，保留原 prefs 键兼容。
         play.items.add(new Item("portrait_mode", "竖屏视频增强", SettingsPage::portraitModeSummary, row ->
                 TvDialog.choose(host, "竖屏视频增强", "开启放大画幅或氛围背景会改用 TextureView，略增性能开销",
