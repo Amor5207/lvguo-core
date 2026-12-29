@@ -220,12 +220,18 @@ public final class Browse {
     }
 
     public static JSONObject comments(String id, int offset) throws Exception {
-        return comments(id, null, offset);
+        return comments(id, null, offset, "");
     }
 
     public static JSONObject comments(String id, String episodeId, int offset) throws Exception {
+        return comments(id, episodeId, offset, "");
+    }
+
+    public static JSONObject comments(String id, String episodeId, int offset, String cursor) throws Exception {
         int off = Math.max(0, offset);
-        String key = off == 0 ? ("cm|" + (id == null ? "" : id) + "|" + (episodeId == null ? "" : episodeId)) : null;
+        String cur = cursor == null ? "" : cursor;
+        String key = off == 0 && cur.isEmpty()
+                ? ("cm|" + (id == null ? "" : id) + "|" + (episodeId == null ? "" : episodeId)) : null;
         if (key != null) {
             JSONObject hit = getEngagementCached(key, CM_CACHE_TTL_MS);
             if (hit != null) return hit;
@@ -234,6 +240,7 @@ public final class Browse {
                 .put("id", id == null ? "" : id)
                 .put("vid", episodeId == null ? "" : episodeId)
                 .put("offset", off);
+        if (!cur.isEmpty()) p.put("cursor", cur);
         JSONObject res = CoreBridge.call("comments", p);
         JSONArray src = res.optJSONArray("items");
         JSONArray mapped = new JSONArray();
@@ -243,7 +250,7 @@ public final class Browse {
                 if (it == null) continue;
                 JSONObject row = new JSONObject();
                 String cid = it.optString("id");
-                if (cid.isEmpty()) cid = id + "_" + offset + "_" + i;
+                if (cid.isEmpty()) cid = id + "_" + off + "_" + cur + "_" + i;
                 row.put("comment_id", cid);
                 row.put("text", it.optString("text"));
                 row.put("score", it.optString("score"));
@@ -257,6 +264,7 @@ public final class Browse {
         JSONObject out = new JSONObject();
         out.put("comment", mapped);
         out.put("comment_cnt", res.optLong("comment_cnt", res.optLong("total", mapped.length())));
+        out.put("cursor", res.optString("cursor", ""));
         int next = res.optInt("next_offset", offset + mapped.length());
         out.put("next_offset", next);
         out.put("has_more", res.optBoolean("has_more", false));
