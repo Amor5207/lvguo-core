@@ -1715,11 +1715,14 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
                 ui.post(()->{if(destroyed || request!=sequence)return;
                     if(next==null && upcoming!=null){promptUpcomingSeason(upcoming,alreadyReserved);return;}
                     if(next==null){finishPlayback(true);return;}
-                    android.util.Log.i("TVPlayback","Continue season="+next.number);
-                    android.content.Intent intent=new android.content.Intent(this,PlayerActivity.class);
-                    intent.putExtra(EXTRA_SERIES,next.id).putExtra(EXTRA_TITLE,next.title).putExtra(EXTRA_COVER,next.cover).putExtra(EXTRA_INDEX,0);
-                    // Reuse this Activity so lifecycle transitions cannot leave the next season paused.
-                    feedSwitching=true;changePlaybackIntent(intent);
+                    Store.Item seen=Store.watched(next.id);
+                    boolean hasHistory=seen!=null && (seen.episodeIndex>0 || seen.lastEpisode>1);
+                    if(hasHistory){
+                        finishPlayback(true);
+                        showNextSeasonHistoryDialog(next,seen,request);
+                        return;
+                    }
+                    openFollowingSeason(next,null,false);
                 });
             }catch(Exception error){ui.post(()->{if(destroyed || request!=sequence)return;finishPlayback(false);readyHint.setText((detail!=null && detail.isOngoing()?"已追到最新一集":"本季已播完")+" · 下一季加载失败");});}});
             return;
@@ -1735,6 +1738,59 @@ public class PlaybackHostActivity extends Activity implements SurfaceHolder.Call
         if(!ink.pengfei.lvguo.net.Session.loggedIn()){readyHint.setText(prefix+" · "+label+"尚未上线");return;}
         readyHint.setText(prefix+" · "+label+"尚未上线");
         showUpcomingReserveDialog(season,label,prefix);
+    }
+    /** 季末自动续播发现下一季已有观看记录：询问续播原进度还是从第 1 集开始，样式与预约弹窗一致。 */
+    private void showNextSeasonHistoryDialog(final Repo.Season next,final Store.Item seen,final int request){
+        final android.app.Dialog dialog=new android.app.Dialog(this);
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        LinearLayout panel=Ui.column(this);
+        Ui.padding(panel,28,24,28,24);
+        panel.setBackground(Ui.roundStroke(this,Ui.SURFACE,16,Ui.SEPARATOR,1));
+        final String seasonLabel="第 "+next.number+" 季";
+        final int savedEpisode=Math.max(1,seen.lastEpisode>0?seen.lastEpisode:seen.episodeIndex+1);
+        final TextView title=Ui.text(this,seasonLabel+"有观看记录",22,Ui.TEXT,true);
+        panel.addView(title,Ui.lp(-1,-2));
+        final TextView body=Ui.text(this,"上次看到第 "+savedEpisode+" 集，是否继续观看？",15,Ui.TEXT_2,false);
+        LinearLayout.LayoutParams blp=Ui.lp(-1,-2);blp.topMargin=Ui.dp(this,14);panel.addView(body,blp);
+        LinearLayout actions=Ui.row(this);actions.setGravity(Gravity.RIGHT);
+        LinearLayout.LayoutParams aps=Ui.lp(-1,-2);aps.topMargin=Ui.dp(this,24);panel.addView(actions,aps);
+        final TextView fromStart=Ui.action(this,"从第 1 集开始",-1,false);
+        final TextView resume=Ui.action(this,"继续第 "+savedEpisode+" 集",-1,false);
+        actions.addView(fromStart,Ui.lp(-2,Ui.dp(this,46)));
+        LinearLayout.LayoutParams rl=Ui.lp(-2,Ui.dp(this,46));rl.leftMargin=Ui.dp(this,18);actions.addView(resume,rl);
+        dialog.setContentView(panel);Ui.popIn(panel);dialog.setCanceledOnTouchOutside(false);Ui.closeOnBack(dialog);
+        dialog.show();
+        android.view.Window w=dialog.getWindow();
+        if(w!=null){w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));w.setLayout(Math.min(Ui.dp(this,520),getResources().getDisplayMetrics().widthPixels-Ui.dp(this,40)),-2);w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);w.setDimAmount(.55f);}
+        resume.requestFocus();
+        resume.setOnClickListener(v->{
+            dialog.dismiss();
+            if(destroyed || request!=sequence)return;
+            openFollowingSeason(next,seen,true);
+        });
+        fromStart.setOnClickListener(v->{
+            dialog.dismiss();
+            if(destroyed || request!=sequence)return;
+            openFollowingSeason(next,null,false);
+        });
+    }
+    private void openFollowingSeason(Repo.Season next,Store.Item seen,boolean resume){
+        if(destroyed || next==null)return;
+        android.util.Log.i("TVPlayback","Continue season="+next.number+" resume="+resume);
+        android.content.Intent intent=new android.content.Intent(this,PlayerActivity.class);
+        int targetIndex=0,position=0;
+        if(resume && seen!=null){
+            targetIndex=Math.max(0,seen.episodeIndex);
+            position=Math.max(0,seen.positionMs);
+        }
+        intent.putExtra(EXTRA_SERIES,next.id).putExtra(EXTRA_TITLE,next.title).putExtra(EXTRA_COVER,next.cover).putExtra(EXTRA_INDEX,targetIndex);
+        if(resume && seen!=null){
+            intent.putExtra("position_ms",position);
+            if(seen.vid!=null && !seen.vid.isEmpty())intent.putExtra(EXTRA_VID,seen.vid).putExtra(EXTRA_EPISODE_NO,Math.max(1,seen.lastEpisode));
+        }
+        // Reuse this Activity so lifecycle transitions cannot leave the next season paused.
+        feedSwitching=true;changePlaybackIntent(intent);
+        notice("开始播放第 "+next.number+" 季",3000);
     }
     /** 播完提示弹窗：点预约后不关闭，预约成功就地把日期显示在弹窗里；进度条下方提示不加日期。 */
     private void showUpcomingReserveDialog(final Repo.Season season,final String label,final String prefix){
