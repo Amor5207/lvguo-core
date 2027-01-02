@@ -59,6 +59,9 @@ pub struct Series {
     pub cover: String,
     pub episodes: i32,
     pub plays: i64,
+    /// 上游列表推荐文案（如「9435万热度」「998万推荐」），缺失时为空
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub recommend_text: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub intro: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -5780,6 +5783,22 @@ fn clean_book_name(raw: &str) -> String {
     text.to_string()
 }
 
+fn series_recommend_text_from_map(map: &serde_json::Map<String, Value>) -> String {
+    if let Some(item) = map.get("rec_text_item").and_then(Value::as_object) {
+        for key in ["RecommendText", "recommend_text", "text", "rec_text"] {
+            if let Some(v) = item.get(key) {
+                let text = jstr(v).trim().to_string();
+                if !text.is_empty() {
+                    return text;
+                }
+            }
+        }
+    }
+    map.get("rec_text")
+        .map(|v| jstr(v).trim().to_string())
+        .unwrap_or_default()
+}
+
 fn collect_series(v: &Value, out: &mut Vec<Series>, seen: &mut HashSet<String>) {
     match v {
         Value::Array(arr) => {
@@ -5810,6 +5829,7 @@ fn collect_series(v: &Value, out: &mut Vec<Series>, seen: &mut HashSet<String>) 
                         jstr(map.get("play_cnt").unwrap_or(&Value::Null)),
                         jstr(map.get("series_play_cnt").unwrap_or(&Value::Null)),
                     ))) as i64,
+                    recommend_text: series_recommend_text_from_map(map),
                     intro: nz(
                         jstr(map.get("video_desc").unwrap_or(&Value::Null)),
                         jstr(map.get("series_intro").unwrap_or(&Value::Null)),
@@ -7240,6 +7260,68 @@ mod live_playback_tests {
 
     #[tokio::test]
     #[ignore = "requires live upstream network"]
+    async fn live_rank_series_recommend_text_smoke() {
+        let root = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir()).join("target");
+        let dir = root.join(format!("lvguo-rank-stats-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let http = build_http_client(15);
+        let config = default_playback_config();
+        let devices = Arc::new(DeviceStore::new_with_profile(
+            &dir,
+            http.clone(),
+            config.device_profile.clone(),
+        ));
+        let content = Content::new_with_config(http.clone(), devices, config);
+        for board in [
+            BOARD_HOT,
+            BOARD_RECOMMEND,
+            "comic_series_hot_rank",
+            "human_hot_sc",
+            "ai_playlet_hot_sc",
+        ] {
+            match content.rank("", board, 0, "").await {
+                Ok(page) => {
+                    let rec_n = page.items.iter().filter(|s| !s.recommend_text.is_empty()).count();
+                    println!(
+                        "board={board} items={} recommendText={}",
+                        page.items.len(),
+                        rec_n
+                    );
+                    for s in page.items.iter().take(5) {
+                        println!(
+                            "  id={} plays={} recommendText={:?}",
+                            s.id, s.plays, s.recommend_text
+                        );
+                    }
+                }
+                Err(e) => println!("board={board} err={e}"),
+            }
+        }
+        match content
+            .landpage_list("", "short_play", &HashMap::new(), &[], 0, 12, "")
+            .await
+        {
+            Ok(page) => {
+                let rec_n = page.items.iter().filter(|s| !s.recommend_text.is_empty()).count();
+                println!(
+                    "landpage short_play items={} recommendText={}",
+                    page.items.len(),
+                    rec_n
+                );
+                for s in page.items.iter().take(5) {
+                    println!(
+                        "  id={} plays={} recommendText={:?}",
+                        s.id, s.plays, s.recommend_text
+                    );
+                }
+            }
+            Err(e) => println!("landpage short_play err={e}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live upstream network"]
     async fn live_book_info_and_related_works_smoke() {
         let dir = std::env::temp_dir().join(format!("lvguo-ip-test-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("create temp dir");
@@ -8050,5 +8132,36 @@ mod serial_status_tests {
         };
         let v = serde_json::to_value(&d).unwrap();
         assert_eq!(v["collectCount"], 1855780);
+    }
+
+    #[test]
+    fn collect_series_parses_recommend_text() {
+        let payload = serde_json::json!([
+            {
+                "series_id": "1", "series_title": "A", "cover": "https://example.com/a.jpg",
+                "episode_cnt": 10, "play_cnt": "985",
+                "rec_text_item": {"RecommendText": "9435万热度"}
+            },
+            {
+                "series_id": "2", "series_title": "B", "cover": "https://example.com/b.jpg",
+                "episode_cnt": 20, "play_cnt": 1000, "rec_text": "998万推荐"
+            },
+            {
+                "series_id": "3", "series_title": "C", "cover": "https://example.com/c.jpg",
+                "episode_cnt": 5
+            }
+        ]);
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        collect_series(&payload, &mut out, &mut seen);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].plays, 985);
+        assert_eq!(out[0].recommend_text, "9435万热度");
+        assert_eq!(out[1].recommend_text, "998万推荐");
+        assert_eq!(out[2].recommend_text, "");
+        let v = serde_json::to_value(&out[0]).unwrap();
+        assert_eq!(v["recommendText"], "9435万热度");
+        let empty = serde_json::to_value(Series::default()).unwrap();
+        assert!(empty.get("recommendText").is_none());
     }
 }
