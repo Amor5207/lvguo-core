@@ -1578,6 +1578,11 @@ public class DetailPage extends Page {
             if (meta.length() > 0) meta.append("   ·   ");
             meta.append("付费");
         }
+        String category = formatCategory(mDetail.category);
+        if (!category.isEmpty()) {
+            if (meta.length() > 0) meta.append("   ·   ");
+            meta.append(category);
+        }
         mBaseMeta = meta.toString();
         applyMetaText();
 
@@ -1640,6 +1645,20 @@ public class DetailPage extends Page {
                 && progress.positionMs >= progress.durationMs - 1000
                 && idx + 1 < count) idx++;
         return idx;
+    }
+
+    /** 主题分类：拆分 Core 返回的逗号分隔文案，去空去重后用「 / 」连接。 */
+    private static String formatCategory(String raw) {
+        if (raw == null) return "";
+        StringBuilder out = new StringBuilder();
+        java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+        for (String part : raw.split(",")) {
+            String name = part.trim();
+            if (name.isEmpty() || "null".equalsIgnoreCase(name) || !seen.add(name)) continue;
+            if (out.length() > 0) out.append(" / ");
+            out.append(name);
+        }
+        return out.toString();
     }
 
     private static String formatHeat(String raw) {
