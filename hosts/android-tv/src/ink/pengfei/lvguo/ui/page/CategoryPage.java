@@ -2,6 +2,7 @@ package ink.pengfei.lvguo.ui.page;
 
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -33,6 +34,7 @@ import ink.pengfei.lvguo.ui.Page;
 import ink.pengfei.lvguo.ui.Ui;
 import ink.pengfei.lvguo.ui.widget.CardActions;
 import ink.pengfei.lvguo.ui.widget.CardGrid;
+import ink.pengfei.lvguo.ui.widget.FlowLayout;
 import ink.pengfei.lvguo.ui.widget.FocusScrollView;
 import ink.pengfei.lvguo.ui.widget.SkeletonView;
 
@@ -50,7 +52,17 @@ public final class CategoryPage extends Page {
     private final Map<String, JSONObject> optionsByGenre = new LinkedHashMap<>();
     private final Map<String, Map<String, LandpageChannels.Resolved>> resolvedByGenre = new LinkedHashMap<>();
     private final Map<TextView, String[]> chips = new LinkedHashMap<>();
-    private final List<List<TextView>> filterRows = new ArrayList<>();
+    private final List<FilterBlock> filterBlocks = new ArrayList<>();
+
+    private static final class FilterBlock {
+        final List<TextView> chips;
+        final FlowLayout flow;
+
+        FilterBlock(List<TextView> chips, FlowLayout flow) {
+            this.chips = chips;
+            this.flow = flow;
+        }
+    }
 
     private LandpageMergePager pager;
     private int generation, nav, emptyPages, shownCount;
@@ -345,7 +357,7 @@ public final class CategoryPage extends Page {
         }
         groups.removeAllViews();
         chips.clear();
-        filterRows.clear();
+        filterBlocks.clear();
         first = null;
         if (options == null) return;
 
@@ -383,18 +395,16 @@ public final class CategoryPage extends Page {
             addFilterGroup("背景", "background", groupByKey.optJSONObject("background"));
         } else {
             String[] categories = {"题材向", "人设向", "场景向"};
-            String[] rowTitles = {"选题", "", ""};
-            for (int c = 0; c < categories.length; c++) {
-                String category = categories[c];
-                List<String[]> items = new ArrayList<>();
-                if (c == 0) items.add(new String[]{"channel", "channel", "", "全部"});
+            List<String[]> items = new ArrayList<>();
+            items.add(new String[]{"channel", "channel", "", "全部"});
+            for (String category : categories) {
                 for (LandpageChannels.Channel channel : LandpageChannels.all()) {
                     if (!category.equals(channel.category)) continue;
                     if (!channelAvailable(channel.id)) continue;
                     items.add(new String[]{"channel", "channel", channel.id, channel.label});
                 }
-                if (c == 0 || items.size() > 0) addRow(rowTitles[c], items);
             }
+            addWrappingRow("选题", items);
         }
         if (state.isEnabled("sort")) addFilterGroup("推荐", "sort", groupByKey.optJSONObject("sort"));
         if (state.isEnabled("status")) addFilterGroup("状态", "status", groupByKey.optJSONObject("status"));
@@ -403,6 +413,7 @@ public final class CategoryPage extends Page {
         paint();
         if (nav != 0) bindNav(nav);
         bindFilterNavigation();
+        groups.post(this::bindFilterNavigation);
         if (focusKind != null) {
             TextView target = findChip(focusKind, focusKey, focusId);
             if (target == null) target = findFirstChip(focusKind, focusKey);
@@ -482,29 +493,65 @@ public final class CategoryPage extends Page {
 
         List<TextView> rowChips = new ArrayList<>();
         for (String[] item : items) {
-            final String kind = item[0], key = item[1], id = item[2], text = item[3];
-            TextView chip = Ui.text(ctx, text, 15, Ui.TEXT_2, false);
-            chip.setSingleLine(true);
-            chip.setFocusable(true);
-            chip.setId(View.generateViewId());
-            Ui.padding(chip, 10, 0, 10, 0);
-            chip.setIncludeFontPadding(false);
-            chip.setMinHeight(0);
-            chip.setGravity(Gravity.CENTER);
-            chip.setLineSpacing(0, 1f);
-            chips.put(chip, new String[]{kind, key, id});
-            chip.setOnFocusChangeListener((v, has) -> {
-                paint();
-                if (has) strip.post(() -> strip.smoothScrollTo(Math.max(0, chip.getLeft() - (strip.getWidth() - chip.getWidth()) / 2), 0));
-            });
-            chip.setOnClickListener(v -> onChipClick(kind, key, id));
+            TextView chip = createChip(item, strip);
             LinearLayout.LayoutParams lp = Ui.lp(-2, Ui.dp(ctx, 32));
             lp.rightMargin = Ui.dp(ctx, 4);
             row.addView(chip, lp);
             rowChips.add(chip);
-            if (first == null) first = chip;
         }
-        filterRows.add(rowChips);
+        filterBlocks.add(new FilterBlock(rowChips, null));
+    }
+
+    private void addWrappingRow(String label, List<String[]> items) {
+        if (items.isEmpty()) return;
+        LinearLayout line = Ui.row(ctx);
+        line.setGravity(Gravity.TOP);
+        TextView title = Ui.text(ctx, label, 15, Ui.TEXT_3, false);
+        title.setSingleLine(true);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        line.addView(title, Ui.lp(Ui.dp(ctx, 52), Ui.dp(ctx, 36)));
+
+        FlowLayout flow = new FlowLayout(ctx);
+        Ui.padding(flow, 4, 1, 0, 1);
+        line.addView(flow, Ui.lp(0, -2, 1));
+        groups.addView(line, Ui.lp(-1, -2));
+
+        List<TextView> rowChips = new ArrayList<>();
+        for (String[] item : items) {
+            TextView chip = createChip(item, null);
+            ViewGroup.MarginLayoutParams lp = new ViewGroup.MarginLayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(ctx, 32));
+            lp.rightMargin = Ui.dp(ctx, 4);
+            lp.bottomMargin = Ui.dp(ctx, 4);
+            flow.addView(chip, lp);
+            rowChips.add(chip);
+        }
+        filterBlocks.add(new FilterBlock(rowChips, flow));
+        flow.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> bindFilterNavigation());
+    }
+
+    private TextView createChip(final String[] item, HorizontalScrollView strip) {
+        final String kind = item[0], key = item[1], id = item[2], text = item[3];
+        TextView chip = Ui.text(ctx, text, 15, Ui.TEXT_2, false);
+        chip.setSingleLine(true);
+        chip.setFocusable(true);
+        chip.setId(View.generateViewId());
+        Ui.padding(chip, 10, 0, 10, 0);
+        chip.setIncludeFontPadding(false);
+        chip.setMinHeight(0);
+        chip.setGravity(Gravity.CENTER);
+        chip.setLineSpacing(0, 1f);
+        chips.put(chip, new String[]{kind, key, id});
+        chip.setOnFocusChangeListener((v, has) -> {
+            paint();
+            if (has && strip != null) {
+                strip.post(() -> strip.smoothScrollTo(
+                        Math.max(0, chip.getLeft() - (strip.getWidth() - chip.getWidth()) / 2), 0));
+            }
+        });
+        chip.setOnClickListener(v -> onChipClick(kind, key, id));
+        if (first == null) first = chip;
+        return chip;
     }
 
     private void bindFilterNavigation() {
@@ -516,24 +563,76 @@ public final class CategoryPage extends Page {
         if (settingsBtn != null) {
             settingsBtn.setNextFocusDownId(firstId);
         }
-        for (int r = 0; r < filterRows.size(); r++) {
-            List<TextView> row = filterRows.get(r);
-            List<TextView> prev = r > 0 ? filterRows.get(r - 1) : null;
-            List<TextView> next = r + 1 < filterRows.size() ? filterRows.get(r + 1) : null;
+        for (FilterBlock block : filterBlocks) {
+            if (block.flow == null || block.chips.isEmpty()) continue;
+            for (int i = 0; i < block.chips.size(); i++) {
+                TextView chip = block.chips.get(i);
+                if (i > 0) chip.setNextFocusLeftId(block.chips.get(i - 1).getId());
+                if (i + 1 < block.chips.size()) chip.setNextFocusRightId(block.chips.get(i + 1).getId());
+            }
+        }
+        List<List<TextView>> visualRows = new ArrayList<>();
+        for (FilterBlock block : filterBlocks) {
+            if (block.flow == null || block.chips.isEmpty()) {
+                if (!block.chips.isEmpty()) visualRows.add(block.chips);
+                continue;
+            }
+            List<TextView> line = new ArrayList<>();
+            int lineTop = Integer.MIN_VALUE;
+            for (TextView chip : block.chips) {
+                int top = chip.getTop();
+                if (!line.isEmpty() && Math.abs(top - lineTop) > 1) {
+                    visualRows.add(line);
+                    line = new ArrayList<>();
+                    lineTop = top;
+                } else if (line.isEmpty()) {
+                    lineTop = top;
+                }
+                line.add(chip);
+            }
+            if (!line.isEmpty()) visualRows.add(line);
+        }
+        for (int r = 0; r < visualRows.size(); r++) {
+            List<TextView> row = visualRows.get(r);
+            List<TextView> prev = r > 0 ? visualRows.get(r - 1) : null;
+            List<TextView> next = r + 1 < visualRows.size() ? visualRows.get(r + 1) : null;
             for (int c = 0; c < row.size(); c++) {
                 TextView chip = row.get(c);
                 if (prev != null) {
-                    chip.setNextFocusUpId(prev.get(Math.min(c, prev.size() - 1)).getId());
+                    chip.setNextFocusUpId(nearestChip(chip, prev, c).getId());
                 } else if (feedBtn != null) {
                     chip.setNextFocusUpId(feedBtn.getId());
                 } else if (settingsBtn != null) {
                     chip.setNextFocusUpId(settingsBtn.getId());
                 }
                 if (next != null) {
-                    chip.setNextFocusDownId(next.get(Math.min(c, next.size() - 1)).getId());
+                    chip.setNextFocusDownId(nearestChip(chip, next, c).getId());
                 }
             }
         }
+    }
+
+    private static TextView nearestChip(TextView from, List<TextView> row, int fallbackIndex) {
+        if (row.isEmpty()) return from;
+        if (from.getWidth() <= 0 || row.get(0).getWidth() <= 0) {
+            return row.get(Math.min(fallbackIndex, row.size() - 1));
+        }
+        int[] loc = new int[2];
+        from.getLocationInWindow(loc);
+        float fromX = loc[0] + from.getWidth() / 2f;
+        TextView best = row.get(0);
+        best.getLocationInWindow(loc);
+        float bestDist = Math.abs(loc[0] + best.getWidth() / 2f - fromX);
+        for (int i = 1; i < row.size(); i++) {
+            TextView candidate = row.get(i);
+            candidate.getLocationInWindow(loc);
+            float dist = Math.abs(loc[0] + candidate.getWidth() / 2f - fromX);
+            if (dist < bestDist) {
+                best = candidate;
+                bestDist = dist;
+            }
+        }
+        return best;
     }
 
     private void onChipClick(String kind, String key, String id) {
