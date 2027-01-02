@@ -1550,6 +1550,10 @@ public class DetailPage extends Page {
         StringBuilder meta = new StringBuilder();
         int cnt = mDetail.episodes.size();
         if (!seasonsLoading && cnt > 0) meta.append(mDetail.isOngoing() ? "更新至 " : "全 ").append(cnt).append(" 集");
+        if (mDetail.updateFrequency != null && !mDetail.updateFrequency.isEmpty()) {
+            if (meta.length() > 0) meta.append("   ·   ");
+            meta.append(formatUpstreamText(mDetail.updateFrequency));
+        }
         if (!seasonsLoading && mDetail.seasonIndex > 0) {
             if (meta.length() > 0) meta.append("   ·   ");
             meta.append("第 ").append(mDetail.seasonIndex).append(" 季");
@@ -1640,6 +1644,29 @@ public class DetailPage extends Page {
                 && progress.positionMs >= progress.durationMs - 1000
                 && idx + 1 < count) idx++;
         return idx;
+    }
+
+    /** 上游文案排版：数字与中文之间补一个空格，已有空格不重复添加。 */
+    private static String formatUpstreamText(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        StringBuilder out = new StringBuilder(raw.length() + 4);
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (i > 0) {
+                char prev = raw.charAt(i - 1);
+                boolean prevDigit = prev >= '0' && prev <= '9';
+                boolean curDigit = c >= '0' && c <= '9';
+                boolean prevCjk = isCjk(prev);
+                boolean curCjk = isCjk(c);
+                if ((prevDigit && curCjk) || (prevCjk && curDigit)) out.append(' ');
+            }
+            out.append(c);
+        }
+        return out.toString();
+    }
+
+    private static boolean isCjk(char c) {
+        return c >= 0x4E00 && c <= 0x9FFF;
     }
 
     private static String formatHeat(String raw) {

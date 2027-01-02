@@ -576,6 +576,8 @@ public class MePage extends Page {
                 card.setBadge(e.time > 0 ? date(e.time) : "待上线");
                 card.setOnClickListener(v -> host.openDetail(series(e.seriesId, e.title, e.cover, e.vid)));
             }
+            card.enableActions(PosterCard.dangerAction("取消预约", IconView.TRASH,
+                    () -> confirmCancelReservation(e, online, null)));
             reserveRow.add(card);
         }
         reserveRow.setVisibility(items.isEmpty() ? View.GONE : View.VISIBLE);
@@ -589,14 +591,53 @@ public class MePage extends Page {
     private void openAllReservations(String title, List<Account.Entry> items, boolean online) {
         List<Series> all = new ArrayList<>();
         java.util.Map<String, String> badges = new java.util.HashMap<>();
+        java.util.Map<String, Account.Entry> byId = new java.util.HashMap<>();
         String fallback = online ? "已上线" : "待上线";
         for (Account.Entry e : items) {
             all.add(series(e.seriesId, e.title, e.cover, e.vid));
-            if (e.seriesId != null) badges.put(e.seriesId, e.time > 0 ? date(e.time) : fallback);
+            if (e.seriesId != null) {
+                badges.put(e.seriesId, e.time > 0 ? date(e.time) : fallback);
+                byId.put(e.seriesId, e);
+            }
         }
-        host.openList(ListPage.of(title, all, (card, s) -> {
+        final ListPage[] page = new ListPage[1];
+        page[0] = ListPage.of(title, all, (card, s) -> {
             String badge = s != null ? badges.get(s.seriesId) : null;
             if (badge != null && !badge.isEmpty()) card.setBadge(badge);
+            Account.Entry entry = s != null ? byId.get(s.seriesId) : null;
+            if (entry != null) {
+                card.enableActions(PosterCard.dangerAction("取消预约", IconView.TRASH,
+                        () -> confirmCancelReservation(entry, online, () -> {
+                            if (page[0] != null) page[0].remove(entry.seriesId);
+                        })));
+            }
+        });
+        host.openList(page[0]);
+    }
+
+    /** 预约卡片菜单键/长按：二次确认后取消预约，成功后本地移除并刷新统计。 */
+    private void confirmCancelReservation(Account.Entry entry, boolean online, Runnable onRemoved) {
+        if (entry == null) return;
+        String name = entry.title == null || entry.title.isEmpty() ? "这部预约" : "《" + entry.title + "》";
+        String message = online ? name + "已上线，取消后将不再保留这条预约。" : name + "上线后将不再提醒。";
+        TvDialog.confirm(host, "取消预约？", message, "取消预约", () -> App.io().execute(() -> {
+            try {
+                Account.cancelReservation(entry);
+                host.runOnUiThread(() -> {
+                    List<Account.Entry> list = online ? onlineItems : offlineItems;
+                    if (list != null) list.remove(entry);
+                    if (online) onlineTotal = Math.max(0, onlineTotal - 1);
+                    else offlineTotal = Math.max(0, offlineTotal - 1);
+                    reservationCount = onlineTotal + offlineTotal;
+                    renderStats();
+                    renderReservationArea();
+                    if (onRemoved != null) onRemoved.run();
+                    host.toast("已取消预约");
+                });
+            } catch (Exception e) {
+                String err = e.getMessage() == null || e.getMessage().isEmpty() ? "请稍后重试" : e.getMessage();
+                host.runOnUiThread(() -> host.toast("取消预约失败：" + err));
+            }
         }));
     }
 
