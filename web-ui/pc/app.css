@@ -238,14 +238,16 @@ mark{background:none;color:var(--primary-text);font-weight:600}
 .dpage{padding:18px var(--gut) 64px}
 .dback{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 12px 0 8px;border-radius:999px;font-size:13.5px;font-weight:600;color:var(--text-2);background:var(--fill);margin-bottom:20px;transition:background .16s,color .16s}
 .dback:hover{background:var(--fill-2);color:var(--text)}
-.dhead{position:relative;display:flex;align-items:flex-end;gap:38px}
+.dhead{position:relative;display:flex;align-items:flex-start;gap:38px}
 .dposter{flex:none;width:224px;border-radius:14px;box-shadow:0 12px 30px -12px rgba(0,0,0,.28);view-transition-name:cover}
 .dinfo{flex:1;min-width:0;max-width:780px;padding-bottom:4px}
 .dinfo h1{font-size:clamp(26px,2.5vw,38px);line-height:1.18;font-weight:800;letter-spacing:-.02em;color:var(--text)}
 .dmeta{margin-top:12px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;font-size:13.5px;font-weight:500;color:var(--text-3)}
-.dmeta .dot{width:3px;height:3px;border-radius:50%;background:var(--text-4)}
+.dpage .dmeta{flex-wrap:nowrap;white-space:nowrap}
+.dmeta .dot{width:3px;height:3px;border-radius:50%;background:var(--text-4);flex:none}
 .dmeta .star{color:var(--gold);font-weight:700}
 .dmeta .pill{height:22px;padding:0 8px;border-radius:6px;display:inline-flex;align-items:center;font-size:11.5px;font-weight:600;background:var(--fill);color:var(--text-2)}
+.dmeta-cat{margin-top:8px;font-size:13.5px;font-weight:500;line-height:1.5;color:var(--text-3)}
 .dpage .dsec{margin-top:34px}
 .sh2{display:flex;align-items:center;gap:14px;margin-bottom:18px}
 .sh2 h2{font-size:20px;font-weight:700;letter-spacing:-.01em}
@@ -917,6 +919,7 @@ input[type=range]::-webkit-slider-thumb:hover{transform:scale(1.15)}
   .dposter{float:left;width:118px;margin:0 16px 8px 0;border-radius:12px}
   .dinfo h1{font-size:22px;padding-top:4px}
   .dmeta{margin-top:10px;font-size:13px;gap:4px 10px}
+  .dmeta-cat{margin-top:6px;font-size:13px}
   .dsoon{font-size:13.5px}
   .dintro{clear:both;margin-top:0;padding-top:14px;font-size:14px}
   .dcast{font-size:13.5px}
