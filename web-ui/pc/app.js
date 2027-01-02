@@ -103,6 +103,36 @@
     if (n >= 1e4) return (n / 1e4).toFixed(1) + '万';
     return n ? String(n) : '';
   }
+  function parseCount(raw) {
+    var s = String(raw == null ? '' : raw).trim();
+    if (!s) return NaN;
+    var m = s.match(/([0-9]+(?:\.[0-9]+)?)\s*(万|亿)?/);
+    if (!m) return NaN;
+    var n = parseFloat(m[1]);
+    if (m[2] === '亿') n *= 1e8;
+    else if (m[2] === '万') n *= 1e4;
+    return n;
+  }
+  function statText(n, label) {
+    n = +n || 0;
+    if (n <= 0) return '';
+    if (n >= 1e8) return Math.round(n / 1e8) + ' 亿' + label;
+    if (n >= 1e4) {
+      var wan = Math.round(n / 1e4);
+      return (wan >= 1e4 ? '1 亿' : wan + ' 万') + label;
+    }
+    return Math.round(n) + ' ' + label;
+  }
+  function categoryText(raw) {
+    var seen = Object.create(null), out = [];
+    String(raw == null ? '' : raw).split(',').forEach(function (part) {
+      var name = part.trim();
+      if (!name || name.toLowerCase() === 'null' || seen[name]) return;
+      seen[name] = 1;
+      out.push(name);
+    });
+    return out.join(' / ');
+  }
   function bookNameOf(raw) {
     var text = String(raw || '').trim();
     var m = text.match(/《([^》]+)》/);
@@ -728,14 +758,19 @@
   function playSeries(id) { openSeriesLoader(id); }
 
   // ------------------------------------------------------------ 主视觉
-  function metaHtml(s) {
+  function metaHtml(s, noCategory) {
     var m = [];
     if (s.rating) m.push('<span class="star">★ ' + esc(s.rating) + '</span>');
     if (s.serialStatus === 'ongoing') m.push('<span class="pill">连载中</span>');
     if (s.tag) m.push('<span class="pill">' + esc(s.tag) + '</span>');
     var n = s.episodes || s.count;
     var epTxt = n ? (s.serialStatus === 'ongoing' ? '更新至 ' + n + ' 集' : '全 ' + n + ' 集') : '';
-    return m.concat([epTxt, s.plays ? playsShort(s.plays) + ' 次播放' : ''].concat(cats(s, 3)).filter(Boolean).map(esc)).join('<span class="dot"></span>');
+    var plays = statText(s.plays, '次播放');
+    var heatRaw = String(s.heat == null ? '' : s.heat).trim(), heatNum = parseCount(heatRaw);
+    var heat = heatRaw ? (isFinite(heatNum) ? statText(heatNum, '热度') : heatRaw + '热度') : '';
+    var collect = statText(s.collectCount, '收藏');
+    var category = noCategory ? '' : categoryText(s.category);
+    return m.concat([epTxt, plays, heat, collect, category].filter(Boolean).map(esc)).join('<span class="dot"></span>');
   }
   function slide(s, on, kick, eager, acts) {
     return '<div class="hs' + (on ? ' on' : '') + '"><div class="bg" style="background-image:url(\'' + esc(LV.sized(s.cover, 24)) + '\')"></div><div class="art" data-info="' + s.id + '">' + LV.img(s.cover, s.title, 900, eager) + '</div><div class="scrim"></div>' +
@@ -1855,7 +1890,7 @@
     if (n === 0) { if (hops > 0) window.history.back(); else go('/'); setTimeout(function () { soonPopup(id); }, 60); return; }   // 未上线：弹窗预约，不进详情
     remember([{ id: id, title: d.title, cover: d.cover, episodes: d.count || n, intro: d.intro, plays: d.plays, category: d.category }]);
     title(d.title);
-    var info = { id: id, title: d.title, cover: d.cover, rating: d.rating, tag: d.tag, count: d.count || n, plays: d.plays, category: d.category, serialStatus: d.serialStatus };
+    var info = { id: id, title: d.title, cover: d.cover, rating: d.rating, tag: d.tag, count: d.count || n, plays: d.plays, category: d.category, serialStatus: d.serialStatus, heat: d.heat, collectCount: d.collectCount };
     if (!$('.dposter .im', root)) { $('.dposter', root).innerHTML = LV.img(d.cover, d.title, 600, true); }
     var long = (d.intro || '').length > 120;
     var rv = r.reservation || null, reserved = !!r.reserved;
@@ -1911,7 +1946,7 @@
     if (actors.length) castHtml += '<div class="dcast"><span class="dcast-label">主演</span>' +
       actors.slice(0, 10).map(function (c) { return castChip(c, 'actor'); }).join('') + '</div>';
     $('.dinfo', root).innerHTML = '<h1>' + esc(d.title) + '</h1>' +
-      (n === 0 ? '<div class="dsoon"><span class="tag">待上线</span>' + (when ? '<span>' + esc(when) + '</span>' : '') + '</div>' : '<div class="dmeta">' + metaHtml(info) + '</div>') +
+      (n === 0 ? '<div class="dsoon"><span class="tag">待上线</span>' + (when ? '<span>' + esc(when) + '</span>' : '') + '</div>' : '<div class="dmeta">' + metaHtml(info, true) + '</div>' + (categoryText(d.category) ? '<div class="dmeta-cat">' + esc(categoryText(d.category)) + '</div>' : '')) +
       (d.intro ? '<div class="dintro' + (long ? ' clamp' : '') + '"><p>' + esc(d.intro) + '</p>' + (long ? '<button class="more2" data-act="more">展开</button>' : '') + '</div>' : '') +
       authorRowHtml + castHtml +
       '<div class="dacts">' +
