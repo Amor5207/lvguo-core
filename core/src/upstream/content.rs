@@ -149,6 +149,9 @@ pub struct Detail {
     pub heat: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tag: String,
+    /// 主题分类（上游 category_schema 解析后逗号分隔，如「都市,逆袭」）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub category: String,
     pub plays: i64,
     /// 收藏/追剧人数（上游 video_data.followed_cnt）
     #[serde(default)]
@@ -1657,6 +1660,7 @@ impl Content {
                 });
             }
         }
+        let category = category_names(&jstr(&vd["category_schema"]));
         let album_id = jstr(&vd["related_album_id"]);
         let count = jnum(&vd["episode_cnt"]) as i32;
         let raw_series_status = match &vd["series_status"] {
@@ -1677,6 +1681,7 @@ impl Content {
             rating,
             heat,
             tag: jstr(&vd["video_tag_info"]["text"]),
+            category,
             plays: jnum(&vd["series_play_cnt"]) as i64,
             collect_count: detail_collect_count(vd),
             actors,
@@ -8050,5 +8055,25 @@ mod serial_status_tests {
         };
         let v = serde_json::to_value(&d).unwrap();
         assert_eq!(v["collectCount"], 1855780);
+    }
+
+    #[test]
+    fn detail_category_parses_category_schema() {
+        assert_eq!(
+            category_names("[{\"name\":\"都市\"},{\"name\":\"逆袭\"}]"),
+            "都市,逆袭"
+        );
+        assert_eq!(category_names("都市"), "都市");
+        assert_eq!(category_names(""), "");
+        assert_eq!(category_names("[]"), "");
+        assert_eq!(category_names("[{\"name\":\"\"},{\"name\":\"null\"}]"), "");
+        let d = Detail {
+            category: "都市,逆袭".into(),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&d).unwrap();
+        assert_eq!(v["category"], "都市,逆袭");
+        let empty = serde_json::to_value(Detail::default()).unwrap();
+        assert!(empty.get("category").is_none());
     }
 }

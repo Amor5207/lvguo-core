@@ -74,6 +74,8 @@ public final class Repo {
         public String rating = "";
         public String heatText = "";
         public String hotTag = "";
+        /** 主题分类（Core 解析 category_schema 后逗号分隔，如「都市,逆袭」）。 */
+        public String category = "";
         public long playCount;
         public long collectCount;
         public final List<String> actors = new ArrayList<>();
@@ -277,6 +279,7 @@ public final class Repo {
         d.rating = o.optString("rating");
         d.heatText = o.optString("heat");
         d.hotTag = o.optString("tag");
+        d.category = o.optString("category", "");
         d.playCount = o.optLong("plays");
         d.collectCount = o.optLong("collectCount");
         d.multiSeason = o.optBoolean("multiSeason");
